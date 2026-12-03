@@ -1,0 +1,32 @@
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'installation'))
+import install
+from packages import build
+
+
+class ProjectExtensionTests(unittest.TestCase):
+    def test_rebuild_preserves_local_extension_and_deploy_applies_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundle = root / 'installer'
+            bundle.mkdir()
+            extension = bundle / 'project.py'
+            extension.write_text("def install(repo): (repo / 'preview-hook').write_text('installed')\n")
+            with patch('packages.subprocess.run'):
+                build('installation', bundle)
+            self.assertTrue(extension.exists())
+            project = {'workspace_id': 'workspace', 'description': ''}
+            issue = {'workspace_id': 'workspace', 'project_id': 'project01', 'metadata': {}}
+            main = {**issue, 'id': 'main', 'title': 'main', 'assignee_type': 'agent'}
+            with patch.object(install, '__file__', str(bundle / 'install.py')), \
+                 patch.object(install, 'repo_root', return_value=root), \
+                 patch.object(install, 'check_repo'), patch.object(install, 'exclude_local'), \
+                 patch.object(install, 'link_config'), patch.object(install, 'build'), \
+                 patch.object(install, 'cli', return_value=project):
+                install.deploy({}, issue, main)
+            self.assertEqual((root / 'preview-hook').read_text(), 'installed')

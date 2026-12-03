@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """README installer: edit one config, then install after human confirmation."""
 import re
+from pathlib import Path
 import shlex
 
 from featssship import check_repo, cli, config_ref, exclude_local, feature_branch, link_config, repo_root
@@ -148,6 +149,13 @@ def deploy(config, issue, root, *, include_feature=True):
         feature_destination = destination / skill_name(feature_role)
         if include_feature or not feature_destination.exists():
             build(feature_role, feature_destination)
+    extension = Path(__file__).with_name('project.py')
+    if extension.exists():
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('featssship_project', extension)
+        project_hooks = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(project_hooks)
+        project_hooks.install(repo)
     # Replace only this installer's context block, preserving project context.
     project_text = re.sub(re.escape(START) + r'.*?' + re.escape(END), '', project.get('description') or '', flags=re.S)
     if project_text != (project.get('description') or ''):
