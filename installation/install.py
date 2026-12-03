@@ -155,7 +155,7 @@ def deploy(config, issue, root, *, include_feature=True):
         spec = importlib.util.spec_from_file_location('featssship_project', extension)
         project_hooks = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(project_hooks)
-        project_hooks.install(repo)
+        project_hooks.install(repo, config)
     # Replace only this installer's context block, preserving project context.
     project_text = re.sub(re.escape(START) + r'.*?' + re.escape(END), '', project.get('description') or '', flags=re.S)
     if project_text != (project.get('description') or ''):
