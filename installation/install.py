@@ -157,12 +157,13 @@ def deploy(config, issue, root, *, include_feature=True):
         project_hooks = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(project_hooks)
         project_hooks.install(repo, config)
-    # Replace only this installer's context block, preserving project context.
-    project_text = re.sub(re.escape(START) + r'.*?' + re.escape(END), '', project.get('description') or '', flags=re.S)
-    if project_text != (project.get('description') or ''):
-        cli('project', 'update', project['id'], '--description', project_text)
-    root_text = section(root.get('description'),
-                        'MAIN drafts and delegates through the installed workflow and receives results.\n\nRun `' + shlex.join(['multica', 'sop', 'run', command_name]) + '` from the target repository root.')
-    title = 'MAIN DEV: ' + re.sub(r'^(?:MAIN DEV:\s*)+', '', root['title'])
-    cli('issue', 'update', root['id'], '--title', title, '--description-stdin', '--no-start', input=root_text)
+    if not config.get('preserve_main_content', False):
+        # Replace only this installer's context block, preserving project context.
+        project_text = re.sub(re.escape(START) + r'.*?' + re.escape(END), '', project.get('description') or '', flags=re.S)
+        if project_text != (project.get('description') or ''):
+            cli('project', 'update', project['id'], '--description', project_text)
+        root_text = section(root.get('description'),
+                            'MAIN drafts and delegates through the installed workflow and receives results.\n\nRun `' + shlex.join(['multica', 'sop', 'run', command_name]) + '` from the target repository root.')
+        title = 'MAIN DEV: ' + re.sub(r'^(?:MAIN DEV:\s*)+', '', root['title'])
+        cli('issue', 'update', root['id'], '--title', title, '--description-stdin', '--no-start', input=root_text)
     return shlex.join(['multica', 'sop', 'run', command_name])

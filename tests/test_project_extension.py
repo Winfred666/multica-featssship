@@ -27,7 +27,12 @@ class ProjectExtensionTests(unittest.TestCase):
                  patch.object(install, 'repo_root', return_value=root), \
                  patch.object(install, 'check_repo'), patch.object(install, 'exclude_local'), \
                  patch.object(install, 'link_config'), patch.object(install, 'build'), \
-                 patch.object(install, 'cli', return_value=project):
+                 patch.object(install, 'cli', return_value=project) as platform:
                 command = install.deploy({'test_resource': 'installed', 'delegation_sop': 'multica-featssship-delegate'}, issue, main)
+                self.assertTrue(any(c.args[:2] == ('issue', 'update') for c in platform.call_args_list))
+                platform.reset_mock()
+                install.deploy({'test_resource': 'installed', 'preserve_main_content': True}, issue, main)
+                self.assertFalse(any(c.args[:2] in (('issue', 'update'), ('project', 'update'))
+                                     for c in platform.call_args_list))
             self.assertEqual(command, 'multica sop run multica-featssship-delegate')
             self.assertEqual((root / 'preview-hook').read_text(), 'installed')
