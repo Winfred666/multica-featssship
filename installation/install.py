@@ -143,7 +143,8 @@ def deploy(config, issue, root, *, include_feature=True):
     exclude_local(repo)
     destination = repo / '.agents' / 'skills'
     name = 'multica-featssship-' + issue['project_id'][:8]
-    build('delegation', destination / name, name=name)
+    command_name = config.get('delegation_sop', name)
+    build('delegation', destination / name, name=command_name)
     # Existing dev-rev entry paths may be pinned by in-flight issues.
     for feature_role in ('feature', 'split-feature'):
         feature_destination = destination / skill_name(feature_role)
@@ -161,7 +162,7 @@ def deploy(config, issue, root, *, include_feature=True):
     if project_text != (project.get('description') or ''):
         cli('project', 'update', project['id'], '--description', project_text)
     root_text = section(root.get('description'),
-                        'MAIN drafts and delegates through the installed workflow and receives results.\n\nRun `' + shlex.join(['multica', 'sop', 'run', name]) + '` from the target repository root.')
+                        'MAIN drafts and delegates through the installed workflow and receives results.\n\nRun `' + shlex.join(['multica', 'sop', 'run', command_name]) + '` from the target repository root.')
     title = 'MAIN DEV: ' + re.sub(r'^(?:MAIN DEV:\s*)+', '', root['title'])
     cli('issue', 'update', root['id'], '--title', title, '--description-stdin', '--no-start', input=root_text)
-    return shlex.join(['multica', 'sop', 'run', name])
+    return shlex.join(['multica', 'sop', 'run', command_name])
