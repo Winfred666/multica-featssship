@@ -164,6 +164,8 @@ def deploy(config, issue, root, *, include_feature=True):
             cli('project', 'update', project['id'], '--description', project_text)
         root_text = section(root.get('description'),
                             'MAIN drafts and delegates through the installed workflow and receives results.\n\nRun `' + shlex.join(['multica', 'sop', 'run', command_name]) + '` from the target repository root.')
+        if extension.exists() and hasattr(project_hooks, 'main_description'):
+            root_text = project_hooks.main_description(root.get('description'), config)
         title = 'MAIN DEV: ' + re.sub(r'^(?:MAIN DEV:\s*)+', '', root['title'])
         cli('issue', 'update', root['id'], '--title', title, '--description-stdin', '--no-start', input=root_text)
     return shlex.join(['multica', 'sop', 'run', command_name])

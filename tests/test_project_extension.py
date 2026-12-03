@@ -16,13 +16,13 @@ class ProjectExtensionTests(unittest.TestCase):
             bundle = root / 'installer'
             bundle.mkdir()
             extension = bundle / 'project.py'
-            extension.write_text("def install(repo, config): (repo / 'preview-hook').write_text(config['test_resource'])\n")
+            extension.write_text("def install(repo, config): (repo / 'preview-hook').write_text(config['test_resource'])\ndef main_description(description, config): return description + '\\nScope table\'\n")
             with patch('packages.subprocess.run'):
                 build('installation', bundle)
             self.assertTrue(extension.exists())
             project = {'workspace_id': 'workspace', 'description': ''}
             issue = {'workspace_id': 'workspace', 'project_id': 'project01', 'metadata': {}}
-            main = {**issue, 'id': 'main', 'title': 'main', 'assignee_type': 'agent'}
+            main = {**issue, 'id': 'main', 'title': 'main', 'description': 'Keep text', 'assignee_type': 'agent'}
             with patch.object(install, '__file__', str(bundle / 'install.py')), \
                  patch.object(install, 'repo_root', return_value=root), \
                  patch.object(install, 'check_repo'), patch.object(install, 'exclude_local'), \
@@ -30,6 +30,8 @@ class ProjectExtensionTests(unittest.TestCase):
                  patch.object(install, 'cli', return_value=project) as platform:
                 command = install.deploy({'test_resource': 'installed', 'delegation_sop': 'multica-featssship-delegate'}, issue, main)
                 self.assertTrue(any(c.args[:2] == ('issue', 'update') for c in platform.call_args_list))
+                content = next(c.kwargs['input'] for c in platform.call_args_list if c.args[:2] == ('issue', 'update'))
+                self.assertEqual(content, 'Keep text\nScope table')
                 platform.reset_mock()
                 install.deploy({'test_resource': 'installed', 'preserve_main_content': True}, issue, main)
                 self.assertFalse(any(c.args[:2] in (('issue', 'update'), ('project', 'update'))
