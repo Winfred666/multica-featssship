@@ -192,7 +192,8 @@ def publish_main(repo, binding, subject):
         else:
             git(repo, 'merge-base', '--is-ancestor', remote, local)
     ref = 'refs/heads/' + branch
-    git(repo, 'push', 'origin', ref + ':' + ref)
+    if git(repo, 'rev-parse', branch) != git(repo, 'rev-parse', remote):
+        git(repo, 'push', 'origin', ref + ':' + ref)
 
 
 def submit(args, context):
@@ -210,13 +211,22 @@ def submit(args, context):
     except json.JSONDecodeError as error:
         raise ValueError('Supply --changes as a JSON object mapping changed file paths to behavior explanations, not prose.') from error
     report = diff_report(repo, binding, changes=changes)
+    published = getattr(args, 'published_revision', None)
+    if published:
+        ref = 'refs/heads/' + binding['branch']
+        if (not binding['manual'] or git(repo, 'ls-remote', 'origin', ref).split() != [published, ref]
+                or git(repo, 'rev-parse', 'refs/remotes/origin/' + binding['branch']) != published):
+            raise ValueError('The recovery revision must exactly match the live and tracked feature branch.')
     if not args.thread:
         args.thread = state['reply_parent'] = post(context, args.summary + '\n\n' + report)['id']
     state['changes'] = changes
     state.setdefault('submitted', state.get('commit', context['issue']['metadata'].get('git_base_commit', '')))
+    if published:
+        state['submitted'] = published
     state.pop('integrated', None)
     state.update(commit=feature, feature=feature_link(repo, binding, feature), diff=report,
                  submission={'main_subject': args.main_subject})
+    context['save_state']()
     result = prepare_review(args, context)
     if result['phase'] == 'integration_error':
         return wake_recovery(context)
@@ -256,6 +266,7 @@ def prepare_review(args, context):
                 lease = ''
             git(repo, 'push', '--force-with-lease=' + ref + ':' + lease, 'origin', 'HEAD:' + ref)
         state['submitted'] = feature
+        context['save_state']()
         state.pop('integration_error', None)
         cli('issue', 'status', context['issue_id'], 'in_review')
         state.pop('submission')
@@ -593,6 +604,7 @@ workflow = Workflow(
     Option('submit', prompt='Test and request independent review; push only if manual.', action=submit,
            params=(Parameter('--summary', 'Delivered behavior and evidence'),
                    Parameter('--changes', 'JSON object: changed file paths to behavior explanations'),
+                   Parameter('--published-revision', 'Recovery only: verified live and tracked feature revision to lease', required=False),
                    Parameter('--main-subject', 'Meaningful semantic subject for pending main product changes', required=False))),
     Option('approve', prompt='Approve the revision; manual config waits for outer approval.', action=verdict,
            params=(Parameter('--finding', 'Review answers and evidence'),)),

@@ -102,7 +102,12 @@ def feature_config(issue):
 def run(*words, cwd=None, input=None):
     result = subprocess.run(words, cwd=cwd, input=input, text=True, capture_output=True)
     if result.returncode:
-        raise ValueError(result.stderr.strip() or result.stdout.strip() or str(words))
+        message = result.stderr.strip() or result.stdout.strip() or str(words)
+        if len(message.encode('utf-8')) > 1200:
+            with tempfile.NamedTemporaryFile(mode='w', prefix='featssship-error-', suffix='.log', delete=False) as log:
+                log.write(result.stdout + result.stderr)
+            message = 'Full command output: ' + log.name + '\n' + message.encode('utf-8')[-1200:].decode('utf-8', errors='ignore')
+        raise ValueError(message)
     return result.stdout.strip()
 
 
