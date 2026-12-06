@@ -353,7 +353,6 @@ def approved_rebase_tree(repo, binding, approved, upstream):
     try:
         if len(git(repo, 'rev-list', '--parents', '-n', '1', approved).split()) != 2:
             raise ValueError('The approved feature must be one non-merge commit.')
-        git(repo, 'merge-base', '--is-ancestor', approved + '^', upstream)
         git(repo, 'merge-base', '--is-ancestor', upstream, 'origin/' + binding['parent_branch'])
         return git(repo, 'merge-tree', '--write-tree', '--merge-base=' + approved + '^',
                    upstream, approved).splitlines()[0]
@@ -386,22 +385,42 @@ def merge_approved(args, context):
     try:
         check_repo(repo, binding)
         git(repo, 'fetch', 'origin', binding['parent_branch'])
+        upstream = git(repo, 'rev-parse', 'origin/' + binding['parent_branch'])
+        boundary = git(repo, 'rev-parse', commit + '^')
+        previous_main = getattr(args, 'previous_main', None)
+        if previous_main and previous_main != boundary:
+            raise ValueError('The explicit previous-main boundary must be the approved replay revision\'s parent.')
+        verify_approved_revision(repo, binding, state['commit'], commit)
+        if binding['manual'] and git(repo, 'ls-remote', 'origin', 'refs/heads/' + binding['branch']).split()[0] != state['commit']:
+            raise ValueError('The remote feature branch changed after submission.')
         rebase = retained_rebase(repo)
         if rebase:
             if ((rebase / 'orig-head').read_text().strip() != commit or
                     (rebase / 'head-name').read_text().strip() != 'refs/heads/' + binding['branch']):
                 raise ValueError('The retained rebase does not belong to the approved revision and MAIN branch. Preserve it for Reviewer judgment.')
-            approved_rebase_tree(repo, binding, state['commit'], (rebase / 'onto').read_text().strip())
-        else:
+            if rebase.name == 'rebase-merge':
+                rows = [line.split() for name in ('done', 'git-rebase-todo')
+                        for line in (rebase / name).read_text().splitlines()
+                        if line.strip() and not line.lstrip().startswith('#')]
+                if any(len(row) < 2 or row[0] != 'pick' for row in rows):
+                    raise ValueError('Preserve the custom retained rebase for Reviewer judgment.')
+                replay = [git(repo, 'rev-parse', row[1]) for row in rows]
+                if replay != [commit]:
+                    if not previous_main or not replay or replay[-1] != commit:
+                        raise ValueError('Retained rebase includes unowned history; retry environment_repaired --previous-main ' + boundary)
+                    for revision in replay[:-1]:
+                        git(repo, 'merge-base', '--is-ancestor', revision, boundary)
+                    git(repo, 'rebase', '--abort')
+                    rebase = None
+            if rebase:
+                approved_rebase_tree(repo, binding, state['commit'], (rebase / 'onto').read_text().strip())
+        if not rebase:
             shared_repo(context)
             verify_approved_revision(repo, binding, state['commit'])
             test(repo, binding['test_command'])
-        if binding['manual'] and git(repo, 'ls-remote', 'origin', 'refs/heads/' + binding['branch']).split()[0] != state['commit']:
-            raise ValueError('The remote feature branch changed after submission.')
         if rebase:
             git(repo, 'rebase', '--continue')
-        upstream = git(repo, 'rev-parse', 'origin/' + binding['parent_branch'])
-        git(repo, 'rebase', upstream)
+        git(repo, 'rebase', '--onto', upstream, git(repo, 'rev-parse', 'HEAD^'))
         shared_repo(context)
         verify_approved_revision(repo, binding, state['commit'])
         commit = git(repo, 'rev-parse', 'HEAD')
@@ -614,7 +633,8 @@ workflow = Workflow(
            params=(Parameter('--reason', 'Concrete cancellation blocker'),)),
     Option('final_approve', prompt='approve', action=merge_approved),
     Option('environment_repaired', prompt='Reviewer recovery completed: retry publication with required checks.', action=recover,
-           params=(Parameter('--main-subject', 'Semantic subject for pending main product changes', required=False),)),
+           params=(Parameter('--main-subject', 'Semantic subject for pending main product changes', required=False),
+                   Parameter('--previous-main', 'Explicit parent boundary to replace a verified history-wide replay', required=False))),
     Option('report_conflict', prompt='Cannot determine newer intent: ask MAIN.', action=report_conflict,
            params=(Parameter('--comparison', 'Minimal visual comparing actual upstream/incoming features and conflicted files'),)),
     Option('use_upstream', prompt='Keep upstream', action=choose_conflict),
