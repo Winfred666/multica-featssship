@@ -1,7 +1,7 @@
 """Draft configuration, collect native outer confirmation and retain installation."""
 import json
 
-from featssship import cli, config_ref, link_config, merge_patch, read_config
+from featssship import CONFIG_KEY, cli, config_ref, link_config, merge_patch, read_config
 from thread import reply_parent, wake_callback, write_config
 from sop import Option, Parameter, State, Workflow
 
@@ -74,6 +74,21 @@ def refresh(args, context):
     update(context['config'], context['issue'], context['state'])
 
 
+def replace_main(args, context):
+    state = context['state']
+    previous = state.get('main_issue_id') or state.get('retired_main_issue_id')
+    if not previous:
+        raise ValueError('The retained installation has no MAIN to replace.')
+    old = cli('issue', 'get', previous)
+    if (old['workspace_id'], old['project_id']) != (context['issue']['workspace_id'], context['issue']['project_id']):
+        raise ValueError('The saved MAIN must belong to this installation project.')
+    cli('issue', 'status', previous, 'done', '--no-start')
+    if config_ref(old):
+        cli('issue', 'metadata', 'delete', previous, '--key', CONFIG_KEY)
+    state.update(retired_main_issue_id=previous, change_request=args.change_request)
+    state.pop('main_issue_id', None)
+
+
 workflow = Workflow(
     State('edit', PROMPT, initial=True, precheck=observed, view=view,
           preview='Draft {reference}; requested changes: {change_request}.'),
@@ -88,11 +103,14 @@ workflow = Workflow(
           'source checkout or rebuilt installer and run update from the target repository. Otherwise, end this turn.',
           precheck=observed),
     Option('update', 'Refresh the saved MAIN’s local delegation and installation-managed context; keep in-flight dev-rev copies.', refresh),
+    Option('replace', 'Retire the saved MAIN and draft a fresh installation for native confirmation.', replace_main,
+           params=(Parameter('--change-request', 'Explicit replacement request and configuration changes'),)),
     edges=(
         ('edit', 'publish'), ('publish', 'outer_decide'),
         ('outer_decide', 'confirm'), ('confirm', 'finished'),
         ('outer_decide', 'request_edit'), ('request_edit', 'edit'),
         ('finished', 'update'), ('update', 'finished'),
+        ('finished', 'replace'), ('replace', 'edit'),
     ),
     params=(Parameter('--thread', 'Native trigger comment (optional)', required=False),),
 )
