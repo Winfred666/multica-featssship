@@ -132,6 +132,9 @@ def update(config, issue, state):
 
 
 def deploy(config, issue, root, *, include_feature=True):
+    extension = Path(config.get('project_extension') or Path(__file__).with_name('project.py')).expanduser()
+    if config.get('project_extension') and not extension.is_file():
+        raise ValueError('Configured project extension is missing; refusing an uncustomized installation: ' + str(extension))
     repo = repo_root()
     check_repo(repo, config)
     project = cli('project', 'get', issue['project_id'])
@@ -150,7 +153,6 @@ def deploy(config, issue, root, *, include_feature=True):
         feature_destination = destination / skill_name(feature_role)
         if include_feature or not feature_destination.exists():
             build(feature_role, feature_destination)
-    extension = Path(__file__).with_name('project.py')
     if extension.exists():
         import importlib.util
         spec = importlib.util.spec_from_file_location('featssship_project', extension)
