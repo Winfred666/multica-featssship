@@ -416,6 +416,12 @@ def merge_approved(args, context):
                 approved_rebase_tree(repo, binding, state['commit'], (rebase / 'onto').read_text().strip())
         if not rebase:
             shared_repo(context)
+            if (context['phase'] == 'integration_error' and state.get('integrated')
+                    and not git(repo, 'rev-list', '-n', '1', upstream + '..' + commit)):
+                git(repo, 'merge-base', '--is-ancestor', commit, 'HEAD')
+                git(repo, 'merge-base', '--is-ancestor', 'HEAD', upstream)
+                state.pop('integration_error', None)
+                return finish(context, integrated=commit, published=True)
             verify_approved_revision(repo, binding, state['commit'])
             test(repo, binding['test_command'])
         if rebase:

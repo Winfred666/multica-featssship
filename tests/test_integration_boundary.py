@@ -27,6 +27,73 @@ def controller():
 
 
 class IntegrationBoundaryTests(unittest.TestCase):
+    def test_published_recovery_keeps_approval_when_main_has_advanced(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
+                'GIT_AUTHOR_NAME': 'Fixture', 'GIT_AUTHOR_EMAIL': 'fixture@example.test',
+                'GIT_COMMITTER_NAME': 'Fixture', 'GIT_COMMITTER_EMAIL': 'fixture@example.test'}):
+            root = Path(directory)
+            def call(*args, cwd=root):
+                return git(cwd, *args)
+            call('init', '--bare', '--initial-branch=main', 'origin.git')
+            call('clone', str(root / 'origin.git'), 'main')
+            main, feature = root / 'main', root / 'feature'
+            (main / 'owned').write_text('base\n')
+            call('add', '.', cwd=main); call('commit', '-m', 'base', cwd=main)
+            call('worktree', 'add', '-b', 'feature', str(feature), cwd=main)
+            (feature / 'owned').write_text('approved\n')
+            call('commit', '-am', 'reviewed feature', cwd=feature)
+            approved = call('rev-parse', 'HEAD', cwd=feature)
+            call('merge', '--ff-only', approved, cwd=main)
+            (main / 'later').write_text('later approved feature\n')
+            call('add', '.', cwd=main); call('commit', '-m', 'later main', cwd=main)
+            later = call('rev-parse', 'HEAD', cwd=main)
+            call('push', 'origin', 'main', 'feature', cwd=main)
+            binding = dict(parent_branch='main', branch='feature', manual=True, test_command='required')
+            for head in (approved, later):
+                with self.subTest(head=head):
+                    call('reset', '--hard', head, cwd=feature)
+                    state = dict(commit=approved, submitted=approved, integrated=approved,
+                                 feature='original feature', diff='original diff', integration_error='deployment failed')
+                    module = controller(); operations = []; completed = []; checks = []
+                    def traced(repo, *args):
+                        operations.append(args)
+                        return git(repo, *args)
+                    module.update(git=traced, test=lambda *a: checks.append(a),
+                                  advance_parent=lambda *a, **kw: self.fail('Must not advance main'),
+                                  finish=lambda context, **kw: completed.append(kw) or {'phase': 'done'})
+                    previous = Path.cwd()
+                    try:
+                        os.chdir(feature)
+                        result = module['merge_approved'](SimpleNamespace(previous_main=None),
+                                                         dict(binding=binding, state=state, phase='integration_error'))
+                    finally:
+                        os.chdir(previous)
+                    self.assertEqual(result['phase'], 'done')
+                    self.assertEqual(completed, [dict(integrated=approved, published=True)])
+                    self.assertFalse(checks)
+                    self.assertEqual((state['commit'], state['submitted'], state['integrated']), (approved,) * 3)
+                    self.assertEqual((state['feature'], state['diff']), ('original feature', 'original diff'))
+                    self.assertNotIn('integration_error', state)
+                    self.assertEqual(call('rev-parse', 'HEAD', cwd=feature), head)
+                    self.assertEqual(call('rev-parse', 'main', cwd=main), later)
+                    self.assertFalse(any(args[0] in ('push', 'rebase', 'reset', 'update-ref') for args in operations))
+            (feature / 'owned').write_text('unreviewed local change\n')
+            call('commit', '-am', 'unreviewed', cwd=feature)
+            unpublished = call('rev-parse', 'HEAD', cwd=feature)
+            state = dict(commit=approved, submitted=approved, integrated=approved, changes={})
+            module = controller()
+            module['finish'] = lambda *a, **kw: self.fail('Unpublished changes cannot be discarded')
+            previous = Path.cwd()
+            try:
+                os.chdir(feature)
+                result = module['merge_approved'](SimpleNamespace(previous_main=None),
+                                                 dict(binding=binding, state=state, phase='integration_error'))
+            finally:
+                os.chdir(previous)
+            self.assertEqual(result['phase'], 'integration_error')
+            self.assertEqual(call('rev-parse', 'HEAD', cwd=feature), unpublished)
+            self.assertEqual((state['commit'], state['submitted'], state['integrated']), (approved,) * 3)
+
     def test_rewritten_main_replays_only_approved_delta_and_preserves_owned_conflicts(self):
         for owned_conflict in (False, True):
             with self.subTest(owned_conflict=owned_conflict), tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
