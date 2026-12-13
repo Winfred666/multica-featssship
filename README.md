@@ -35,7 +35,8 @@ To update, fast-forward the trusted source. Start with the active installation�
 Describe the outcome and acceptance evidence. Draft one batch, inspect the resolved JSON and confirm it before dispatch:
 
 ```json
-{"kind":"batch","items":[{"name":"parser","title":"fix(general): parse empty input",
+{"kind":"batch","developer":"codex","reviewer":"pi",
+ "items":[{"name":"parser","title":"fix(general): parse empty input",
   "request":"Handle empty input without changing valid results.",
   "scope":["src/parser.py"],"questions":["Does empty input return the documented result?"]}]}
 ```
@@ -45,6 +46,10 @@ S=$(cd .agents/skills/orca-featssship && pwd -P)
 python3 "$S/forms.py" draft "$PRIVATE/batch.json" batch-1
 ```
 
-Use `type(direction): action` titles. A request overrides direction settings, which override install defaults. `simplify` and `refactor` select the simplify profile; other titles select minimal. Set `profile` to override. Q1 is inherited once, followed by the selected acceptance questions verbatim. Scope entries are repository-relative files or directories. Use `needs` for other item names and direction `prerequisites` for required directions. For an already shipped prerequisite, supply `evidence` mapping direction to full published SHA.
+Set `developer` and `reviewer` independently before confirmation. Each worker selector resolves from item → batch → direction → installation. Check the expanded form before confirming. Even when both use the same agent CLI, review requires a separate worker.
+
+The commit subject must match the confirmed `type(direction): action`. Use an installed direction and one of `feat`, `fix`, `simplify`, `refactor`, `chore`, `docs`, `test`, `perf`, `style`, `build`, `ci`, `revert`, `delete`. By default `simplify` and `refactor` select the simplification question; other types select minimization. Set `profile` to override. Q1 is inherited once, followed by the selected acceptance questions verbatim.
+
+Scope entries are repository-relative files or directories. Use `needs` for other item names and direction `prerequisites` for required directions. For an already shipped prerequisite, supply `evidence` mapping direction to full published SHA.
 
 Independent items can run concurrently. Each gets one branch and workspace, with fresh supervised workers for implementation and review. `manual:false` skips only the human integration decision. Read [Develop and review](SKILL.md#develop-and-review) for submission, retries and cleanup. Research stops at review. [Experiments](SKILL.md#private-experiments) require separate accounts and never integrate.

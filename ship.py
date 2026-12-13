@@ -50,6 +50,7 @@ def changed(commit):
 
 def check_delta(item, commit):
     require(len(git('.', 'rev-list', '--parents', '-1', commit).split()) == 2, 'Require one non-merge commit')
+    require(git('.', 'show', '-s', '--format=%s', commit) == item['title'], 'Commit subject must match the confirmed title')
     paths = changed(commit)
     require(paths and all(any(Path(path).is_relative_to(p) for p in item['scope']) for path in paths),
             'Empty change or changes outside scope')
@@ -186,7 +187,7 @@ def develop(run, batch, name, after=None):
                 lease(ref, '', base)
     spec = dict(kind='develop', batch=batch, name=name, owner=owner, workspace=row['id'], instance=row['instanceId'],
                 base=base, previous=previous, request=item, skill=str(HERE / 'SKILL.md'),
-                instruction='Read skill. Implement and test only the request here. Commit once; amend corrections. '
+                instruction='Read skill. Implement and test only the request here. Commit once using request.title; amend corrections. '
                             'No push. Return only JSON in worker_done body: revision (full HEAD), summary, tests. '
                             'For exp also pipeline and visual (committed filenames).')
     if after:

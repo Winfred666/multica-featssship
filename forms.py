@@ -16,6 +16,7 @@ HERE = Path(__file__).resolve().parent
 FILES = ('SKILL.md', 'forms.py', 'native.py', 'ship.py', 'environment.py', 'score.py')
 FIELDS = {'manual', 'developer', 'reviewer', 'questions', 'scope', 'test', 'resources', 'profile'}
 ITEM = FIELDS | {'title', 'name', 'request', 'needs', 'amends', 'evidence'}
+TITLE_TYPES = ('feat', 'fix', 'simplify', 'refactor', 'chore', 'docs', 'test', 'perf', 'style', 'build', 'ci', 'revert', 'delete')
 
 
 def strings(values):
@@ -24,9 +25,11 @@ def strings(values):
 
 def resolve(config, item):
     require(not item.keys() - ITEM, 'Unknown request field')
-    match = re.fullmatch(r'([a-z]+)\(([a-z][a-z0-9_-]*)\): (\S.*)', item['title'])
+    match = re.fullmatch(r'([a-z]+)\(([a-z][a-z0-9_-]*)\): \S(?:[^\r\n]*\S)?', item['title'])
     require(match and re.fullmatch('[a-z0-9]+(-[a-z0-9]+)*', item['name']), 'Use type(direction): action and kebab-case name')
-    action, direction, _ = match.groups()
+    action, direction = match.groups()
+    require(action in TITLE_TYPES, 'Allowed title types: ' + ', '.join(TITLE_TYPES))
+    require(direction in config['directions'], 'Unknown direction: ' + direction)
     selected = config['directions'][direction]
     options = {k: v for k, v in config.items() if k in FIELDS} | selected | item
     mode = options.get('type', 'dev')
@@ -62,7 +65,9 @@ def check_target(config):
     policy = config['github']
     require(policy['policy'] == 'preserve' and strings([policy['source_checks']]),
             'Inspect hooks first. Reference a trusted plugin or private initialization guide.')
-    require(strings([config['profiles'][p] for p in ('minimal', 'simplify')]), 'Need exact Q1 profiles')
+    profiles = config.get('profiles', {})
+    require(strings([profiles.get('minimal'), profiles.get('simplify')])
+            and profiles['minimal'].strip() != profiles['simplify'].strip(), 'Need distinct minimal and simplify Q1 profiles')
     directions = config['directions']
     require(directions, 'No directions')
     for key, direction in directions.items():
@@ -83,7 +88,9 @@ def prepare(config):
 def batch(data):
     config = json.loads((HERE / 'install.json').read_text())
     check_target(config)
-    items = [resolve(config, i) for i in data['items']]
+    workers = {k: v for k, v in data.items() if k not in ('kind', 'items')}
+    require(workers.keys() <= {'developer', 'reviewer'}, 'Unknown batch field')
+    items = [resolve(config, workers | item) for item in data['items']]
     names = {i['name'] for i in items}
     require(items and len(names) == len(items), 'Use distinct item names')
     graph = {}
