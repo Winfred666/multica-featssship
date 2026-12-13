@@ -20,6 +20,15 @@ from featssship import CONFIG_KEY, DELEGATION_KEY, DISPATCH_KEY, config_ref, fea
 
 
 class BranchNamingTests(unittest.TestCase):
+    def test_installed_review_profile_and_direction(self):
+        installed = {'review_question_profiles': {'minimal': 'small?', 'simplify': 'less?'},
+                     'directions': [{'name': 'ui', 'prerequisites': ['api'], 'questions': ['works?']}]}
+        item = {'title': 'refactor: reduce', 'questions': ['usable?']}
+        binding = request_config({'issues': [item]}, installed, index=0)
+        self.assertEqual(binding['title'], 'refactor(ui): reduce')
+        self.assertEqual(binding['questions'], ['less?', 'usable?'])
+        self.assertEqual(binding['prerequisites'], ['api'])
+
     def test_direction_developer_precedence(self):
         installed = {'installed_developer_id': 'global', 'directions': [
             {'name': 'frontend', 'developer_id': 'direction'}, {'name': 'backend'}]}

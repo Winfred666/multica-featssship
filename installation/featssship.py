@@ -70,6 +70,19 @@ def request_config(batch, installed=None, *, index):
                   questions=selected.get('questions', []))
     result['developer_id'] = selected.get('developer_id', result['developer_id'])
     result.update(config)
+    result['prerequisites'] = selected.get('prerequisites', [])
+    profiles = installed.get('review_question_profiles')
+    if profiles and selected:
+        title = config.get('title') or config.get('name', '').replace('-', ' ')
+        kind, sep, action = title.partition(': ')
+        kind = kind.partition('(')[0] if sep else 'feat'
+        if title:
+            result['title'] = f"{kind}({name}): {action if sep else title}"
+        default = 'simplify' if kind in ('refactor', 'simplify') else 'minimal'
+        profile = config.get('review_question_profile', default)
+        if profile not in profiles or any(q in profiles.values() for q in result['questions']):
+            raise ValueError('Select a configured profile; do not duplicate Q1 in questions.')
+        result.update(review_question_profile=profile, questions=[profiles[profile], *result['questions']])
     result['type'] = selected.get('type', 'dev')
     if result['type'] not in ('dev', 'exp'):
         raise ValueError('Direction type must be dev or exp.')

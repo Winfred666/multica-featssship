@@ -48,7 +48,7 @@ def handoff(context, role, message):
 
 def review_view(context):
     return {'instruction': REVIEW_PROMPT +
-            '\n\nReview questions:\n' + '\n'.join('- ' + q for q in context['binding']['questions'])}
+            '\nPrerequisites: ' + json.dumps(context['binding'].get('prerequisites', [])) + '\n\nReview questions:\n' + '\n'.join(f'Q{i}: {q}' for i, q in enumerate(context['binding']['questions'], 1))}
 
 
 def integration_view(context):
