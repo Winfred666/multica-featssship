@@ -167,6 +167,11 @@ class WorkflowFixture(unittest.TestCase):
         self.env.update(MULTICA_SERVER_URL='http://127.0.0.1:' + str(server.server_port), MULTICA_TOKEN='fixture')
         binaries = self.base / 'bin'
         binaries.mkdir()
+        for name in ('node', 'npm', 'npx', 'google-chrome'):
+            (binaries / name).symlink_to(shutil.which('true'))
+        indexer = binaries / 'codegraph'
+        indexer.write_text('#!/bin/sh\n[ "$1" = init ] || exit 0\nmkdir -p "$3/.codegraph" && touch "$3/.codegraph/codegraph.db"\n')
+        indexer.chmod(0o755)
         script = binaries / 'multica'
         script.write_text('#!' + sys.executable + '\nimport os, runpy, sys\nif sys.argv[1:2] == [\"sop\"]: os.execv(' + repr(MULTICA) + ', [' + repr(MULTICA) + ', *sys.argv[1:]])\nrunpy.run_path(' + repr(str(ROOT / 'tests/fake_multica.py')) + ", run_name='__main__')\n")
         script.chmod(0o755)
@@ -314,6 +319,7 @@ class WorkflowFixture(unittest.TestCase):
         review = next(row for row in children if row['title'] == 'variant')
         self.assertNotEqual(shipping['assignee_id'], reviewer_id)
         self.assertIn('prepared feature worktree', shipping['description'])
+        self.assertTrue((self.repo / '.git/featsship' / shipping['id'] / '.codegraph/codegraph.db').is_file())
         self.assertEqual(review['assignee_id'], reviewer_id)
         self.assertIn('No integration or push-to-main', review['description'])
         review_thread = next(row['id'] for row in db['comments'] if row['issue_id'] == review['id'])
@@ -333,6 +339,7 @@ class WorkflowFixture(unittest.TestCase):
                             and call[2].endswith('multica-featssship-devrev-split-state.html')
                             for call in db['calls']))
         tree = Path(state['worktree'])
+        self.assertTrue((tree / '.codegraph/codegraph.db').is_file())
         image, answer = str(uuid.uuid4()), str(uuid.uuid4())
         db['attachments'][image] = {'id': image, 'content_type': 'image/png', 'markdown_url': '/image',
                                     'issue_id': developer['id']}
@@ -448,7 +455,7 @@ class WorkflowFixture(unittest.TestCase):
         from packages import build
         env = {**self.env, 'MULTICA_ISSUE_ID': self.ids['installer'],
                'MULTICA_WORKSPACE_ID': self.ids['workspace']}
-        for role in ('installation', 'delegation', 'feature'):
+        for role in ('installation', 'delegation', 'feature', 'split-feature'):
             directory = build(role, self.base / (role + '-package'))
             self.assertEqual(json.loads(self.call(MULTICA, 'sop', 'dev', 'validate', str(directory), env=env).stdout)['status'], 'valid')
             env['MULTICA_SOP_SKILL_ROOTS'] = str(directory.parent)
@@ -462,6 +469,53 @@ class WorkflowFixture(unittest.TestCase):
         # Installation must work without importing from the featssship checkout.
         self.installer_package = self.base / 'installation-package'
         self.install()
+        agents = {a.get('name'): a for a in self.db()['agents'].values()}
+        self.assertEqual(agents['Developer']['instructions'], 'Use CodeGraph to understand the repository.')
+        self.assertEqual(agents['Reviewer']['instructions'], 'Use Playwright and visualization tools for thorough live '
+                         'end-to-end testing. Provide visual artifacts and keep test code in the repository clean.')
+        self.assertEqual(set(agents['Developer']['mcp_config']['mcpServers']), {'codegraph', 'context7'})
+        self.assertEqual(set(agents['Reviewer']['mcp_config']['mcpServers']), {'playwright'})
+        self.assertNotIn('mcp_config', agents['Delegator'])
+
+    def test_install_role_overrides_without_supported_launcher(self):
+        from packages import build
+        self.installer_package = build('installation', self.base / 'installation-package')
+        with (self.installer_package / 'role_tools.py').open('a') as tools:
+            tools.write('\ndef runtime_path(): raise AssertionError("unsupported launcher")\n')
+        config = self.read_answers()
+        with patch('install.cli', return_value=self.db()['agents'][self.ids['main']]):
+            template = defaults({'assignee_id': self.ids['main']})
+        for role in ('developer', 'reviewer'):
+            config[role] = template[role]
+        self.write_answers(config)
+        self.installer()
+        self.call('git', 'config', '--local', 'featssship.codegraph', 'prior installer')
+        overrides = {'developer': {'instructions': 'Custom', 'mcp_config': {'mcpServers': {'custom': {'command': 'custom'}}}},
+                     'reviewer': {'instructions': '', 'mcp_config': {}}}
+        self.installer('publish', '--patch', json.dumps(overrides))
+        self.assertEqual(self.installer('confirm')['status'], 'finished')
+        agents = {a.get('name'): a for a in self.db()['agents'].values()}
+        self.assertEqual(self.call('git', 'config', '--local', '--get', 'featsship.codegraph', ok=False).returncode, 1)
+        for role, settings in overrides.items():
+            agent = agents[config[role]['name']]
+            self.assertEqual({key: agent[key] for key in settings}, settings)
+
+    def test_install_fills_only_missing_reused_tools(self):
+        db = self.db()
+        db['agents']['reviewer'] = dict(db['agents'][self.ids['main']], id='reviewer', instructions='Keep', mcp_config_redacted=True)
+        worker = db['agents'][self.ids['main']]
+        worker['mcp_config'] = {'mcpServers': {'context7': {'command': 'custom'}}}
+        self.db_path.write_text(json.dumps(db))
+        config = self.read_answers()
+        config['delegator']['id'] = config['developer']['id'] = self.ids['main']
+        config['reviewer']['id'] = 'reviewer'
+        self.write_answers(config)
+        self.install()
+        agents = self.db()['agents']
+        self.assertEqual(agents['reviewer'], db['agents']['reviewer'])
+        added = agents[self.ids['main']]['mcp_config']['mcpServers'].pop('codegraph')
+        self.assertEqual(added['args'], ['serve', '--mcp'])
+        self.assertEqual(agents, db['agents'])
 
     def test_install_rejects_self_review(self):
         config = self.read_answers()

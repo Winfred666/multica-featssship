@@ -1,13 +1,38 @@
 #!/usr/bin/env python3
 """README installer: edit one config, then install after human confirmation."""
+import json
 import re
 from pathlib import Path
 import shlex
 
-from featssship import check_repo, cli, config_ref, exclude_local, feature_branch, link_config, repo_root
+from featssship import check_repo, cli, config_ref, exclude_local, feature_branch, git, link_config, repo_root
 from packages import build, skill_name
+from role_tools import provision
 
 START, END = '<!-- featssship:installation -->', '<!-- /featssship:installation -->'
+
+
+DUTIES = {'delegator': 'Only draft and delegate features with the repository-local featssship skill, then receive results.',
+          'developer': 'Own only development: implement, test, correct and submit via the selected repository-local workflow. In experiments, answer the addressed development questionnaire when finished; do not run the Reviewer SoP.',
+          'reviewer': 'Own review and completion via the selected repository-local workflow; return shipping source corrections to Developer. Experiment issues use only the Reviewer-owned split SoP, one private score and review to MAIN, never integration or push-to-main.'}
+
+ROLE_DEFAULTS = {
+    'developer': {
+        'instructions': 'Use CodeGraph to understand the repository.',
+        'mcp_config': {'mcpServers': {
+            'codegraph': {'command': 'codegraph', 'args': ['serve', '--mcp']},
+            'context7': {'command': 'npx', 'args': ['-y', '@upstash/context7-mcp@4.9.9']},
+        }},
+    },
+    'reviewer': {
+        'instructions': 'Use Playwright and visualization tools for thorough live end-to-end testing. '
+                        'Provide visual artifacts and keep test code in the repository clean.',
+        'mcp_config': {'mcpServers': {
+            'playwright': {'command': 'npx', 'args': ['-y', '@playwright/mcp@0.0.87',
+                                                      '--headless', '--isolated', '--caps', 'vision,pdf']},
+        }},
+    },
+}
 
 
 def section(original, text):
@@ -23,7 +48,7 @@ def defaults(issue):
             'review_question_profiles': {
                 'minimal': 'What can be removed while still meeting the request and preserving existing behavior?',
                 'simplify': 'Which paths or concepts became simpler, and what evidence shows behavior is unchanged?'},
-            **{role: {'name': 'Featssship ' + label, **settings}
+            **{role: {'name': 'Featssship ' + label, **settings, **ROLE_DEFAULTS.get(role, {})}
                for role, label in (('delegator', 'Delegator'), ('developer', 'Developer'), ('reviewer', 'Reviewer'))},
             'directions': [{'name': 'main', 'type': 'dev', 'scope': '.', 'questions': [],
                             'test_command': '', 'branch_prefix': 'feat/main'}]}
@@ -66,19 +91,54 @@ def validate(config):
         raise ValueError('Select distinct MAIN and Reviewer agents, and distinct Developer and Reviewer agents.')
 
 
+def managed_servers(role, settings):
+    defaults = ROLE_DEFAULTS[role]['mcp_config']['mcpServers']
+    servers = settings.get('mcp_config', ROLE_DEFAULTS[role]['mcp_config']).get('mcpServers', {})
+    return {k: v for k, v in defaults.items() if servers.get(k) == v}
+
+
+def role_tools(role, settings, issue, existing=None):
+    requested = settings.get('mcp_config', ROLE_DEFAULTS[role]['mcp_config'])
+    servers = requested.get('mcpServers', {})
+    managed = managed_servers(role, settings)
+    if not managed:
+        return requested
+    if existing:
+        assigned = {s['name'] for s in cli('agent', 'mcp', 'list', existing['id'])}
+        saved = existing.get('mcp_config') or {}
+        servers = saved.get('mcpServers', {})
+        managed = {k: v for k, v in managed.items() if k == 'codegraph' or (k not in assigned and servers.get(k, v) == v)}
+    runtime = (existing or settings)['runtime_id']
+    if managed and runtime != cli('agent', 'get', issue['assignee_id'])['runtime_id']:
+        raise ValueError(f'{role}: cannot provision remote runtime {runtime} from the installer. Run on that runtime or supply an explicit MCP configuration.')
+    resolved = provision(repo_root(), managed, issue.get('runtime_path'))
+    if not existing:
+        return {**requested, 'mcpServers': servers | resolved}
+    if existing.get('mcp_config_redacted'):
+        return
+    resolved = {k: v for k, v in resolved.items() if k not in assigned and k not in servers}
+    if resolved:
+        payload = {**saved, 'mcpServers': resolved | servers}
+        cli('agent', 'update', existing['id'], '--mcp-config-stdin', input=json.dumps(payload))
+
+
 def agent(config, role, issue):
     key = 'installed_' + role + '_id'
     selected = config.get(key) or config.get(role, {}).get('id')
+    reused = bool(selected)
     if not selected:
-        settings = config[role]
-        instructions = {'delegator': 'Only draft and delegate features with the repository-local featssship skill, then receive results.',
-                        'developer': 'Own only development: implement, test, correct and submit via the selected repository-local workflow. In experiments, answer the addressed development questionnaire when finished; do not run the Reviewer SoP.',
-                        'reviewer': 'Own review and completion via the selected repository-local workflow; return shipping source corrections to Developer. Experiment issues use only the Reviewer-owned split SoP, one private score and review to MAIN, never integration or push-to-main.'}
+        settings = ROLE_DEFAULTS.get(role, {}) | config[role]
         words = ['agent', 'create', '--name', settings['name'], '--runtime-id', settings['runtime_id'],
-                 '--model', settings['model'], '--instructions', instructions[role]]
+                 '--model', settings['model'], '--instructions', settings.get('instructions', DUTIES[role])]
+        if role in ROLE_DEFAULTS:
+            words += ['--description', DUTIES[role]]
+        payload = None
+        if 'mcp_config' in settings:
+            words.append('--mcp-config-stdin')
+            payload = json.dumps(role_tools(role, settings, issue) if role in ROLE_DEFAULTS else settings['mcp_config'])
         if settings.get('thinking_level'):
             words += ['--thinking-level', settings['thinking_level']]
-        created = cli(*words)
+        created = cli(*words, input=payload)
         selected = created['id']
     if config.get(key) != selected:
         reference = {**config_ref(issue), key: selected}
@@ -87,6 +147,8 @@ def agent(config, role, issue):
     data = cli('agent', 'get', selected)
     if not data.get('runtime_id') or data.get('workspace_id') != issue['workspace_id']:
         raise ValueError('Select an agent bound to a runtime in the target workspace.')
+    if reused and role in ROLE_DEFAULTS:
+        role_tools(role, config.get(role, {}), issue, data)
     return selected
 
 
@@ -117,10 +179,14 @@ def execute(config, issue, state, save_state):
         cli('issue', 'update', issue['id'], '--project', state['project_id'], '--no-start')
         issue['project_id'] = state['project_id']
     root = main_root(config, issue, state, save_state)
+    issue['runtime_path'] = state.get('runtime_path')
     developer = agent(config, 'developer', issue)
     reviewer = agent(config, 'reviewer', issue)
     if reviewer in (developer, root['assignee_id']):
         raise ValueError('Select distinct MAIN and Reviewer agents, and distinct Developer and Reviewer agents.')
+    if 'codegraph' not in managed_servers('developer', config.get('developer', {})):
+        if git(repo, 'config', '--local', '--default', '', '--get', 'featssship.codegraph'):
+            git(repo, 'config', '--local', '--unset', 'featssship.codegraph')
     command = deploy(config, issue, root)
     return {'root_issue_id': root['id'], 'developer_id': developer, 'reviewer_id': reviewer,
             'command': command, 'inputs': '--thread REQUEST_UUID --config <batch-issues-JSON>'}

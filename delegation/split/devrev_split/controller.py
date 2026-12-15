@@ -6,7 +6,7 @@ import tempfile
 from pathlib import Path
 
 from featssship import (DELEGATION_KEY, check_repo, clean, cli, comment, config_ref,
-                       feature_config, git, link_config, mention, repo_root, run, wake_agent)
+                       feature_config, git, index_worktree, link_config, mention, repo_root, run, wake_agent)
 from score import evaluate, numeric_score
 from sop import Completed, Option, Parameter, State, Workflow
 
@@ -78,6 +78,7 @@ def prepare(args, context):
         git(repo, 'worktree', 'add', '-b', binding['branch'], str(worktree), 'FETCH_HEAD')
     if git(worktree, 'branch', '--show-current') != binding['branch']:
         raise ValueError('The candidate worktree belongs to another branch.')
+    index_worktree(worktree)
     state['worktree'] = str(worktree)
     state.setdefault('base', git(worktree, 'rev-parse', 'HEAD'))
     settings = binding.get('experiment', {})

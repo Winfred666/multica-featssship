@@ -37,7 +37,7 @@ def build(role, destination, *, name=None):
             shutil.copyfile(DELEGATION / 'common' / filename, destination / filename)
         shutil.copyfile(DELEGATION / 'split' / 'PROJECT.md', destination / 'PROJECT.md')
     elif role == 'installation':
-        for filename in ('install.py', 'packages.py'):
+        for filename in ('install.py', 'packages.py', 'role_tools.py'):
             shutil.copyfile(source / filename, destination / filename)
         shutil.copytree(DELEGATION, destination / 'delegation', dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns('__pycache__'))

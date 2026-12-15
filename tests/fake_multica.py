@@ -23,10 +23,17 @@ def main():
     db['calls'].append(args)
     if args[:2] == ['agent', 'get']:
         result = db['agents'][args[2]]
+    elif args[:3] == ['agent', 'mcp', 'list']:
+        result = []
+    elif args[:2] == ['agent', 'update']:
+        result = db['agents'][args[2]]
+        result['mcp_config'] = json.loads(text('mcp-config'))
     elif args[:2] == ['agent', 'create']:
         result = {'id': new(), 'name': option('name'), 'runtime_id': option('runtime-id'),
                   'workspace_id': db['workspace_id'], 'instructions': option('instructions'),
                   'model': option('model', ''), 'thinking_level': option('thinking-level', '')}
+        if '--mcp-config-stdin' in args:
+            result['mcp_config'] = json.loads(text('mcp-config'))
         db['agents'][result['id']] = result
     elif args[:2] == ['project', 'create']:
         result = {'id': new(), 'workspace_id': db['workspace_id'], 'title': option('title'), 'description': '', 'repository': option('repo')}

@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from install import execute, validate
+from install import execute, role_tools, validate
 
 
 class AgentReuseTests(unittest.TestCase):
@@ -21,6 +21,14 @@ class AgentReuseTests(unittest.TestCase):
             result = execute(config, issue, {'main_issue_id': 'main'}, lambda: None)
         self.assertEqual((result['root_issue_id'], result['developer_id'], result['reviewer_id']),
                          ('main', 'worker', 'reviewer'))
+
+    def test_remote_defaults_do_not_install_on_wrong_host(self):
+        issue = {'assignee_id': 'installer'}
+        with patch('install.cli', return_value={'runtime_id': 'local'}), patch('install.provision') as provision:
+            with self.assertRaisesRegex(ValueError, 'remote runtime other'):
+                role_tools('developer', {'runtime_id': 'other'}, issue)
+            self.assertEqual(role_tools('developer', {'runtime_id': 'other', 'mcp_config': {}}, issue), {})
+            provision.assert_not_called()
 
     def test_reviewer_must_be_independent_in_validation_and_execution(self):
         for role in ('delegator', 'developer'):

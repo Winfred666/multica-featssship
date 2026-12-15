@@ -1,5 +1,6 @@
 """Native CLI, comment records and Git operations shared by the local skills."""
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -180,13 +181,25 @@ def check_repo(repo, binding):
         raise ValueError('Run from the configured target repository root.')
 
 
+def index_worktree(worktree):
+    # A linked checkout must not borrow MAIN's index, even under its .git directory.
+    binding = git(worktree, 'config', '--local', '--default', '', '--get', 'featssship.codegraph')
+    if not binding or (worktree / '.codegraph/codegraph.db').exists():
+        return
+    command, node_dir = json.loads(binding)
+    env = dict(os.environ, PATH=node_dir + os.pathsep + os.environ['PATH'])
+    result = subprocess.run([command, 'init', '-y', worktree], env=env, capture_output=True)
+    if result.returncode or not (worktree / '.codegraph/codegraph.db').is_file():
+        raise ValueError(f'CodeGraph did not create a local index in {worktree} (exit {result.returncode}).')
+
+
 def exclude_local(repo):
     path = Path(git(repo, 'rev-parse', '--git-path', 'info/exclude'))
     if not path.is_absolute():
         path = repo / path
     path.parent.mkdir(parents=True, exist_ok=True)
     existing = path.read_text() if path.exists() else ''
-    for pattern in ('/.multica/featssship/', '/.agents/skills/multica-featssship*/'):
+    for pattern in ('/.codegraph/', '/.multica/featssship/', '/.agents/skills/multica-featssship*/'):
         if pattern not in existing.splitlines():
             existing += '\n' + pattern + '\n'
     path.write_text(existing)

@@ -11,6 +11,31 @@ questionnaire: `confirm` installs; `request_edit` returns to drafting.
 Confirmation creates/reuses the MAIN issue, sets up roles/local skills and subscribes CEO.
 MAIN and Developer may reuse the same agent; Reviewer must be distinct from both.
 
+### Role tools
+
+Review `instructions` and `mcp_config` before confirming. For a new role,
+replace either field independently. Supply the complete `mcp_config` object
+(`mcpServers` keyed by name), or `{}` to opt out. Never put credentials in
+shared settings. The installer passes MCP settings via stdin.
+
+Confirmation uses the drafting agent's runtime PATH. Run the installer on the
+same Linux Codex or Claude runtime as the roles. It reuses installed commands,
+otherwise uses the runtime user's npm and Playwright caches. Missing Node/npm
+use a private Python venv with `nodejs-wheel`; missing CodeGraph installs under
+`~/.local/share/featssship`. Downloads require registry access. No sudo or
+workspace MCP library changes.
+
+- Developer: CodeGraph and Context7. Confirmation indexes or syncs the confirmed
+  checkout and excludes `.codegraph/` locally. Dispatch uses the checkout’s local
+  Git setting `featssship.codegraph` to index each new Developer worktree separately.
+- Reviewer: Playwright with vision, screenshots and PDF export. Uses local
+  Chrome or Chromium, downloading Chromium if absent.
+
+Reusing an agent preserves instructions and existing bindings. Confirmation adds
+only missing defaults to readable configurations. Redacted configurations stay
+untouched: verify server names with a member and check the agent's live tools.
+`update` does not change agents or provision tools.
+
 ### Installer agent
 
 Build from a persistent featssship **source checkout** into the configured

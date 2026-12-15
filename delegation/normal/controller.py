@@ -3,7 +3,7 @@ from pathlib import Path
 import shutil
 
 from featssship import (DELEGATION_KEY, DISPATCH_KEY, check_repo, cli, config_ref, entry_command,
-                       git, has_manual, link_config, request_config)
+                       git, has_manual, index_worktree, link_config, request_config)
 from github_issue import issue_link
 from experiment import dispatch_experiment
 from environment import prepare_environment
@@ -91,6 +91,7 @@ def dispatch_item(context, request, record, index):
         record['branch_base'] = git(worktree, 'rev-parse', 'HEAD')
         save_progress(context)
     prepare_environment(repo, worktree)
+    index_worktree(worktree)
     skill = Path('.agents/skills/multica-featssship-develop-review')
     if not (worktree / skill).exists():
         shutil.copytree(repo / skill, worktree / skill,

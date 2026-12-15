@@ -7,7 +7,8 @@ from sop import Option, Parameter, State, Workflow
 
 CACHE_VIEW = False
 
-from install import defaults, execute, update
+from install import ROLE_DEFAULTS, defaults, execute, managed_servers, update
+from role_tools import runtime_path
 
 PROMPT = ('Adjust the config to match the requested workflow. Keep what already fits. '
           'Ask the human one question only if the context leaves something unclear. ')
@@ -17,6 +18,7 @@ COMMENTS = ('Defaults: repository is the target Git URL, not the featssship sour
             'Developer precedence: delegation item developer_id, then direction developer_id, then the installed global Developer. '
             'replace the list to set all concurrent directions. Missing acceptance questions/test_command must be filled from context. '
             'Roles default to new agents using the installer runtime/model; set role.id to reuse one. MAIN and Developer may share an agent; Reviewer must be distinct from both. '
+            'Confirmation installs missing user-local MCP prerequisites and indexes the checkout. Reuse preserves instructions and existing tools. Use mcp_config: {} to opt out. '
             'Blank model inherits the runtime default. Installation creates one MAIN issue; retries and updates use its saved ID. CEO is subscribed. '
             'Keep direction questions separate from review_question_profiles. Preserve custom presets. '
             'For dev, manual defaults to true: require human approval after review and reserve a remote feature branch. '
@@ -56,6 +58,15 @@ def publish(args, context):
     if any(key.startswith('installed_') or key.endswith('_id') for key in patch):
         raise context['error']('invalid_input', 'Use role.id to select an agent; installed_* IDs are maintained by installation.')
     config = merge_patch(context['config'], patch)
+    # A supplied tool set replaces the template, including when explicitly empty.
+    for role in ('developer', 'reviewer', 'delegator'):
+        if isinstance(patch.get(role), dict) and patch[role].get('mcp_config') is not None:
+            config[role]['mcp_config'] = patch[role]['mcp_config']
+    # The human callback runs under the daemon, not the drafting agent.
+    if any(managed_servers(role, config.get(role, {})) for role in ROLE_DEFAULTS):
+        context['state']['runtime_path'] = runtime_path()
+    else:
+        context['state'].pop('runtime_path', None)
     write_config(context, context['reference'], config,
                  context['state'].get('change_request', 'Initial configuration.'))
     return {'this_round_reply_guidance': 'End this turn silently.'}
