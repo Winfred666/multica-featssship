@@ -8,13 +8,17 @@ Reviewer runs `multica sop run multica-featssship-devrev-split --thread <thread>
 using the thread in the Reviewer exp issue description, from the target repository.
 Prepare the Developer exp child, then wait
 for its native questionnaire answer. Developer does not run this SoP.
-Developer attaches an initial pipeline image and updates it during development.
-The candidate_ready answer requires the commit, summary, committed local pipeline
-and visual image attachment ID. Reviewer inspects the named variant and direction
-questions, then runs `submit --review TEXT`. This single action evaluates once,
-validates finite score JSON, posts it plus review directly to MAIN and enters
-terminal `finished`. A publication retry reuses the saved score; closed experiments
-do not restart. No integration,
-merge, source correction loop or push-to-main. Missing evaluation inputs or OS
+Developer commits in the prepared worktree and answers `candidate_ready` with
+`--summary`: one short route paragraph covering the method and public checks.
+Use project requirements for pipeline files and linked images.
+
+Reviewer inspects the pinned variant and runs `measure` with a measured baseline
+in the experiment settings or Reviewer issue metadata. Read the measured
+comparison and direction questions before `submit --review TEXT`. Give one
+self-contained paragraph: conclusion first, strongest measured comparison,
+material tradeoff. Disclose unavailable evidence. The SoP appends the original
+route with links and posts once in MAIN's dispatch thread. Retries reuse the
+saved score. No merge, integration, source correction loop or push-to-main.
+Missing evaluation inputs or OS
 access policy are errors, never synthetic scores. A started evaluation cannot
 be rerun, including after failure or interruption.

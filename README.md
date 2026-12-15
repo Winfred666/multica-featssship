@@ -89,16 +89,18 @@ Both types can share one installation and batch. Direction names, scopes and rev
 questions still apply. For exp directions, `test_command: "evaluate.py"` names the canonical private
 score script rather than a public shell test.
 
-MAIN creates a Reviewer `exp` child. Reviewer prepares a Developer `exp` child
-and sends its native development questionnaire there. Developer commits the
-candidate and answers `candidate_ready` with the local pipeline and visual image
-attachment; only Reviewer runs the split SoP. The fixed split project context
-encourages ontology module dictionaries, connected pipelines and named variants.
-Developer attaches an initial pipeline image and updates it as development proceeds.
-Reviewer's `submit --review TEXT` action evaluates once, validates
-`{"score": <finite number>}`, posts it plus review directly to MAIN and enters
-terminal `finished`. Experiments never merge, integrate or push to main. MAIN's next
-decision is outside this workflow; `manual` only controls normal shipping.
+MAIN creates one Reviewer `exp` issue per named variant. Reviewer prepares a
+Developer child. Developer commits on the prepared branch and answers the native
+`candidate_ready` questionnaire with `--summary` only: one short paragraph on
+the method and public checks. The callback pins HEAD and resolves the project's
+committed pipeline and linked image when available.
+
+Only Reviewer runs the split SoP. Supply a measured `baseline_score` in the
+experiment settings or Reviewer issue metadata. Run `measure` once, then `submit --review TEXT`
+with a conclusion-first paragraph comparing measured results and the tradeoff.
+MAIN receives that paragraph and the original Developer route with links. Raw
+scores stay in Reviewer metadata. See [experiment settings](docs/workflow.md#split-experiment-flow).
+Experiments never merge, integrate or push to main. `manual` only controls normal shipping.
 
 Real evaluation code/data and a dedicated Unix-account boundary must be supplied
 before scoring. Different agent IDs or folders are not isolation. See the

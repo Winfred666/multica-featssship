@@ -11,7 +11,7 @@ from thread import reply_parent, wake_callback, write_config
 SOP_DISPLAY_NAME = 'multica-featssship-delegation'
 
 FIELDS = {**dict.fromkeys(('name', 'request', 'direction', 'title', 'scope', 'github_issue', 'branch', 'review_question_profile', 'parent_branch', 'developer_id'), str),
-          'manual': bool, 'sandbox': dict, 'questions': list}
+          'manual': bool, 'experiment': dict, 'sandbox': dict, 'questions': list}
 DRAFT_PROMPT = ('Read the batch JSON at <file path>, apply the request offline, then publish '
           'with refresh --config-file PATH.')
 OUTER_PROMPT = 'Confirm or edit.'

@@ -186,9 +186,8 @@ exit guidance. See `multica sop dev docs` for completion modes.
 ```text
 MAIN: delegation (same native batch confirmation)
   -> Reviewer exp issue: ready -> prepare -> develop (addressed to Developer)
-       -> Developer exp issue: build variant, attach/update image and answer candidate_ready
-          (commit, summary, committed pipeline file, visual image attachment ID)
-     -> review -> submit(--review) [evaluate once, validate JSON, post to MAIN] -> finished
+       -> Developer exp issue: commit variant -> candidate_ready --summary TEXT
+     -> review -> measure -> report -> submit --review TEXT -> finished
 ```
 
 Reviewer retains the SoP record and identity throughout. The native engine
@@ -214,18 +213,34 @@ credential is published in those attachments, comments, candidate worktrees or
 SoP state. Public direction `test_command` must be `evaluate.py`; no shared
 shell command is executed for scoring. Existing normal test commands are unchanged.
 
-The fixed minimal split context is `delegation/split/PROJECT.md`. Experiment issue descriptions include it without changing unrelated project context. It encourages an ontology module dictionary and a pipeline of connected
-modules; every Reviewer experiment names its variant using the delegated name.
-Developer commits its detailed local pipeline file and attaches an initial visual
-image at development start, then updates that image as the pipeline changes.
-`this_round_reply_guidance` in prepare carries this Developer instruction, and
-the native addressed questionnaire forwards the same text to Developer. The
-candidate_ready callback rejects the base or an empty-change commit, requires a
-committed pipeline blob and an image attached or independently linked to the
-Developer issue, then notifies Reviewer. These checks prove artifacts exist, not
-that the work is relevant or complete; Reviewer must judge that. Reviewer sees the
-committed pipeline and visual before submitting. No module schema or framework
-is imposed.
+The callback checks the saved Developer worktree, configured branch and clean
+status, then pins the full HEAD. The prepared base must be an ancestor and its
+tree must differ. Each variant keeps its own candidate, route and measurement.
+
+An exp direction can provide an `experiment` object. An individual batch item
+can override its fields. Use `pipeline` for a repository-relative file and
+`visual_attachment` for a linked image ID. Developer issue metadata with the
+same keys can identify variant-specific references. Otherwise the callback
+looks for a unique committed file named `pipeline` with any extension and an
+image among the issue's independent artifacts or attachments. Set
+`require_pipeline` or `require_visual` only when the project requires it.
+Absent optional references are omitted. Explicit references must be valid.
+
+Set `experiment.baseline_score` to a measured numeric baseline for this comparison,
+or record `baseline_score` on the Reviewer issue. `measure` requires this baseline
+before reporting and reuses a saved candidate score. It shows both scores,
+route and direction questions before Reviewer writes `--review`. The durable
+`featssship.experiment_evaluation` metadata retains the raw result, measured
+baseline, base and candidate commits, variant, route and references after finish.
+
+MAIN gets one `/note` in the original dispatch thread. Follow the
+[corrected B1 report](/research/issues/R-939#comment-01a27976-8c0e-76a2-8275-451f1af3d7b7):
+lead with the conclusion, strongest measured comparison and material tradeoff
+in one self-contained paragraph. The second links the native Developer answer, copies the
+Developer's method and public checks verbatim, and links the candidate record,
+pipeline and visual where available. The pipeline attachment is a snapshot of
+the pinned Git blob, not a link to the changing checkout. No raw JSON or
+protocol transcript.
 
 ### Private evaluation boundary
 
@@ -283,16 +298,12 @@ operator-provided evaluator must run that code in an OS sandbox with **no hidden
 files, Reviewer credentials, host access or network** and pass only public test
 inputs. The adapter does not execute candidate code or provide that sandbox.
 Do not enable executable candidates without that boundary. Reviewer runs the
-adapter inside the single `submit --review TEXT` action, which validates exactly one finite numeric
-`score`, excluding booleans and extra fields. Only that score is saved/published;
+adapter in `measure`, which accepts only `{"score": <finite number>}`, excluding
+booleans and extra fields. Only that score leaves the evaluator;
 private stdout/stderr and failures are withheld.
 
 The action saves `evaluation_attempted` before starting the canonical process.
 No retries after evaluator failure, malformed output or interruption. Missing
 policy/inputs can be supplied before the first attempt. An interrupted attempt
-without a saved score has no result; do not fabricate one. Delivery posts one
-`{"score": number}` JSON block plus required `--review` text, the variant, local
-pipeline path, visual image and candidate revision as
-a receipt-only `/note` in MAIN's original dispatch thread. It makes no merge,
-integration or push call. MAIN policy, source integration and human approval are
-not altered.
+without a saved score has no result; do not fabricate one. No experiment
+merges, integrates or pushes to main. Normal manual approval is unchanged.

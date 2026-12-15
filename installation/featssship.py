@@ -84,6 +84,8 @@ def request_config(batch, installed=None, *, index):
             raise ValueError('Select a configured profile; do not duplicate Q1 in questions.')
         result.update(review_question_profile=profile, questions=[profiles[profile], *result['questions']])
     result['type'] = selected.get('type', 'dev')
+    if result['type'] == 'exp':
+        result['experiment'] = {**selected.get('experiment', {}), **config.get('experiment', {})}
     if result['type'] not in ('dev', 'exp'):
         raise ValueError('Direction type must be dev or exp.')
     if selected and result.get('name'):

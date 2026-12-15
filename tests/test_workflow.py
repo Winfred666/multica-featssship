@@ -280,11 +280,16 @@ class WorkflowFixture(unittest.TestCase):
         db = self.db()
         db['issues'][developer['id']]['metadata']['independent_artifacts'] = json.dumps([image])
         self.db_path.write_text(json.dumps(db))
-        candidate(commit, 'pipeline.txt')
+        route = 'Connected source to output. Public checks passed.'
+        self.call(MULTICA, 'sop', 'run', skill, 'candidate_ready', '--issue', review['id'], '--summary', route, env=env)
         db = self.db()
         wake = next(row for row in db['comments'] if row['issue_id'] == review['id'] and 'Candidate ready:' in row['content'])
         self.assertEqual(wake['parent_id'], review_thread)
-        self.assertEqual(json.loads(db['issues'][review['id']]['metadata']['sop.' + skill])['status'], 'review')
+        state = json.loads(db['issues'][review['id']]['metadata']['sop.' + skill])
+        self.assertEqual(state['status'], 'review')
+        self.assertEqual(state['submission'], f"./{developer['id']}#comment-{answer}")
+        self.assertEqual((state['route'], state['commit'], state['pipeline'], state['visual']['id']),
+                         (route, commit, 'pipeline.txt', image))
 
     def test_dispatch_completion_help_and_reentry(self):
         from packages import build
