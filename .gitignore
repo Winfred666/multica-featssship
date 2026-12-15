@@ -1,5 +1,13 @@
 __pycache__/
 *.pyc
 .venv/
-.env*
-/.agents/skills/orca-featssship
+.state/
+config.local.*
+.env
+*.egg-info/
+build/
+dist/
+workdirs/
+generated/
+logs/
+.multica/

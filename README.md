@@ -1,55 +1,127 @@
-# orca-featssship
+# multica-featssship
 
-Ship one tested commit per request with an independent review. Orca owns the Run, tasks, dispatches, messages and decisions. Git owns the branches, worktrees and published revisions. There is no board, server or background scheduler.
+MAIN delegates; Developer implements and tests; Reviewer reviews and ships.
 
-## Install or update
+## Install
 
-Use Python 3.11+, Git with `merge-tree --merge-base`, authenticated GitHub CLI and an Orca runtime with supervised workers. From an Orca coordinator in the target checkout, read [SKILL.md](SKILL.md) and the version-matched `orca skills get orchestration`. Use the session’s Orca executable throughout.
+Requires Python 3.11+, Git and authenticated `multica` with `sop run` support.
+Assign an installation issue in the target project with the target repository,
+directions and known role/runtime choices. Review the saved JSON in the native
+questionnaire: `confirm` installs; `request_edit` returns to drafting.
+Confirmation creates/reuses the MAIN issue, sets up roles/local skills and subscribes CEO.
+MAIN and Developer may reuse the same agent; Reviewer must be distinct from both.
 
-1. Register the target with Orca. Verify its GitHub origin, branch and access. Inspect existing hooks and agree on privacy and source checks before changing anything.
-2. Keep a trusted, persistent source checkout. In the target root, create a Run and draft a **private** installation form. Replace these placeholders with the project’s exact questions and policy references:
+### Installer agent
+
+Build from a persistent featssship **source checkout** into the configured
+**target Git checkout** (replace the example paths below). The destination is
+`<target>/.agents/skills/multica-featssship-installation/`, including helpers and
+child bundles. Run the SoP from the target root, not the source or `/tmp`.
+
+```bash
+cd /persistent/source/installation
+python3 -c "from packages import build; build('installation', '/persistent/target/.agents/skills/multica-featssship-installation')"
+cd /persistent/target
+multica sop list
+multica sop run multica-featssship-installation
+```
+
+`sop list` must show that installed path. Follow returned guidance; on comment
+triggers pass `--thread <trigger UUID>`. Keep the target and bundle at these paths:
+callbacks use saved `workdir` and rediscover `.agents/skills/`, not shell-only
+`MULTICA_SOP_SKILL_ROOTS`. Every executing runtime needs access to these local files.
+
+### Update
+
+In the same installation issue, run `git -C /persistent/source pull --ff-only`,
+rebuild the installer using the command above, then run from the target root:
+
+```bash
+multica sop run multica-featssship-installation update
+```
+
+`update` refreshes saved MAIN's delegation/context while keeping settings,
+MAIN identity, progress and in-flight dev-rev copies. Do not repeat initial setup
+or create another MAIN to repair a missing entrypoint.
+
+## Shipping overview
+
+Describe a batch of issues on MAIN. MAIN drafts one `{"issues":[...]}` config
+(default: one item). Download and edit the whole JSON, then use
+`refresh --config-file PATH` to publish it. The native questionnaire in the same
+issue thread lets outer confirm dispatch directly or submit one batch-change
+request to MAIN for drafting. Partial batches retry with `confirm` without
+recreating children; do not edit a batch once a child exists.
+Reviewer approves or requests corrections in the same feature issue, then owns
+approved integration, push and completion. Developer handles source corrections.
+
+DEBUG mode publishes HTML state graphs during runs. See [workflow details](docs/workflow.md)
+for development and protocol documentation.
+
+## Configuration
+
+The installer owns `featssship-config.json`: repository, parent branch, roles,
+directions, manual default and optional sandbox settings. Batch items contain
+request-specific overrides; universal defaults still come from the installer.
+
+Set `directions[].developer_id` to an existing agent UUID in the installer config:
 
 ```json
-{
-  "kind":"install", "repository":"owner/repo", "parent":"main",
-  "github":{"policy":"preserve","source_checks":"private guide or plugin reference"},
-  "developer":"codex", "reviewer":"codex", "manual":true,
-  "profiles":{"minimal":"Exact minimal Q1", "simplify":"Exact simplification Q1"},
-  "directions":{"general":{"type":"dev","prefix":"feat/general",
-    "scope":["."],"prerequisites":[],"test":"git diff --check HEAD^ HEAD",
-    "questions":["Does the change meet the request?"]}}
-}
+{"directions": [{
+  "name": "frontend", "type": "dev", "developer_id": "DEVELOPER_UUID", "scope": "src/ui/",
+  "questions": ["Does the UI match the requested behavior?"],
+  "test_command": "git diff --check", "branch_prefix": "feat/frontend"
+}]}
 ```
 
-```sh
-orca orchestration run-create --environment local --objective "Ship a reviewed change"
-python3 "$SOURCE/forms.py" draft "$PRIVATE/install.json" install-1
-```
+Precedence: delegation-item `developer_id` > selected direction `developer_id` >
+installation-wide Developer. Submit with `publish --patch '<JSON>'`; outer still
+confirms installation. The directions array replaces the whole list, so retain
+existing directions, scopes and questions.
 
-3. Show the human the complete proposal. Only the coordinator may record the answer using the [decision procedure](SKILL.md#decisions). Confirmation installs a pinned copy in Git’s private common directory and links `.agents/skills/orca-featssship` locally. Never commit local configuration or receipts.
+Draft publication writes config revisions; confirmation checkpoints role IDs in
+metadata without publishing config. Use the latest draft and serialize edits.
 
-To update, fast-forward the trusted source. Start with the active installation’s `install.json`, edit only what changed and confirm a **new** revision from the updated source. Existing batches keep their pinned skill and settings. Never update a running worker’s copy.
+### Split experiments
 
-## Delegate
+Set `directions[].type` to `exp` for experiments or `dev` for shipping (the default).
+Both types can share one installation and batch. Direction names, scopes and review
+questions still apply. For exp directions, `test_command: "evaluate.py"` names the canonical private
+score script rather than a public shell test.
 
-Describe the outcome and acceptance evidence. Draft one batch, inspect the resolved JSON and confirm it before dispatch:
+MAIN creates a Reviewer `exp` child. Reviewer prepares a Developer `exp` child
+and sends its native development questionnaire there. Developer commits the
+candidate and answers `candidate_ready` with the local pipeline and visual image
+attachment; only Reviewer runs the split SoP. The fixed split project context
+encourages ontology module dictionaries, connected pipelines and named variants.
+Developer attaches an initial pipeline image and updates it as development proceeds.
+Reviewer's `submit --review TEXT` action evaluates once, validates
+`{"score": <finite number>}`, posts it plus review directly to MAIN and enters
+terminal `finished`. Experiments never merge, integrate or push to main. MAIN's next
+decision is outside this workflow; `manual` only controls normal shipping.
 
-```json
-{"kind":"batch","developer":"codex","reviewer":"pi",
- "items":[{"name":"parser","title":"fix(general): parse empty input",
-  "request":"Handle empty input without changing valid results.",
-  "scope":["src/parser.py"],"questions":["Does empty input return the documented result?"]}]}
-```
+Real evaluation code/data and a dedicated Unix-account boundary must be supplied
+before scoring. Different agent IDs or folders are not isolation. See the
+[private evaluation contract](docs/workflow.md#private-evaluation-boundary).
 
-```sh
-S=$(cd .agents/skills/orca-featssship && pwd -P)
-python3 "$S/forms.py" draft "$PRIVATE/batch.json" batch-1
-```
+感谢 [LINUX DO](https://linux.do/) 社区的支持。
 
-Set `developer` and `reviewer` independently before confirmation. Each worker selector resolves from item → batch → direction → installation. Check the expanded form before confirming. Even when both use the same agent CLI, review requires a separate worker.
+## Branch environments
 
-The commit subject must match the confirmed `type(direction): action`. Use an installed direction and one of `feat`, `fix`, `simplify`, `refactor`, `chore`, `docs`, `test`, `perf`, `style`, `build`, `ci`, `revert`, `delete`. By default `simplify` and `refactor` select the simplification question; other types select minimization. Set `profile` to override. Q1 is inherited once, followed by the selected acceptance questions verbatim.
+Normal dispatch preserves existing branch environments. It links missing ignored
+`.env*` files to MAIN's ignored originals; tracked examples and existing files stay
+untouched. No secret values enter the delegation config or tracked files.
 
-Scope entries are repository-relative files or directories. Use `needs` for other item names and direction `prerequisites` for required directions. For an already shipped prerequisite, supply `evidence` mapping direction to full published SHA.
+For identical package.json, package-lock.json and .npmrc, installed MAIN npm
+modules seed one reusable snapshot in Git's common `featsship-envs/` directory.
+New children link to that snapshot, not mutable MAIN node_modules. Different
+inputs or missing MAIN modules run isolated `npm ci --include=dev` using npm's
+normal cache. Installation failure retains the child/worktree for dispatch retry.
+Existing Python environments are not changed.
 
-Independent items can run concurrently. Each gets one branch and workspace, with fresh supervised workers for implementation and review. `manual:false` skips only the human integration decision. Read [Develop and review](SKILL.md#develop-and-review) for submission, retries and cleanup. Research stops at review. [Experiments](SKILL.md#private-experiments) require separate accounts and never integrate.
+**Before changing dependencies or running npm install/ci in a linked child:**
+check `test -L node_modules`, unlink only that symlink (`unlink node_modules`),
+then run `npm ci --include=dev` for the current lockfile before npm install.
+Never install into or edit the shared snapshot. MAIN installs use MAIN's own
+node_modules, so cannot invalidate an existing snapshot. Detach a linked .env
+before branch-specific edits; otherwise edits intentionally affect MAIN's file.
