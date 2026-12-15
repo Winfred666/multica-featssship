@@ -17,7 +17,9 @@ From `installation/`, use `packages.build('installation', destination)`,
 `multica sop dev validate DIRECTORY`. Build the installer at the persistent target's
 `.agents/skills/multica-featssship-installation/` using the [README commands](../README.md#installer-agent).
 [install.deploy](../installation/install.py) then installs MAIN/shipping bundles under `.agents/skills/`.
-Dispatch copies dev-rev into each child worktree; updates leave in-flight copies untouched.
+Dispatch copies dev-rev into each shipping worktree. Updates rebuild the source
+of future copies, preserving target `config.json`, existing child copies and
+the shared split entrypoint used by active experiments.
 Installation deploys `split-feature` alongside `feature`; delegation selects the child workflow from each direction type.
 The CLI supplies the engine; each SKILL.md declares `metadata: {sop: symbolic}`.
 
@@ -29,6 +31,21 @@ saves that directory in `sop.<name>.workdir`;
 reruns `multica sop run NAME` there with the daemon environment, not the caller's shell.
 Keep the recorded directory/bundles accessible to that runtime. Moving a bundle does
 not migrate `workdir`; fresh checkouts do not inherit these local files.
+
+## Outer authorization
+
+Multica 0.8.5 (`945d2f35b`) supports one `State.owner` per questionnaire.
+`wrapper.state_owner` keeps only `issue_id`, `thread`, `id` and `content` for
+addressed states. `Option` has no responder policy. The native callback does
+not supply a trusted per-choice respondent identity to the action. A second
+agent owner cannot receive only a subset of the pending question's options.
+
+Keep the agent ID blank for installer `confirm`/`request_edit`, batch
+`confirm`/`request_changes` and manual `final_approve`/`rework`/`cancel`.
+Agent requests need native per-option authorization or a separate restricted
+callback into the same pending state. Do not infer human authority from CLI
+arguments, the executing agent or comment text. Human addressing alone does
+not prove the identity of a direct local CLI caller.
 
 ## Shipping flow
 
@@ -72,8 +89,10 @@ MAIN runs one sequential batch with `--thread <request UUID>` and optional
 `--config '{"issues":[{}]}'` (one default item). Agent-owned `edit` shows a JSON
 working copy. `refresh --config-file PATH` validates and publishes the whole batch,
 including its first publication, then enters addressed-owner `outer_decide`. The final
-refresh action returns minimal `this_round_reply_guidance` for a brief change
-explanation; the engine publishes the native questionnaire in self
+refresh action requests one short paragraph naming only fields changed in this
+revision and linking the current attachment. Edit only `issues`; `resolved` is
+regenerated from installation settings and item overrides, never consumed as
+input. The engine publishes the native questionnaire in self
 `MULTICA_ISSUE_ID` and the current thread. Outer `confirm` directly dispatches;
 `request_changes --change-request TEXT` returns to MAIN drafting with that request. No comment
 confirmation scan or responder restriction is added. Partial failures retain
@@ -100,7 +119,7 @@ is addressed to MAIN's delegator. Neither role names or creates the branch.
 Later actions reject another branch or repository; review rejects a changed submitted HEAD.
 Integration accepts the approved revision or its scripted rebase checkpoint, not unrelated source edits.
 Dispatch prepares the selected local branch and one issue-owned worktree.
-`manual` is a boolean inherited from installation and overridable per batch item.
+`manual` defaults to true for dev, with item settings overriding installation defaults.
 Only manual mode creates/pushes a remote feature branch; its first push leases
 the reserved revision and corrections lease the prior submission. Automatic
 features stay local until their approved result is pushed to the existing parent branch.
@@ -161,7 +180,10 @@ Wrong-role calls exit nonzero on stderr without JSON or writes.
 
 Select `review` to inspect the request, scope and selected questions.
 The installation direction's `questions` apply by default; a delegation `questions`
-list replaces them. Reviewer returns one `--finding` with `approve` or `rework`.
+list replaces them. Fresh installs prepend the configured Q1 once: `simplify`
+for refactor/simplify titles, `minimal` otherwise, unless the item selects a
+`review_question_profile`. Existing installations without profiles retain their
+questions. Reviewer returns one `--finding` with `approve` or `rework`.
 Question order is presentation order, not per-question stepping or parallel tasks.
 
 The HTML graph comes from `Workflow`; action docstrings explain local logic.

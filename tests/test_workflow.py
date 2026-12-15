@@ -40,9 +40,32 @@ class BranchNamingTests(unittest.TestCase):
             with self.subTest(item=item):
                 self.assertEqual(request_config({'issues': [item]}, installed, index=0)['developer_id'], developer)
 
-    def test_default_install_direction_explicitly_uses_dev(self):
+    def test_fresh_review_presets_and_manual_default(self):
         with patch('install.cli', return_value={}):
-            self.assertEqual(defaults({'assignee_id': 'installer'})['directions'][0]['type'], 'dev')
+            installed = defaults({'assignee_id': 'installer'})
+        self.assertTrue(installed.pop('manual'))
+        direction = installed['directions'][0]
+        self.assertEqual(direction['type'], 'dev')
+        profiles = installed['review_question_profiles']
+        self.assertNotEqual(profiles['minimal'], profiles['simplify'])
+        direction['questions'] = ['Works?', 'Accessible?']
+        item = {}
+        for kind in ('feat', 'fix', 'chore', 'simplify', 'refactor'):
+            item['title'] = kind + '(ui): change'
+            binding = request_config({'issues': [item]}, installed, index=0)
+            profile = 'simplify' if kind in ('refactor', 'simplify') else 'minimal'
+            self.assertEqual(binding['questions'], [profiles[profile], 'Works?', 'Accessible?'])
+            self.assertTrue(binding['manual'])
+        installed['manual'] = False
+        item['review_question_profile'] = 'minimal'
+        direction['questions'].insert(0, profiles['minimal'])
+        binding = request_config({'issues': [item]}, installed, index=0)
+        self.assertEqual(binding['questions'], [profiles['minimal'], 'Works?', 'Accessible?'])
+        self.assertFalse(binding['manual'])
+        for manual in (True, False):
+            installed['manual'] = not manual
+            item['manual'] = manual
+            self.assertIs(request_config({'issues': [item]}, installed, index=0)['manual'], manual)
 
     def test_direction_type_selection(self):
         installed = {'directions': [{'name': 'repair'}, {'name': 'trial', 'type': 'exp'}]}
@@ -200,6 +223,56 @@ class WorkflowFixture(unittest.TestCase):
             self.installer('publish', '--patch', '{}')
             self.assertEqual(self.installer('confirm')['status'], 'finished')
 
+    def start_batch(self, items):
+        db = self.db()
+        main = next(row for row in db['issues'].values() if row['title'].startswith('MAIN DEV:'))
+        thread = str(uuid.uuid4())
+        db['comments'].append({'id': thread, 'issue_id': main['id'], 'parent_id': None,
+                               'content': 'Batch request', 'revision': 1})
+        self.db_path.write_text(json.dumps(db))
+        name = 'multica-featssship-' + self.ids['project'][:8]
+        env = {**self.env, 'MULTICA_ISSUE_ID': main['id'], 'MULTICA_AGENT_ID': main['assignee_id'],
+               'MULTICA_WORKSPACE_ID': self.ids['workspace'], 'MULTICA_COMMENT_ID': thread}
+        self.call(MULTICA, 'sop', 'run', name, '--thread', thread, '--config', json.dumps({'issues': items}), env=env)
+        state = json.loads(self.db()['issues'][main['id']]['metadata']['sop.' + name])
+        return main, thread, name, env, Path(state['draft']['path'])
+
+    def test_update_refreshes_manual_gate_for_new_children(self):
+        self.install()
+        skill = 'multica-featssship-develop-review'
+        template = Path('.agents/skills') / skill
+        resolver = self.repo / template / 'featssship.py'
+        previous = resolver.read_text().replace("get('manual', True)", "get('manual', False)")
+        resolver.write_text(previous)
+        active = self.repo / '.git/featsship/active' / template
+        shutil.copytree(resolver.parent, active)
+        resolver.with_name('config.json').write_text('{"DEBUG": false}')
+        self.assertEqual(self.installer('update')['status'], 'finished')
+        self.assertEqual((active / resolver.name).read_text(), previous)
+        self.assertNotIn('manual', self.read_answers())
+
+        main, thread, name, env, path = self.start_batch([{'name': 'repair', 'request': 'Repair message.'}])
+        self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', str(path), env=env)
+        self.call(MULTICA, 'sop', 'run', name, 'confirm', env=env)
+        db = self.db()
+        child = next(row for row in db['issues'].values() if row.get('parent_issue_id') == main['id'])
+        tree = self.repo / '.git/featsship' / child['id']
+        self.assertEqual(json.loads((tree / template / 'config.json').read_text()), {'DEBUG': False})
+        self.assertNotIn('manual', self.document(child, DELEGATION_KEY)['issues'][0])
+        reviewer = config_ref(main)['installed_reviewer_id']
+        anchor = str(uuid.uuid4())
+        db['comments'].append({'id': anchor, 'issue_id': child['id'], 'parent_id': None,
+                               'content': 'Submitted', 'revision': 1})
+        child['assignee_id'] = reviewer
+        child['metadata']['sop.' + skill] = json.dumps({'status': 'review', 'workdir': str(tree),
+            'commit': self.call('git', 'rev-parse', 'HEAD', cwd=tree).stdout.strip()})
+        self.db_path.write_text(json.dumps(db))
+        env.update(MULTICA_ISSUE_ID=child['id'], MULTICA_AGENT_ID=reviewer, MULTICA_COMMENT_ID=anchor)
+        result = self.call(MULTICA, 'sop', 'run', skill, 'approve', '--finding', 'Verified.', cwd=tree, env=env)
+        self.assertEqual(json.loads(result.stdout)['status'], 'manual_approve')
+        owner = json.loads(self.db()['issues'][child['id']]['metadata']['sop.' + skill])['owner']
+        self.assertEqual((owner['issue_id'], owner['thread'], owner['id']), (main['id'], thread, None))
+
     def test_split_questionnaire_uses_child_threads_and_direction_developer(self):
         config = self.read_answers()
         direction_developer = str(uuid.uuid4())
@@ -212,21 +285,28 @@ class WorkflowFixture(unittest.TestCase):
             'runtime_id': self.ids['runtime'], 'workspace_id': self.ids['workspace']}
         self.db_path.write_text(json.dumps(db))
         self.install()
-        db = self.db()
-        main = next(row for row in db['issues'].values() if row['title'].startswith('MAIN DEV:'))
-        reviewer_id = config_ref(db['issues'][self.ids['installer']])['installed_reviewer_id']
-        thread = str(uuid.uuid4())
-        db['comments'].append({'id': thread, 'issue_id': main['id'], 'parent_id': None,
-                               'content': 'Experiment request', 'revision': 1})
-        self.db_path.write_text(json.dumps(db))
-        name = 'multica-featssship-' + self.ids['project'][:8]
-        env = {**self.env, 'MULTICA_ISSUE_ID': main['id'], 'MULTICA_AGENT_ID': main['assignee_id'],
-               'MULTICA_WORKSPACE_ID': self.ids['workspace'], 'MULTICA_COMMENT_ID': thread}
-        self.call(MULTICA, 'sop', 'run', name, '--thread', thread, '--config',
-                  json.dumps({'issues': [{'name': 'repair', 'request': 'Repair benchmark.', 'direction': 'message'},
-                                         {'name': 'variant', 'request': 'Develop a variant.', 'direction': 'experiment'}]}), env=env)
-        state = json.loads(self.db()['issues'][main['id']]['metadata']['sop.' + name])
-        self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', state['draft']['path'], env=env)
+        main, thread, name, env, path = self.start_batch([
+            {'name': 'repair', 'request': 'Repair benchmark.', 'direction': 'message'},
+            {'name': 'variant', 'request': 'Develop a variant.', 'direction': 'experiment'}])
+        reviewer_id = config_ref(main)['installed_reviewer_id']
+        for revision in ('initial', 'edited'):
+            draft = json.loads(path.read_text())
+            draft['issues'][0]['request'] = revision
+            path.write_text(json.dumps(draft))
+            result = self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', str(path), env=env)
+            guidance = json.loads(result.stdout)['instruction']
+            self.assertIn('one short paragraph naming only fields changed', guidance)
+            published = self.db()['issues'][main['id']]
+            owner = json.loads(published['metadata']['sop.' + name])['owner']
+            self.assertEqual((owner['issue_id'], owner['thread'], owner['id']), (main['id'], thread, None))
+            row = published['attachments'][-1]
+            self.assertIn(urlsplit(row['markdown_url']).path, guidance)
+            resolved = json.loads(row['data'])['resolved'][0]
+            self.assertEqual(resolved['request'], revision)
+            self.assertTrue(resolved['manual'])
+            self.assertNotIn(resolved['questions'][0], guidance)
+            if revision == 'initial':
+                self.call(MULTICA, 'sop', 'run', name, 'request_changes', '--change-request', 'Edit request', env=env)
         self.call(MULTICA, 'sop', 'run', name, 'confirm', env=env)
         db = self.db()
         children = [row for row in db['issues'].values() if row.get('parent_issue_id') == main['id']]

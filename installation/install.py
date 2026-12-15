@@ -19,7 +19,10 @@ def section(original, text):
 def defaults(issue):
     source = cli('agent', 'get', issue['assignee_id'])
     settings = {key: source.get(key, '') for key in ('runtime_id', 'model', 'thinking_level')}
-    return {'repository': '', 'parent_branch': 'main', 'manual': False,
+    return {'repository': '', 'parent_branch': 'main', 'manual': True,
+            'review_question_profiles': {
+                'minimal': 'What can be removed while still meeting the request and preserving existing behavior?',
+                'simplify': 'Which paths or concepts became simpler, and what evidence shows behavior is unchanged?'},
             **{role: {'name': 'Featssship ' + label, **settings}
                for role, label in (('delegator', 'Delegator'), ('developer', 'Developer'), ('reviewer', 'Reviewer'))},
             'directions': [{'name': 'main', 'type': 'dev', 'scope': '.', 'questions': [],
@@ -27,7 +30,7 @@ def defaults(issue):
 
 
 def validate(config):
-    if not isinstance(config.get('manual', False), bool):
+    if not isinstance(config.get('manual', True), bool):
         raise ValueError('manual must be true or false.')
     def required(data, key):
         if not isinstance(data.get(key), str) or not data[key].strip():
@@ -128,10 +131,10 @@ def update(config, issue, state):
     if not main_id:
         raise ValueError('The installation checkpoint has no MAIN issue ID; do not create another MAIN.')
     root = cli('issue', 'get', main_id)
-    deploy(config, issue, root, include_feature=False)
+    deploy(config, issue, root, refresh_split=False)
 
 
-def deploy(config, issue, root, *, include_feature=True):
+def deploy(config, issue, root, *, refresh_split=True):
     extension = Path(config.get('project_extension') or Path(__file__).with_name('project.py')).expanduser()
     if config.get('project_extension') and not extension.is_file():
         raise ValueError('Configured project extension is missing; refusing an uncustomized installation: ' + str(extension))
@@ -148,11 +151,11 @@ def deploy(config, issue, root, *, include_feature=True):
     name = 'multica-featssship-' + issue['project_id'][:8]
     command_name = config.get('delegation_sop', name)
     build('delegation', destination / name, name=command_name)
-    # Existing dev-rev entry paths may be pinned by in-flight issues.
-    for feature_role in ('feature', 'split-feature'):
-        feature_destination = destination / skill_name(feature_role)
-        if include_feature or not feature_destination.exists():
-            build(feature_role, feature_destination)
+    # Shipping children run their own copies. Split runs use the shared entrypoint.
+    build('feature', destination / skill_name('feature'))
+    split = destination / skill_name('split-feature')
+    if refresh_split or not split.exists():
+        build('split-feature', split)
     if extension.exists():
         import importlib.util
         spec = importlib.util.spec_from_file_location('featssship_project', extension)

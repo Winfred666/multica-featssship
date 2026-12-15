@@ -57,14 +57,14 @@ def merge_patch(config, patch):
 
 def request_config(batch, installed=None, *, index):
     """Resolve one batch item against live universal settings."""
-    config = {key: value for key, value in batch.items() if key != 'issues'}
+    config = {key: value for key, value in batch.items() if key not in ('issues', 'resolved')}
     config.update(batch['issues'][index])
     installed = installed if installed is not None else read_config(config['source'])
     directions = installed['directions']
     name = config.get('direction', directions[0]['name'] if len(directions) == 1 else None)
     selected = next((d for d in directions if d['name'] == name), {})
     result = {key: installed[key] for key in ('repository', 'sandbox') if key in installed}
-    result.update(parent_branch=installed.get('parent_branch', 'main'), manual=installed.get('manual', False),
+    result.update(parent_branch=installed.get('parent_branch', 'main'), manual=installed.get('manual', True),
                   **{role + '_id': installed.get('installed_' + role + '_id') for role in ('delegator', 'developer', 'reviewer')},
                   direction=name, scope=selected.get('scope', ''), test_command=selected.get('test_command', ''),
                   questions=selected.get('questions', []))
@@ -80,9 +80,10 @@ def request_config(batch, installed=None, *, index):
             result['title'] = f"{kind}({name}): {action if sep else title}"
         default = 'simplify' if kind in ('refactor', 'simplify') else 'minimal'
         profile = config.get('review_question_profile', default)
-        if profile not in profiles or any(q in profiles.values() for q in result['questions']):
-            raise ValueError('Select a configured profile; do not duplicate Q1 in questions.')
-        result.update(review_question_profile=profile, questions=[profiles[profile], *result['questions']])
+        if profile not in profiles:
+            raise ValueError('Select a configured review question profile.')
+        questions = list(dict.fromkeys([profiles[profile], *result['questions']]))
+        result.update(review_question_profile=profile, questions=questions)
     result['type'] = selected.get('type', 'dev')
     if result['type'] == 'exp':
         result['experiment'] = {**selected.get('experiment', {}), **config.get('experiment', {})}
@@ -95,9 +96,10 @@ def request_config(batch, installed=None, *, index):
 
 def delegation_config(installed, batch, source, main_issue_id, dispatch_thread):
     document = {'source': source, 'main_issue_id': main_issue_id,
-                'dispatch_thread': dispatch_thread, 'issues': [dict(item) for item in batch['issues']]}
+                'dispatch_thread': dispatch_thread, 'issues': [dict(item) for item in batch['issues']], 'resolved': []}
     for index, item in enumerate(document['issues']):
         resolved = request_config(document, installed, index=index)
+        document['resolved'].append(resolved)
         for key in ('direction', 'branch'):
             if resolved.get(key):
                 item[key] = resolved[key]

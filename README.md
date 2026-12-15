@@ -40,8 +40,8 @@ rebuild the installer using the command above, then run from the target root:
 multica sop run multica-featssship-installation update
 ```
 
-`update` refreshes saved MAIN's delegation/context while keeping settings,
-MAIN identity, progress and in-flight dev-rev copies. Do not repeat initial setup
+`update` refreshes MAIN’s delegation, context and template for new dev children.
+It preserves settings, MAIN identity, progress and in-flight dev-rev copies. Do not repeat initial setup
 or create another MAIN to repair a missing entrypoint.
 
 ## Shipping overview
@@ -49,7 +49,7 @@ or create another MAIN to repair a missing entrypoint.
 Describe a batch of issues on MAIN. MAIN drafts one `{"issues":[...]}` config
 (default: one item). Download and edit the whole JSON, then use
 `refresh --config-file PATH` to publish it. The native questionnaire in the same
-issue thread lets outer confirm dispatch directly or submit one batch-change
+issue thread lets a human confirm dispatch directly or submit one batch-change
 request to MAIN for drafting. Partial batches retry with `confirm` without
 recreating children; do not edit a batch once a child exists.
 Reviewer approves or requests corrections in the same feature issue, then owns
@@ -63,6 +63,18 @@ for development and protocol documentation.
 The installer owns `featssship-config.json`: repository, parent branch, roles,
 directions, manual default and optional sandbox settings. Batch items contain
 request-specific overrides; universal defaults still come from the installer.
+Dev children require human approval by default, even when `manual` is missing.
+An explicit item boolean wins over the installation setting. `false` permits
+integration after Reviewer approval. Experiments never integrate.
+
+Fresh installs provide `review_question_profiles`: `simplify` for `simplify:`
+and `refactor:` titles, `minimal` otherwise. Set `review_question_profile` on
+an item to select another configured preset. Q1 precedes direction questions.
+Updates preserve existing profiles and questions. Edit `issues` only: each
+publication rebuilds the attachment's `resolved` snapshot for review.
+
+Installation, batch and manual review questionnaires remain human-addressed.
+[The installed CLI cannot authorize agents for individual choices](docs/workflow.md#outer-authorization).
 
 Set `directions[].developer_id` to an existing agent UUID in the installer config:
 

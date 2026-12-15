@@ -18,7 +18,8 @@ COMMENTS = ('Defaults: repository is the target Git URL, not the featssship sour
             'replace the list to set all concurrent directions. Missing acceptance questions/test_command must be filled from context. '
             'Roles default to new agents using the installer runtime/model; set role.id to reuse one. MAIN and Developer may share an agent; Reviewer must be distinct from both. '
             'Blank model inherits the runtime default. Installation creates one MAIN issue; retries and updates use its saved ID. CEO is subscribed. '
-            'manual defaults to false; true requires superior approval after automated review and permits a remote feature branch. '
+            'Keep direction questions separate from review_question_profiles. Preserve custom presets. '
+            'For dev, manual defaults to true: require human approval after review and reserve a remote feature branch. '
             'Experiment directions retain scope/questions; set test_command to evaluate.py, the private canonical score script, not a public shell command. '
             'Never put hidden data, evaluator code or credentials in this shared attachment. '
             'Use a JSON merge patch: objects merge, arrays replace, null removes a field.')
@@ -102,7 +103,7 @@ workflow = Workflow(
     State('finished', 'Installation retained for the existing MAIN. On an update request, use the latest featssship '
           'source checkout or rebuilt installer and run update from the target repository. Otherwise, end this turn.',
           precheck=observed),
-    Option('update', 'Refresh the saved MAIN’s local delegation and installation-managed context; keep in-flight dev-rev copies.', refresh),
+    Option('update', 'Refresh the saved MAIN’s delegation, shipping template and installation-managed context; keep in-flight dev-rev copies.', refresh),
     Option('replace', 'Retire the saved MAIN and draft a fresh installation for native confirmation.', replace_main,
            params=(Parameter('--change-request', 'Explicit replacement request and configuration changes'),)),
     edges=(

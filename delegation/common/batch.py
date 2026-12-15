@@ -12,10 +12,11 @@ SOP_DISPLAY_NAME = 'multica-featssship-delegation'
 
 FIELDS = {**dict.fromkeys(('name', 'request', 'direction', 'title', 'scope', 'github_issue', 'branch', 'review_question_profile', 'parent_branch', 'developer_id'), str),
           'manual': bool, 'experiment': dict, 'sandbox': dict, 'questions': list}
-DRAFT_PROMPT = ('Read the batch JSON at <file path>, apply the request offline, then publish '
+DRAFT_PROMPT = ('Read <file path>. Edit issues offline, not the generated resolved snapshot. Publish '
           'with refresh --config-file PATH.')
 OUTER_PROMPT = 'Confirm or edit.'
-REPLY_GUIDANCE = 'Briefly explain the batch changes in this thread, then end this turn.'
+REPLY_GUIDANCE = ('Reply in this thread in one short paragraph naming only fields changed in this draft or revision. '
+                  'Omit unchanged settings and questions. End the turn after linking the current full config: ')
 
 
 def save_progress(context):
@@ -26,7 +27,7 @@ def save_progress(context):
 def batch_config(batch, context):
     envelope = {'source': config_ref(context['main']), 'main_issue_id': context['issue_id'],
                 'dispatch_thread': context['record']['thread']}
-    if (not isinstance(batch, dict) or set(batch) - {'issues', *envelope}
+    if (not isinstance(batch, dict) or set(batch) - {'issues', 'resolved', *envelope}
             or not isinstance(batch.get('issues'), list) or not batch['issues']
             or any(key in batch and batch[key] != value for key, value in envelope.items())):
         raise ValueError('Use {"issues": [{...}]} and keep source/owner/thread references unchanged.')
@@ -73,7 +74,8 @@ def configured(context):
         path = Path(draft['path'])
     else:
         path = download_config(context['reference'], tempfile.mkdtemp(prefix='featssship-delegation-'))
-        context['revision'] = attachment(context['reference'])['id']
+        context['attachment'] = attachment(context['reference'])
+        context['revision'] = context['attachment']['id']
     context.update(config=json.loads(path.read_text()), config_path=str(path))
 
 
@@ -89,7 +91,7 @@ def outer_owner(context):
 
 
 def outer_view(context):
-    row = attachment(context['reference'])
+    row = context['attachment']
     return {'instruction': OUTER_PROMPT + '\n\n[' + row['filename'] + '](' + row['markdown_url'] + ').'}
 
 
@@ -112,4 +114,4 @@ def refresh(args, context):
     context['state'].pop('change_request', None)
     context['argv'] = []
     configured(context)
-    return {'this_round_reply_guidance': REPLY_GUIDANCE}
+    return {'this_round_reply_guidance': REPLY_GUIDANCE + context['attachment']['markdown_url']}

@@ -5,8 +5,9 @@ metadata: {sop: symbolic}
 ---
 
 Inputs: a batch request in MAIN DEV: and optional `--config '{"issues":[{}]}'`.
-Use per-item `manual: true` for outer approval or `false` for automatic integration
-after review.
+Dev defaults to `manual: true` for human approval. Preserve explicit installation
+or item overrides. Use `review_question_profile` only to override title selection;
+do not copy preset or direction questions into the draft.
 
 From the target repository in MAIN DEV:, run
 `multica sop run multica-featssship --thread <request UUID>`.
@@ -19,5 +20,6 @@ references. Later `--help` shows this guide; start the next draft with `--thread
 
 Edit the shown JSON offline and run the returned `refresh --config-file PATH`
 command to publish it. Outer confirms or requests changes through the native
-questionnaire; do not answer on outer's behalf. Follow the returned reply and
-error guidance, then end the publication turn.
+questionnaire; do not answer on outer's behalf. On first publication and edits,
+reply in one short paragraph naming only fields changed in this draft and linking
+the current full config. Do not repeat unchanged settings or questions.
