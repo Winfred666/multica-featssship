@@ -7,5 +7,5 @@ Each Reviewer experiment owns one named variant of that dictionary/pipeline.
 Commit the project pipeline and update its linked visual when required.
 Developer answers with one paragraph on the method and public checks. Reviewer
 measures the pinned candidate before writing a conclusion and tradeoff. MAIN
-receives the measured comparison and original route. No experiment merge,
-integration or push-to-main; MAIN's next-step policy is outside this procedure.
+receives the comparison and original route, then a human decides. Rework
+uses the same pair. Only MAIN can publish an approved candidate.

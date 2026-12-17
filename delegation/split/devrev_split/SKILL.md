@@ -1,6 +1,6 @@
 ---
 name: multica-featssship-devrev-split
-description: Reviewer-owned experiment with addressed development and one private score.
+description: Measure each experiment revision once and hand human-approved results to MAIN.
 metadata: {sop: symbolic}
 ---
 
@@ -18,9 +18,13 @@ in the experiment settings or Reviewer issue metadata. Read the measured
 comparison and direction questions before `submit --review TEXT`. Give one
 self-contained paragraph: conclusion first, strongest measured comparison,
 material tradeoff. Disclose unavailable evidence. The SoP appends the original
-route, candidate record and any linked visual, then posts once in MAIN's
-dispatch thread. Retries reuse the saved score. No merge, integration,
-source correction loop or push-to-main.
-Missing evaluation inputs or OS
-access policy are errors, never synthetic scores. A started evaluation cannot
-be rerun, including after failure or interruption.
+route, candidate record and any linked visual in MAIN's dispatch thread.
+Wait for the human questionnaire. Rework returns to the same Developer for
+a revised commit, a new measurement and a fresh decision. Cancel ends both
+issues. Neither experiment role merges or pushes main. Missing evaluation
+inputs or OS policy stop scoring. Never repeat a started measurement.
+
+On approval, only MAIN runs the handoff command from the target checkout
+on the MAIN issue, `multica sop run multica-featssship-devrev-split integrate --issue <Reviewer issue ID>`.
+If publication or verification fails, preserve both issues and the worktree.
+Resolve the blocker and retry the same command. Never dispatch another DEV issue.

@@ -4,7 +4,6 @@ import shutil
 import subprocess
 
 ROOT = Path(__file__).resolve().parent
-# Source checkout: sibling bundle. Standalone installer: bundled child.
 DELEGATION = ROOT / 'delegation' if (ROOT / 'delegation').is_dir() else ROOT.parent / 'delegation'
 SOURCES = {'installation': ROOT, 'delegation': DELEGATION / 'normal',
            'feature': DELEGATION / 'normal/dev-rev',
@@ -41,15 +40,15 @@ def build(role, destination, *, name=None):
             shutil.copyfile(source / filename, destination / filename)
         shutil.copytree(DELEGATION, destination / 'delegation', dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns('__pycache__'))
-        # Remove superseded installation-wide routing from rebuilt bundles.
         for old in ('common/router.py', 'split/controller.py', 'split/SKILL.md'):
             (destination / 'delegation' / old).unlink(missing_ok=True)
-        # Retire only the old installer-owned entrypoints after the layout move.
         for old in (destination / 'delegation', destination / 'delegation/dev-rev'):
             for filename in ('SKILL.md', 'controller.py', 'featssship.py', 'github_issue.py', 'config.json'):
                 (old / filename).unlink(missing_ok=True)
     elif role == 'split-feature':
-        shutil.copyfile(source / 'score.py', destination / 'score.py')
+        for filename in ('score.py', 'adoption.py'):
+            shutil.copyfile(source / filename, destination / filename)
+        shutil.copyfile(SOURCES['feature'] / 'controller.py', destination / 'shipping.py')
     for filename in (*ENGINE_FILES, 'DEBUG.md', 'entry.py', 'commit_report.py', 'installation.json'):
         (destination / filename).unlink(missing_ok=True)
     if role in ('feature', 'split-feature'):

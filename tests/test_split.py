@@ -61,8 +61,8 @@ class ExperimentTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.repo = Path(directory.name)
-        identity = patch.dict(os.environ, GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.test',
-                              GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.test')
+        identity = patch.dict(os.environ, GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@users.noreply.github.com',
+                              GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@users.noreply.github.com')
         identity.start()
         self.addCleanup(identity.stop)
         git(self.repo, 'init', '-b', 'main')
@@ -146,7 +146,7 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(context['state']['visual']['id'], 'attached')
         self.assertNotIn('design.txt', json.dumps(context['state']))
 
-    def test_missing_baseline_and_interrupted_finalization_reuse_score_and_note(self):
+    def test_missing_baseline_and_interrupted_report_reuse_score_and_note(self):
         _, args, context = self.variant('resume')
         actions, state, issue = self.actions, context['state'], context['issue']
         state.update(commit='a' * 40, variant='resume', route=args.summary, submission='./resume#comment-answer',
@@ -169,9 +169,7 @@ class ExperimentTests(unittest.TestCase):
         update = Mock(side_effect=[TimeoutError('status update failed'), 'in_review'])
 
         def finalize(*words):
-            if words[1] == 'metadata':
-                metadata[actions['SUBMITTED_KEY']] = 'true'
-            elif words[1] == 'get':
+            if words[1] == 'get':
                 return issue
             elif words[2] == context['issue_id']:
                 self.assertEqual(words[4], 'in_review')
@@ -180,7 +178,7 @@ class ExperimentTests(unittest.TestCase):
         actions['cli'].side_effect = finalize
         with self.assertRaisesRegex(TimeoutError, 'status update'):
             actions['submit'](review, context)
-        self.assertIn(actions['SUBMITTED_KEY'], metadata)
+        self.assertEqual(state['delivered'], 'posted')
         self.assertEqual(issue['status'], 'in_progress')
         actions['observed'](context)
         actions['submit'](review, context)

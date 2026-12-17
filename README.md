@@ -113,7 +113,7 @@ on the child even after submission. When Reviewer approves, a labelled child
 waits for a human decision. Otherwise integration starts immediately.
 Both paths require independent review and the configured checks.
 [Removing it while waiting](docs/workflow.md#live-manual-approval) wakes Reviewer
-to resume the approved revision. Experiments never integrate.
+to resume the approved revision. Experiments always require human approval.
 
 Fresh installs provide `review_question_profiles`: `simplify` for `simplify:`
 and `refactor:` titles, `minimal` otherwise. Set `review_question_profile` on
@@ -155,13 +155,18 @@ Developer child. Developer commits on the prepared branch and answers the native
 public checks in one short paragraph. The callback pins HEAD and keeps the
 linked image when available. Any required pipeline stays in Git.
 
-Only Reviewer runs the split SoP. Supply a measured `baseline_score` in the
-experiment settings or Reviewer issue metadata. Run `measure` once, then `submit --review TEXT`
+Supply a measured `baseline_score` in the experiment settings or Reviewer issue
+metadata. Reviewer runs `measure` once per revision, then `submit --review TEXT`
 with a conclusion-first paragraph comparing measured results and the tradeoff.
 MAIN receives that paragraph, the original Developer route, the candidate record
 and any linked visual. Raw scores stay in Reviewer metadata.
-See [experiment settings](docs/workflow.md#split-experiment-flow).
-Experiments never merge, integrate or push to main. `manual` only controls normal shipping.
+
+The original MAIN thread shows the report followed by one human decision.
+**Approve** asks MAIN to publish the measured candidate and verify it on current
+main before closing both issues. **Rework** sends the same pair back for a
+revision and fresh approval. **Cancel** closes both without publication.
+Only MAIN integrates. [Retry a failed publication](docs/workflow.md#split-experiment-flow)
+without repeating measurement or creating a DEV issue.
 
 Real evaluation code/data and a dedicated Unix-account boundary must be supplied
 before scoring. Different agent IDs or folders are not isolation. See the

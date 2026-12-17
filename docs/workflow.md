@@ -8,7 +8,7 @@ delegation/common/             Shared dispatch, batch drafting and GitHub links
 delegation/normal/             Normal delegation controller and SKILL.md
   dev-rev/                     Developer and Reviewer shipping procedure
 delegation/split/              Experiment context
-  devrev_split/                Reviewer-owned procedure and canonical score adapter
+  devrev_split/                Experiment review, score adapter and MAIN handoff
 ```
 
 From `installation/`, use `packages.build('installation', destination)`,
@@ -227,7 +227,10 @@ exit guidance. See `multica sop dev docs` for completion modes.
 MAIN: delegation (same native batch confirmation)
   -> Reviewer exp issue: ready -> prepare -> develop (addressed to Developer)
        -> Developer exp issue: commit variant -> candidate_ready --summary TEXT
-     -> review -> measure -> report -> submit --review TEXT -> finished
+     -> review -> measure -> report -> submit --review TEXT -> manual_approve
+          Approve -> MAIN integration -> verified publication -> both done
+          Rework  -> develop on the same branch
+          Cancel  -> both cancelled
 ```
 
 MAIN supplies the Reviewer thread via `--thread`. Reviewer prepares a Developer
@@ -239,12 +242,34 @@ the answered question and wakes Reviewer once in the original thread. Reviewer
 resumes `review` in the saved SoP workdir. The candidate stays in the Developer
 worktree.
 
-The Reviewer submit action enters terminal `finished`, which clears native SoP
-state. It first marks both issues `in_review`, not `done`, and saves the public
-`featssship.experiment_submitted` receipt. That receipt prevents another evaluation
-even if the issue is reopened. Acceptance remains outside
-the experiment. Publication retries before completion reuse the saved real score,
-not another evaluation. The review text is a required submit argument.
+Reviewer submits the measured report before the engine forwards a single
+human questionnaire to the original MAIN thread. Both issues stay `in_review`.
+The card contains only the decision. Resuming reuses the report and question.
+The callback checks the native member reply to the active question on the
+Reviewer issue. The `manual` label has no effect on experiments.
+
+**Approve** hands the pinned commit to MAIN after the decision is saved.
+From the MAIN issue, its assigned delegator runs the following command in
+the target checkout. The Reviewer issue still owns the checkpoint.
+
+```sh
+multica sop run multica-featssship-devrev-split integrate --issue "$REVIEWER_ISSUE_ID"
+```
+
+The split package reuses dev-rev's worktree checks, push, local parent update
+and cleanup. If main advanced, MAIN replays the measured change from its
+original base, keeping the candidate branch intact. It saves the publication
+commit before pushing, fetches main again and verifies the commit and its
+changes are still present. Only then does it record `integrated` in the
+evaluation, close both issues and release the worktree and branch. On conflict,
+rejection or failed verification, preserve the pair and retry the same command
+after resolving the blocker. An already published revision skips the push.
+No DEV issue or new evaluation is needed.
+
+**Rework** returns both issues to `in_progress` and asks the same Developer for a
+changed candidate. Reviewer measures the revision once and submits a new report
+for a fresh decision. **Cancel** closes both as cancelled and releases the local
+experiment without changing main.
 
 The existing owner/filename/index config links resolve installation roles,
 directions, scope and questions. Developer receives the same public reference,
@@ -348,5 +373,5 @@ private stdout/stderr and failures are withheld.
 The action saves `evaluation_attempted` before starting the canonical process.
 No retries after evaluator failure, malformed output or interruption. Missing
 policy/inputs can be supplied before the first attempt. An interrupted attempt
-without a saved score has no result; do not fabricate one. No experiment
-merges, integrates or pushes to main. Normal manual approval is unchanged.
+without a saved score has no result. Neither experiment role merges or pushes
+to main. MAIN publication never invokes the private evaluator.

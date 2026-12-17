@@ -5,9 +5,10 @@ layout and package builds. Keep procedure scripts in their owning SoP folder.
 Use the CLI-owned Symbolic-SoP engine. Keep this repository atomic; no submodules.
 
 Shipping rules below describe dev directions. Exp directions use
-`delegation/split/`: MAIN -> Reviewer exp -> Developer exp. Reviewer alone
-runs that SoP; Developer answers the addressed questionnaire. No experiment
-integration, merge or push-to-main. Select the child procedure by direction type at dispatch.
+`delegation/split/`: MAIN -> Reviewer exp -> Developer exp. Developer answers
+the addressed questionnaire. Reviewer measures and reports. Only MAIN may
+integrate a human-approved candidate through the shared shipping script.
+Select the child procedure by direction type at dispatch.
 See [the enforced evaluation boundary](docs/workflow.md#private-evaluation-boundary)
 before using any hidden input. Shared config links are public, never secret storage.
 

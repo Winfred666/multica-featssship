@@ -12,9 +12,9 @@ from role_tools import provision
 START, END = '<!-- featssship:installation -->', '<!-- /featssship:installation -->'
 
 
-DUTIES = {'delegator': 'Only draft and delegate features with the repository-local featssship skill, then receive results.',
+DUTIES = {'delegator': 'Draft and delegate features with the repository-local featssship skill and receive results. For human-approved experiments, run the MAIN integration handoff on the existing pair.',
           'developer': 'Own only development: implement, test, correct and submit via the selected repository-local workflow. In experiments, answer the addressed development questionnaire when finished; do not run the Reviewer SoP.',
-          'reviewer': 'Own review and completion via the selected repository-local workflow; return shipping source corrections to Developer. Experiment issues use only the Reviewer-owned split SoP, one private score and review to MAIN, never integration or push-to-main.'}
+          'reviewer': 'Own review and completion via the selected repository-local workflow. Return shipping corrections to Developer. For experiments, measure each revision once and report to MAIN. Never integrate or push experiments to main.'}
 
 ROLE_DEFAULTS = {
     'developer': {
@@ -217,7 +217,6 @@ def deploy(config, issue, root, *, refresh_split=True):
     name = 'multica-featssship-' + issue['project_id'][:8]
     command_name = config.get('delegation_sop', name)
     build('delegation', destination / name, name=command_name)
-    # Shipping children run their own copies. Split runs use the shared entrypoint.
     build('feature', destination / skill_name('feature'))
     split = destination / skill_name('split-feature')
     if refresh_split or not split.exists():
@@ -229,7 +228,6 @@ def deploy(config, issue, root, *, refresh_split=True):
         spec.loader.exec_module(project_hooks)
         project_hooks.install(repo, config)
     if not config.get('preserve_main_content', False):
-        # Replace only this installer's context block, preserving project context.
         project_text = re.sub(re.escape(START) + r'.*?' + re.escape(END), '', project.get('description') or '', flags=re.S)
         if project_text != (project.get('description') or ''):
             cli('project', 'update', project['id'], '--description', project_text)

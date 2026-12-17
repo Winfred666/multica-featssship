@@ -1,4 +1,4 @@
-"""Reviewer owns one experiment; Developer answers an addressed questionnaire."""
+"""Reviewer measures a candidate. Only MAIN can publish a human-approved result."""
 import json
 import re
 import shlex
@@ -6,12 +6,11 @@ from pathlib import Path
 
 from featssship import (DELEGATION_KEY, check_repo, clean, cli, comment, config_ref,
                        feature_config, git, index_worktree, link_config, mention, repo_root, run)
+from adoption import EVALUATION_KEY, finish
 from thread import deliver_handoff as artifacts, handoff_on_save
 from score import evaluate, numeric_score
 from sop import Completed, Option, Parameter, State, Workflow
 
-SUBMITTED_KEY = 'featssship.experiment_submitted'
-EVALUATION_KEY = 'featssship.experiment_evaluation'
 DEVELOPER_REPLY_GUIDANCE = (
     'Commit the candidate on the prepared branch. Update any linked image in place. '
     'Answer candidate_ready with --summary only. Describe the method and public checks in one short '
@@ -21,18 +20,24 @@ DEVELOPER_REPLY_GUIDANCE = (
 
 def observed(context):
     issue = cli('issue', 'get', context['issue_id'])
+    state, args = context['state'], context['args']
+    if not state and (issue['status'] in ('done', 'cancelled') or EVALUATION_KEY in issue['metadata']):
+        raise Completed('Experiment already closed. End this turn silently.', target=Workflow.FINISHED)
     binding = feature_config(issue)
-    if issue['assignee_id'] != binding['reviewer_id'] or context['agent_id'] != binding['reviewer_id']:
+    if binding['type'] != 'exp' or issue['assignee_id'] != binding['reviewer_id']:
+        raise ValueError('Use the assigned Reviewer experiment issue.')
+    if state.get('status') == 'integration':
+        main = cli('issue', 'get', binding['main_issue_id'])
+        if (context['native_issue_id'] != main['id'] or
+                context['agent_id'] != main['assignee_id'] or main['assignee_id'] != binding['delegator_id']):
+            raise ValueError('Only the assigned MAIN agent on MAIN can integrate this experiment.')
+    elif context['agent_id'] != binding['reviewer_id']:
         raise ValueError('Only the assigned Reviewer runs this experiment SoP. Developer answers its questionnaire.')
     context.update(issue=issue, binding=binding)
-    # An active delivery may still need the last status update after the receipt was saved.
-    finished = issue['metadata'].get(SUBMITTED_KEY) and not context['state'].get('delivered')
-    if finished or issue['status'] in ('in_review', 'done', 'cancelled'):
-        raise Completed('Experiment already submitted or closed. End this turn silently.', target=Workflow.FINISHED)
-    if context['args'].thread:
-        context['state'].setdefault('review_thread', context['args'].thread)
-    elif context['native_issue_id'] == context['issue_id'] and context['native_comment_id']:
-        context['state'].setdefault('review_thread', context['native_comment_id'])
+    trigger = context['native_comment_id'] if context['native_issue_id'] == context['issue_id'] else None
+    if args.thread or trigger:
+        state.setdefault('review_thread', args.thread or trigger)
+    args.thread = trigger or state.get('review_thread')
 
 
 def reviewer(context):
@@ -55,7 +60,6 @@ def prepare(args, context):
     state, binding = context['state'], context['binding']
     if not state.get('review_thread'):
         raise ValueError('Start the Reviewer SoP with --thread from the experiment issue description.')
-    context['args'].thread = state['review_thread']
     repo = repo_root()
     check_repo(repo, binding)
     title = 'dev-' + binding['title']
@@ -102,8 +106,9 @@ def prepare(args, context):
 
 def developer(context):
     state, binding = context['state'], context['binding']
+    task = 'Revise' if state.get('previous_commit') else 'Develop'
     return {'id': binding['developer_id'], 'issue_id': state['developer_issue_id'], 'thread': state['developer_thread'],
-            'content': mention(binding['developer_id']) + ' Develop variant ' + binding['name'] + ' in ' +
+            'content': f"{mention(binding['developer_id'])} {task} variant {binding['name']} in " +
                        state['worktree'] + '.\n\n' + DEVELOPER_REPLY_GUIDANCE}
 
 
@@ -121,7 +126,6 @@ def validate_pipeline(repo, commit, child, settings):
     try:
         committed = path and git(repo, 'cat-file', '-t', f'{commit}:{path}') == 'blob'
     except ValueError:
-        # Git includes the path in its missing-file error.
         committed = False
     if not committed:
         raise ValueError('Set experiment.pipeline to a file committed in the candidate.')
@@ -142,12 +146,16 @@ def visual_reference(child, settings, args):
         raise ValueError('Link the required image to the Developer issue.')
 
 
-def submitted(args, context):
-    state, binding = context['state'], context['binding']
-    # The CLI folds the Developer answer into the Reviewer question and removes the command.
-    question = state.get('questionnaire', {}).get('que_comment_id')
+def current_question(context):
+    question = context['state'].get('questionnaire', {}).get('que_comment_id')
     if not question or not context['native_comment_id'] or context['native_issue_id'] != context['issue_id']:
         raise ValueError('Answer the native questionnaire on the Reviewer issue.')
+    return question
+
+
+def submitted(args, context):
+    state, binding = context['state'], context['binding']
+    question = current_question(context)
     repo = Path(state['worktree'])
     common = Path(git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'))
     if (repo != common / 'featsship' / state['developer_issue_id']
@@ -160,6 +168,8 @@ def submitted(args, context):
     git(repo, 'merge-base', '--is-ancestor', state['base'], commit)
     if not git(repo, 'diff', '--name-only', state['base'], commit, '--'):
         raise ValueError('Complete and commit a candidate with actual changes before answering.')
+    if state.get('previous_commit') and not git(repo, 'diff', '--name-only', state['previous_commit'], commit, '--'):
+        raise ValueError('Revise the candidate before resubmitting it.')
     child = cli('issue', 'get', state['developer_issue_id'])
     settings = binding.get('experiment', {})
     validate_pipeline(repo, commit, child, settings)
@@ -231,14 +241,13 @@ def delivery(conclusion, context):
 
 def submit(args, context):
     """```dot
-    digraph submit { saved_evidence -> two_paragraph_note -> finished; }
+    digraph submit { saved_evidence -> two_paragraph_note -> human_decision; }
     ```"""
     state, binding = context['state'], context['binding']
     if not state.get('delivered'):
         note = delivery(args.review, context)
         main, thread = binding['main_issue_id'], binding['dispatch_thread']
         if state.get('publishing'):
-            # A lost response may have left the note on MAIN without a saved comment ID.
             replies = cli('issue', 'comment', 'list', main, '--thread', thread, '--full')
             state['delivered'] = next((row['id'] for row in replies if f"[Developer’s route]({state['submission']})" in row['content']
                                        and row.get('parent_id') == thread), None)
@@ -248,10 +257,47 @@ def submit(args, context):
         if not state.get('delivered'):
             state['delivered'] = comment(main, note, thread)['id']
         context['save_state']()
-    cli('issue', 'update', state['developer_issue_id'], '--status', 'in_review', '--no-start')
-    cli('issue', 'metadata', 'set', context['issue_id'], '--key', SUBMITTED_KEY, '--value', 'true', '--type', 'string')
-    cli('issue', 'update', context['issue_id'], '--status', 'in_review', '--no-start')
+    pair_status(context, 'in_review')
     return {'this_round_reply_guidance': 'End this turn silently.'}
+
+
+def pair_status(context, status):
+    for issue_id in (context['state']['developer_issue_id'], context['issue_id']):
+        cli('issue', 'update', issue_id, '--status', status, '--no-start')
+
+
+def human(context):
+    binding, state = context['binding'], context['state']
+    report = f"./{binding['main_issue_id']}#comment-{state['delivered']}"
+    return {'issue_id': binding['main_issue_id'], 'thread': binding['dispatch_thread'],
+            'id': None, 'content': f"/note [Review {state['variant']}]({report})."}
+
+
+def decide(args, context):
+    """```dot
+    digraph decide { member -> approve -> MAIN; member -> rework -> Developer; member -> cancel -> release; }
+    ```"""
+    state, binding = context['state'], context['binding']
+    question = current_question(context)
+    replies = cli('issue', 'comment', 'list', context['issue_id'], '--thread', question, '--full')
+    answer = next((row for row in replies if row['id'] == context['native_comment_id']
+                   and row.get('parent_id') == question and row.get('author_type') == 'member'), None)
+    prefix = '!sop-remote ' + context['skill'] + ' '
+    if (not answer or not answer['content'].startswith(prefix) or
+            json.loads(answer['content'][len(prefix):]).get('args') != context['argv']):
+        raise ValueError('Only a human answer to this experiment questionnaire can decide.')
+    if args.event == 'approve':
+        return handoff_on_save(context, binding['delegator_id'],
+                               f"Publish approved variant {state['variant']} at `{state['commit']}` on this issue pair.",
+                               issue_id=binding['main_issue_id'], parent=binding['dispatch_thread'])
+    if args.event == 'rework':
+        pair_status(context, 'in_progress')
+        state['previous_commit'] = state.pop('commit')
+        for key in ('score', 'evaluation_attempted', 'baseline_score', 'delivered', 'publishing',
+                    'submission', 'route', 'visual'):
+            state.pop(key, None)
+        return {'this_round_reply_guidance': 'End this turn silently.'}
+    return finish(args, context)
 
 
 workflow = Workflow(
@@ -269,8 +315,17 @@ workflow = Workflow(
           view=report, preview='Compare {baseline_score} to {score} and explain the tradeoff.'),
     Option('submit', 'Send the conclusion and original route to MAIN.', submit,
            params=(Parameter('--review', 'One conclusion-first measured comparison and tradeoff paragraph'),)),
-    State('finished', 'Report sent to MAIN. End this turn silently.', final=True),
+    State('manual_approve', 'Adopt this experiment?', precheck=observed, owner=human),
+    Option('approve', 'Approve', decide),
+    Option('rework', 'Rework', decide),
+    Option('cancel', 'Cancel', decide),
+    State('integration', 'MAIN: integrate the approved candidate. Preserve the experiment on failure and retry integrate.',
+          precheck=observed),
+    Option('integrate', 'Publish and verify the approved candidate on current main.', finish),
     edges=(('ready', 'prepare'), ('prepare', 'develop'), ('develop', 'candidate_ready'), ('candidate_ready', 'review'),
-           ('review', 'measure'), ('measure', 'report'), ('report', 'submit'), ('submit', 'finished')),
+           ('review', 'measure'), ('measure', 'report'), ('report', 'submit'), ('submit', 'manual_approve'),
+           ('manual_approve', 'approve'), ('approve', 'integration'), ('integration', 'integrate'),
+           ('integrate', Workflow.FINISHED), ('manual_approve', 'rework'), ('rework', 'develop'),
+           ('manual_approve', 'cancel'), ('cancel', Workflow.FINISHED)),
     params=(Parameter('--thread', 'Reviewer experiment thread from its issue description', required=False),),
 )

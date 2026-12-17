@@ -26,8 +26,9 @@ def post(context, content, *, attachment=None):
     return cli(*words, input=content)
 
 
-def handoff_on_save(context, agent_id, message, *, parent=None):
-    context['pending_handoff'] = (agent_id, message, parent or context['state'].get('reply_parent'))
+def handoff_on_save(context, agent_id, message, *, parent=None, issue_id=None):
+    context['pending_handoff'] = (agent_id, message, parent or context['state'].get('reply_parent'),
+                                  issue_id or context['issue_id'])
     return {'this_round_reply_guidance': 'End this turn silently.'}
 
 
@@ -35,14 +36,17 @@ def deliver_handoff(context):
     """The CLI calls artifacts after saving the new state and closing the question."""
     if not (handoff := context.get('pending_handoff')):
         return {}
-    agent_id, message, parent = handoff
-    issue_id, state = context['issue_id'], context['state']
+    agent_id, message, parent, issue_id = handoff
+    state = context['state']
     summary = message.partition('\n')[0]
-    resume = f"Resume {state['status']} in {state['workdir']} with `multica sop run {context['skill']}`."
+    command = f"multica sop run {context['skill']}"
+    if issue_id != context['issue_id']:
+        action, = state['output']['next_step']
+        command = action['command'] + ' --issue ' + context['issue_id']
+    resume = f"Resume {state['status']} in {state['workdir']} with `{command}`."
     try:
         if not parent:
             raise ValueError('No saved reply thread on the SoP owner issue.')
-        # Multica suppresses mentions only when both the task agent and issue match.
         if (agent_id, issue_id) == (context['agent_id'], context['native_issue_id']):
             wakeup = cli('issue', 'wakeup', 'create', issue_id, '--kind', 'at', '--after', '1s', '--mode', 'once',
                          '--agent-id', agent_id, '--parent', parent, '--instruction', summary + ' ' + resume)
@@ -56,14 +60,11 @@ def deliver_handoff(context):
             if target.get('status') not in ('queued', 'coalesced', 'deferred'):
                 raise ValueError(target.get('reason_code') or 'Multica did not confirm the mention.')
     except ValueError as error:
-        # Ordinary artifact exceptions are warnings. A nonzero exit makes the
-        # daemon report the failure in the thread without a second trigger.
         raise SystemExit(f'{summary} Handoff to {agent_id} failed ({error}). {resume}') from error
     return {}
 
 
 def write_config(context, reference, config, message=' '):
-    # TODO: Replace immutable attachment revisions with native deliverable update.
     with tempfile.TemporaryDirectory(prefix='.featssship-', dir=Path.cwd()) as directory:
         path = Path(directory) / reference['filename']
         path.write_text(json.dumps(config, indent=2) + '\n')
