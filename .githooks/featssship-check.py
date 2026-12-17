@@ -29,8 +29,13 @@ PRIVATE = re.compile(
     r'["\']?[\w./+~-]{4,}(?![\w.(])|\b[a-z]+://[^/\s]+:[^/\s]+@)')
 QUOTED = r'''"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*' '''
 RAW = r'R"([^\s()\\]{0,16})\(.*?\)\1"'
-C_LITERAL = re.compile(RAW + '|' + QUOTED, re.S | re.X)
-JS_LITERAL = re.compile(r'\\/|`(?:\\.|[^`\\])*`|' + QUOTED, re.S | re.X)
+CPP_NUMBER = r"\b[0-9]\w*(?:'\w+)+"
+C_LITERAL = re.compile('|'.join((RAW, CPP_NUMBER, QUOTED)), re.S | re.X)
+GO_LITERAL = re.compile(r'`[^`]*`|' + QUOTED, re.X)
+JS_REGEX = (r'(?:^|(?<=[=(:,!?;{&|>\[])|\b(?:return|case|throw)\b)\s*'
+            r'/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+/[a-z]*')
+JS_CODE = re.compile('|'.join((QUOTED, JS_REGEX, r'\\/|//|/\*|[{}`]')), re.S | re.X)
+JS_TEMPLATE = re.compile(r'\\.|`|\$\{', re.S)
 
 
 def limit(path):
@@ -42,14 +47,36 @@ def limit(path):
     return LIMITS.get(path.suffix.lower(), 500)
 
 
+def script_comment(text):
+    closing = []
+    offset = 0
+    while True:
+        pattern = JS_TEMPLATE if closing and closing[-1] == '`' else JS_CODE
+        match = pattern.search(text, offset)
+        if not match:
+            return False
+        offset = match.end()
+        delimiter = match[0]
+        if delimiter in ('//', '/*'):
+            return True
+        if closing and delimiter == closing[-1]:
+            closing.pop()
+        elif delimiter == '`':
+            closing.append('`')
+        elif delimiter in ('{', '${'):
+            closing.append('}')
+
+
 def comment(path, text):
     ext = path.suffix.lower()
     if ext in PYTHON:
         for item in tokenize.generate_tokens(io.StringIO(text).readline):
             if item.type == tokenize.COMMENT and not (item.start == (1, 0) and item.string.startswith('#!')):
                 return True
+    if ext in SCRIPT:
+        return script_comment(text)
     if ext in BRACES:
-        literals = JS_LITERAL if ext in SCRIPT | {'.go'} else C_LITERAL
+        literals = GO_LITERAL if ext == '.go' else C_LITERAL
         code = literals.sub(' ', re.sub(r'\\\r?\n', '', text))
         return '//' in code or '/*' in code
     if ext in SHELL:
