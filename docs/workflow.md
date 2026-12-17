@@ -258,29 +258,32 @@ status, then pins the full HEAD. The prepared base must be an ancestor and its
 tree must differ. Each variant keeps its own candidate, route and measurement.
 
 An exp direction can provide an `experiment` object. An individual batch item
-can override its fields. Use `pipeline` for a repository-relative file and
-`visual_attachment` for a linked image ID. Developer issue metadata with the
-same keys can identify variant-specific references. Otherwise the callback
-looks for a unique committed file named `pipeline` with any extension and an
-image among the issue's independent artifacts or attachments. Set
-`require_pipeline` or `require_visual` only when the project requires it.
-Absent optional references are omitted. Explicit references must be valid.
+can override its fields. Set `pipeline` to a repository-relative path only if
+the project requires that file. With `require_pipeline: true` and no configured
+path, the callback uses the Developer issue's existing `pipeline` metadata.
+It checks the file type at the pinned commit without reading or uploading the
+source. The path stays out of workflow state and reports. Other projects skip
+this check entirely.
+
+Set `visual_attachment` in the experiment settings or Developer issue metadata
+to select a linked image. Otherwise the callback looks for one among the issue's
+independent artifacts and attachments. Set `require_visual` to require an image.
 
 Set `experiment.baseline_score` to a measured numeric baseline for this comparison,
 or record `baseline_score` on the Reviewer issue. `measure` requires this baseline
 before reporting and reuses a saved candidate score. It shows both scores,
 route and direction questions before Reviewer writes `--review`. The durable
 `featssship.experiment_evaluation` metadata retains the raw result, measured
-baseline, base and candidate commits, variant, route and references after finish.
+baseline, base and candidate commits, variant, route, link to the Developer
+answer and any visual.
 
 MAIN gets one `/note` in the original dispatch thread. Follow the
 [corrected B1 report](/research/issues/R-939#comment-01a27976-8c0e-76a2-8275-451f1af3d7b7):
 lead with the conclusion, strongest measured comparison and material tradeoff
-in one self-contained paragraph. The second links the native Developer answer, copies the
-Developer's method and public checks verbatim, and links the candidate record,
-pipeline and visual where available. The pipeline attachment is a snapshot of
-the pinned Git blob, not a link to the changing checkout. No raw JSON or
-protocol transcript.
+in one self-contained paragraph. The second links the native Developer answer,
+copies the Developer's method and public checks verbatim, and links the candidate
+record and any visual. Keep pipeline source, paths and links out of both paragraphs.
+Omit raw JSON and protocol transcripts.
 
 ### Private evaluation boundary
 

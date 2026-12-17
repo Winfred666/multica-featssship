@@ -449,23 +449,22 @@ class WorkflowFixture(unittest.TestCase):
                                'content': 'Candidate ready', 'revision': 1})
         self.db_path.write_text(json.dumps(db))
         env.update(MULTICA_COMMENT_ID=answer)
-        def candidate(commit, pipeline, *, ok=True):
+        def candidate(commit):
             return self.call(MULTICA, 'sop', 'run', skill, 'candidate_ready', '--issue', review['id'],
-                             '--commit', commit, '--summary', 'Variant', '--pipeline', pipeline,
-                             '--visual-attachment', image, env=env, ok=ok)
+                             '--commit', commit, '--summary', 'Variant', '--visual-attachment', image, env=env, ok=False)
         base = self.call('git', 'rev-parse', 'HEAD', cwd=tree).stdout.strip()
-        self.assertIn('actual changes', json.loads(candidate(base, 'message.txt', ok=False).stdout)['error']['message'])
+        self.assertIn('actual changes', json.loads(candidate(base).stdout)['error']['message'])
         self.call('git', 'commit', '--allow-empty', '-m', 'Empty experiment', cwd=tree)
         empty = self.call('git', 'rev-parse', 'HEAD', cwd=tree).stdout.strip()
-        self.assertIn('actual changes', json.loads(candidate(empty, 'message.txt', ok=False).stdout)['error']['message'])
-        (tree / 'pipeline.txt').write_text('source -> output\n')
+        self.assertIn('actual changes', json.loads(candidate(empty).stdout)['error']['message'])
+        (tree / 'pipeline.txt').write_text('source -> output\n' * 1024)
         self.call('git', 'add', 'pipeline.txt', cwd=tree)
         self.call('git', 'commit', '-m', 'Experiment pipeline', cwd=tree)
         commit = self.call('git', 'rev-parse', 'HEAD', cwd=tree).stdout.strip()
         db = self.db()
         db['attachments'][image]['issue_id'] = str(uuid.uuid4())
         self.db_path.write_text(json.dumps(db))
-        self.assertIn('Developer issue', json.loads(candidate(commit, 'pipeline.txt', ok=False).stdout)['error']['message'])
+        self.assertIn('Developer issue', json.loads(candidate(commit).stdout)['error']['message'])
         db = self.db()
         db['issues'][developer['id']]['metadata']['independent_artifacts'] = json.dumps([image])
         self.db_path.write_text(json.dumps(db))
@@ -473,8 +472,13 @@ class WorkflowFixture(unittest.TestCase):
         self.call(MULTICA, 'sop', 'run', skill, 'candidate_ready', '--issue', review['id'], '--summary', route, env=env)
         state = self.assert_wakeup_after_save(review, skill, review_thread, 'review')
         self.assertEqual(state['submission'], f"./{review['id']}#comment-{question}")
-        self.assertEqual((state['route'], state['commit'], state['pipeline'], state['visual']['id']),
-                         (route, commit, 'pipeline.txt', image))
+        self.assertEqual((state['route'], state['commit'], state['visual']['id']), (route, commit, image))
+        saved = self.db()['issues'][review['id']]['metadata']['sop.' + skill]
+        self.assertLessEqual(len(saved.encode()), 8192)
+        self.assertNotIn('pipeline', saved)
+        self.assertNotIn('source -> output', saved)
+        self.assertIn('/image', state['output']['instruction'])
+        self.assertIn('Is the variant valid?', state['output']['instruction'])
 
     def test_dispatch_completion_help_and_reentry(self):
         from packages import build

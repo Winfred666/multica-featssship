@@ -151,15 +151,16 @@ score script rather than a public shell test.
 
 MAIN creates one Reviewer `exp` issue per named variant. Reviewer prepares a
 Developer child. Developer commits on the prepared branch and answers the native
-`candidate_ready` questionnaire with `--summary` only: one short paragraph on
-the method and public checks. The callback pins HEAD and resolves the project's
-committed pipeline and linked image when available.
+`candidate_ready` questionnaire with `--summary` only. Describe the method and
+public checks in one short paragraph. The callback pins HEAD and keeps the
+linked image when available. Any required pipeline stays in Git.
 
 Only Reviewer runs the split SoP. Supply a measured `baseline_score` in the
 experiment settings or Reviewer issue metadata. Run `measure` once, then `submit --review TEXT`
 with a conclusion-first paragraph comparing measured results and the tradeoff.
-MAIN receives that paragraph and the original Developer route with links. Raw
-scores stay in Reviewer metadata. See [experiment settings](docs/workflow.md#split-experiment-flow).
+MAIN receives that paragraph, the original Developer route, the candidate record
+and any linked visual. Raw scores stay in Reviewer metadata.
+See [experiment settings](docs/workflow.md#split-experiment-flow).
 Experiments never merge, integrate or push to main. `manual` only controls normal shipping.
 
 Real evaluation code/data and a dedicated Unix-account boundary must be supplied

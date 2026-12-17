@@ -1,8 +1,6 @@
 """Reviewer owns one experiment; Developer answers an addressed questionnaire."""
 import json
 import re
-import subprocess
-import tempfile
 from pathlib import Path
 
 from featssship import (DELEGATION_KEY, check_repo, clean, cli, comment, config_ref,
@@ -14,9 +12,9 @@ from sop import Completed, Option, Parameter, State, Workflow
 SUBMITTED_KEY = 'featssship.experiment_submitted'
 EVALUATION_KEY = 'featssship.experiment_evaluation'
 DEVELOPER_REPLY_GUIDANCE = (
-    'Commit the candidate on the prepared branch. Follow project requirements for a committed pipeline '
-    'and linked visual; update any image in place. Answer candidate_ready with --summary only: one short '
-    'route paragraph describing the method and relevant public test evidence. It goes to MAIN verbatim. '
+    'Commit the candidate on the prepared branch. Update any linked image in place. '
+    'Answer candidate_ready with --summary only. Describe the method and public checks in one short '
+    'paragraph. Omit pipeline source, paths and links. MAIN receives the paragraph verbatim. '
     'Do not run the Reviewer SoP or hidden evaluation.')
 
 
@@ -85,7 +83,7 @@ def prepare(args, context):
     settings = binding.get('experiment', {})
     requirements = []
     if settings.get('pipeline') or settings.get('require_pipeline'):
-        requirements.append('Commit the pipeline: ' + (settings.get('pipeline') or 'identify its path in issue metadata.'))
+        requirements.append('Commit the pipeline required by the project.')
     if settings.get('visual_attachment') or settings.get('require_visual'):
         requirements.append('Link the required visual image to this issue.')
     description = (binding['request'] + '\n\nScope: ' + binding['scope'] + '\n\nVariant: ' + binding['name'] +
@@ -113,20 +111,21 @@ def paragraph(text):
     return text
 
 
-def references(repo, commit, child, settings, args):
-    metadata = child.get('metadata', {})
-    pipeline = args.pipeline or metadata.get('pipeline') or settings.get('pipeline')
-    if not pipeline:
-        paths = git(repo, 'ls-tree', '-r', '--name-only', commit).splitlines()
-        matches = [path for path in paths if Path(path).stem.lower() == 'pipeline']
-        if len(matches) == 1:
-            pipeline = matches[0]
-    if pipeline:
-        if git(repo, 'cat-file', '-t', commit + ':' + pipeline) != 'blob':
-            raise ValueError('Pipeline must name a committed file.')
-    elif settings.get('require_pipeline'):
-        raise ValueError('Identify the required committed pipeline in Developer metadata.')
+def validate_pipeline(repo, commit, child, settings):
+    if not (settings.get('pipeline') or settings.get('require_pipeline')):
+        return
+    path = settings.get('pipeline') or child.get('metadata', {}).get('pipeline')
+    try:
+        committed = path and git(repo, 'cat-file', '-t', f'{commit}:{path}') == 'blob'
+    except ValueError:
+        # Git includes the path in its missing-file error.
+        committed = False
+    if not committed:
+        raise ValueError('Set experiment.pipeline to a file committed in the candidate.')
 
+
+def visual_reference(child, settings, args):
+    metadata = child.get('metadata', {})
     linked = config_ref(child, 'independent_artifacts') or []
     attached = {row['id'] for row in child.get('attachments', [])}
     selected = args.visual_attachment or metadata.get('visual_attachment') or settings.get('visual_attachment')
@@ -135,10 +134,9 @@ def references(repo, commit, child, settings, args):
         if image.get('issue_id') != child['id'] and key not in linked and key not in attached:
             raise ValueError('Link the visual to the Developer issue.')
         if image.get('content_type', '').startswith('image/'):
-            return pipeline, {'id': key, 'url': image['markdown_url']}
+            return {'id': key, 'url': image['markdown_url']}
     if selected or settings.get('require_visual'):
         raise ValueError('Link the required image to the Developer issue.')
-    return pipeline, None
 
 
 def submitted(args, context):
@@ -161,9 +159,10 @@ def submitted(args, context):
         raise ValueError('Complete and commit a candidate with actual changes before answering.')
     child = cli('issue', 'get', state['developer_issue_id'])
     settings = binding.get('experiment', {})
-    pipeline, visual = references(repo, commit, child, settings, args)
+    validate_pipeline(repo, commit, child, settings)
+    visual = visual_reference(child, settings, args)
     issue = context['issue'].get('identifier') or context['issue_id']
-    state.update(commit=commit, route=paragraph(args.summary), pipeline=pipeline, visual=visual,
+    state.update(commit=commit, route=paragraph(args.summary), visual=visual,
                  variant=binding['name'], submission=f'./{issue}#comment-{question}')
     return handoff_on_save(context, binding['reviewer_id'], 'Candidate ready: ' + state['variant'] + '.',
                            parent=state['review_thread'])
@@ -172,21 +171,10 @@ def submitted(args, context):
 def review(context):
     state = context['state']
     details = [state['variant'] + ' @ ' + state['commit'], state['route']]
-    if path := state['pipeline']:
-        details.extend([path, git(Path(state['worktree']), 'show', state['commit'] + ':' + path)])
     if state['visual']:
         details.append(state['visual']['url'])
     return {'instruction': '\n'.join([*details, *context['binding']['questions'],
             'Inspect the pinned candidate without editing. Run measure before writing your conclusion.'])}
-
-
-def snapshot_pipeline(state):
-    with tempfile.TemporaryDirectory() as directory:
-        path = Path(directory) / (state['commit'] + '-' + Path(state['pipeline']).name)
-        with path.open('wb') as output:
-            subprocess.run(['git', '-C', state['worktree'], 'cat-file', 'blob', state['commit'] + ':' + state['pipeline']],
-                           stdout=output, check=True)
-        return json.loads(run('multica', 'attachment', 'upload', str(path), '--independent'))['markdown_url']
 
 
 def measure(args, context):
@@ -201,11 +189,8 @@ def measure(args, context):
     state['baseline_score'] = numeric_score(json.dumps({'score': baseline}))
     if 'score' not in state:
         evaluate(context)
-    if state['pipeline'] and not state.get('pipeline_url'):
-        state['pipeline_url'] = snapshot_pipeline(state)
-        context['save_state']()
-    evidence = {key: state[key] for key in ('variant', 'base', 'commit', 'route', 'submission', 'pipeline',
-                                            'pipeline_url', 'visual', 'score', 'baseline_score') if key in state}
+    evidence = {key: state[key] for key in ('variant', 'base', 'commit', 'route', 'submission',
+                                            'visual', 'score', 'baseline_score')}
     link_config(context['issue_id'], evidence, EVALUATION_KEY)
     return {}
 
@@ -235,8 +220,6 @@ def delivery(conclusion, context):
         raise ValueError('Include the measured comparison: ' + comparison(evidence))
     reviewer = context['issue'].get('identifier') or context['issue_id']
     links = [f"[candidate {evidence['commit'][:12]}](./{reviewer})"]
-    if evidence['pipeline']:
-        links.append('[pipeline](' + evidence['pipeline_url'] + ')')
     if evidence['visual']:
         links.append('[visual](' + evidence['visual']['url'] + ')')
     return (f"/note {conclusion}\n\n[Developer’s route]({evidence['submission']}): {evidence['route']} "
@@ -275,10 +258,9 @@ workflow = Workflow(
     Option('candidate_ready', 'Submit the committed candidate and public route.', submitted,
            params=(Parameter('--summary', 'One verbatim method and public checks paragraph'),
                    Parameter('--commit', 'Optional full HEAD assertion', required=False),
-                   Parameter('--pipeline', 'Disambiguate committed pipeline', required=False),
                    Parameter('--visual-attachment', 'Disambiguate linked image', required=False))),
     State('review', 'Inspect the pinned variant.', precheck=observed, owner=reviewer,
-          view=review, preview='Inspect {variant}, references and questions before measurement.'),
+          view=review, preview='Inspect {variant}, its route and questions before measurement.'),
     Option('measure', 'Evaluate the pinned candidate once.', measure),
     State('report', 'Write the measured conclusion.', precheck=observed, owner=reviewer,
           view=report, preview='Compare {baseline_score} to {score} and explain the tradeoff.'),

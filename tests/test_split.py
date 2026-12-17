@@ -84,7 +84,7 @@ class ExperimentTests(unittest.TestCase):
                        state=state, binding=binding, issue_id='review-' + name, issue={'metadata': {}}, save_state=Mock())
         self.actions['cli'].return_value = dict(id=name, metadata={})
         args = SimpleNamespace(summary=f'{name} uses **sampling**.  Public checks passed.', commit=None,
-                               visual_attachment=None, pipeline=None)
+                               visual_attachment=None)
         return tree, args, context
 
     def test_only_clean_changed_descendant_at_full_head(self):
@@ -118,9 +118,10 @@ class ExperimentTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'branch'):
             submit(args, context)
         context['binding']['branch'] = branch
+        self.actions['cli'].return_value['metadata']['pipeline'] = 'unused.txt'
         submit(args, context)
         self.assertEqual(state['commit'], head)
-        self.assertIsNone(state['pipeline'])
+        self.assertNotIn('pipeline', state)
         self.assertIsNone(state['visual'])
 
     def test_project_requirements_and_metadata(self):
@@ -132,6 +133,10 @@ class ExperimentTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'pipeline'):
             submit(args, context)
         child = self.actions['cli'].return_value
+        child['metadata']['pipeline'] = 'missing.txt'
+        with self.assertRaisesRegex(ValueError, 'pipeline') as error:
+            submit(args, context)
+        self.assertNotIn('missing.txt', str(error.exception))
         child['metadata']['pipeline'] = 'design.txt'
         with self.assertRaisesRegex(ValueError, 'image'):
             submit(args, context)
@@ -139,12 +144,13 @@ class ExperimentTests(unittest.TestCase):
         self.actions['run'] = Mock(return_value=json.dumps(dict(content_type='image/png', markdown_url='/attached')))
         submit(args, context)
         self.assertEqual(context['state']['visual']['id'], 'attached')
+        self.assertNotIn('design.txt', json.dumps(context['state']))
 
     def test_missing_baseline_and_interrupted_finalization_reuse_score_and_note(self):
         _, args, context = self.variant('resume')
         actions, state, issue = self.actions, context['state'], context['issue']
         state.update(commit='a' * 40, variant='resume', route=args.summary, submission='./resume#comment-answer',
-                     pipeline=None, visual=None, score=6, evaluation_attempted=True)
+                     visual=None, score=6, evaluation_attempted=True)
         issue.update(status='in_progress', assignee_id='reviewer')
         context.update(agent_id='reviewer', args=SimpleNamespace(thread=None))
         actions['feature_config'] = Mock(return_value=context['binding'])
@@ -193,13 +199,14 @@ class ExperimentTests(unittest.TestCase):
                 metadata = context['issue']['metadata']
                 actions['cli'].return_value['metadata']['independent_artifacts'] = json.dumps([name])
                 actions['run'] = Mock(return_value=json.dumps(dict(content_type='image/png', markdown_url='/' + name)))
-                (tree / 'flow.txt').write_text(name + ' -> result')
+                (tree / 'flow.txt').write_text('source -> output\n' * 1024)
                 (tree / 'result').write_text(json.dumps({'score': score}))
                 git(tree, 'add', '.')
                 git(tree, 'commit', '-m', name)
                 head = git(tree, 'rev-parse', 'HEAD')
                 actions['submitted'](args, context)
-                self.assertIn(name + ' -> result', actions['review'](context)['instruction'])
+                prompt = actions['review'](context)['instruction']
+                self.assertIn(head, prompt)
                 (tree / 'flow.txt').write_text('later pipeline')
                 (tree / 'result').write_text('not the submitted score')
                 git(tree, 'commit', '-am', 'later work')
@@ -210,15 +217,9 @@ class ExperimentTests(unittest.TestCase):
                 def save(issue, value, key):
                     self.assertEqual(issue, context['issue_id'])
                     metadata[key] = json.dumps(value)
-                def upload(command, resource, action, path, flag):
-                    self.assertEqual((resource, action, flag), ('attachment', 'upload', '--independent'))
-                    self.assertEqual(Path(path).read_text(), name + ' -> result')
-                    return json.dumps({'markdown_url': '/snapshots/' + Path(path).name})
-                actions['run'] = Mock(side_effect=upload)
                 actions['link_config'] = save
                 actions['measure'](None, context)
                 actions['measure'](None, context)
-                actions['run'].assert_called_once()
                 evidence = json.loads(metadata[actions['EVALUATION_KEY']])
                 self.assertEqual((evidence['variant'], evidence['commit'], evidence['score']), (name, head, score))
                 instruction = actions['report'](context)['instruction']
@@ -238,13 +239,15 @@ class ExperimentTests(unittest.TestCase):
                 self.assertEqual((main, thread), ('original-main', 'original-thread'))
                 first, second = note.split('\n\n')
                 self.assertEqual(first, '/note ' + conclusion)
-                self.assertIn(f'[Developer’s route](./review-{name}#comment-question-{name}): {args.summary} ', second)
-                self.assertIn(head[:12], second)
-                self.assertIn(f'[pipeline](/snapshots/{head}-flow.txt)', second)
-                self.assertIn(f'[visual](/{name})', second)
+                self.assertEqual(second, f'[Developer’s route](./review-{name}#comment-question-{name}): {args.summary} '
+                                         f'[candidate {head[:12]}](./review-{name}) · [visual](/{name})')
+                public = json.dumps([context['state'], prompt, evidence, instruction, note])
+                for omitted in ('pipeline', 'flow.txt', 'source -> output'):
+                    self.assertNotIn(omitted, public)
                 actions['cli'].return_value = [dict(id='posted', parent_id=thread, content=note)]
                 actions['submit'](review, context)
                 actions['submit'](review, context)
+                actions['run'].assert_called_once_with('multica', 'attachment', 'get', name)
         self.assertEqual(evaluator.call_count, 2)
         self.assertEqual(actions['comment'].call_count, 2)
         self.assertEqual(git(self.repo, 'rev-parse', 'main'), self.base)
