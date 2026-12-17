@@ -55,6 +55,8 @@ def main():
         result = {'id': option('attachment-id') or new(), 'filename': file.name, 'data': file.read_text(),
                   'markdown_url': 'http://fixture.invalid/' + file.name, 'created_at': new()}
         db.setdefault('attachments', {})[result['id']] = result
+    elif args[:2] == ['issue', 'runs'] and args[3] == '--active':
+        result = db.get('active_runs', {}).get(args[2], [])
     elif args[:2] == ['issue', 'get']:
         result = db['issues'][args[2]]
     elif args[:2] == ['label', 'list']:
@@ -100,6 +102,8 @@ def main():
         db['issues'][result['id']] = result
     elif args[:2] == ['issue', 'update']:
         result = db['issues'][args[2]]
+        if target := option('duplicate-of'):
+            result.update(status='cancelled', status_category='closed', duplicate_of={'id': target})
         if option('project'):
             result['project_id'] = option('project')
         if option('title'):

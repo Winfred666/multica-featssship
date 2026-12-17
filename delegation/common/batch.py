@@ -4,9 +4,11 @@ from pathlib import Path
 import uuid
 import tempfile
 
-from featssship import DELEGATION_KEY, DISPATCH_KEY, attachment, check_repo, cli, config_ref, delegation_config, download_config, entry_command, git, has_manual, link_config, read_config, request_config
+from featssship import (DELEGATION_KEY, DISPATCH_KEY, attachment, check_main, cli, config_ref,
+                        delegation_config, download_config, link_config, read_config)
 
 from thread import handoff_on_save, write_config
+from sop import Completed, FINISHED
 
 SOP_DISPLAY_NAME = 'multica-featssship-delegation'
 
@@ -48,6 +50,9 @@ def publish(batch, context):
 
 def configured(context):
     main, args = cli('issue', 'get', context['issue_id']), context['args']
+    if main.get('duplicate_of') or main['status'] in ('done', 'cancelled') or main.get('status_category') == 'closed':
+        raise Completed('MAIN is closed. End this turn silently.', target=FINISHED)
+    check_main(context, main)
     source = config_ref(main)
     if not source or main['workspace_id'] != context['workspace_id'] or main['assignee_id'] != context['agent_id']:
         raise context['error']('wrong_agent', 'Use the configured MAIN and its native assignee.')

@@ -4,7 +4,7 @@ import re
 import shlex
 from pathlib import Path
 
-from featssship import (DELEGATION_KEY, check_repo, clean, cli, comment, config_ref,
+from featssship import (DELEGATION_KEY, check_main, check_repo, clean, cli, comment, config_ref,
                        feature_config, git, index_worktree, link_config, mention, repo_root, run)
 from adoption import EVALUATION_KEY, finish
 from thread import deliver_handoff as artifacts, handoff_on_save
@@ -31,6 +31,7 @@ def observed(context):
         if (context['native_issue_id'] != main['id'] or
                 context['agent_id'] != main['assignee_id'] or main['assignee_id'] != binding['delegator_id']):
             raise ValueError('Only the assigned MAIN agent on MAIN can integrate this experiment.')
+        check_main(context, main)
     elif context['agent_id'] != binding['reviewer_id']:
         raise ValueError('Only the assigned Reviewer runs this experiment SoP. Developer answers its questionnaire.')
     context.update(issue=issue, binding=binding)

@@ -68,4 +68,7 @@ def write_config(context, reference, config, message=' '):
     with tempfile.TemporaryDirectory(prefix='.featssship-', dir=Path.cwd()) as directory:
         path = Path(directory) / reference['filename']
         path.write_text(json.dumps(config, indent=2) + '\n')
+        if reference['issue_id'] != context['issue_id']:
+            return cli('issue', 'comment', 'add', reference['issue_id'], '--content-stdin',
+                       '--attachment', str(path), input='/note ' + message)
         return post(context, message, attachment=path)

@@ -17,9 +17,9 @@ From `installation/`, use `packages.build('installation', destination)`,
 `multica sop dev validate DIRECTORY`. Build the installer at the persistent target's
 `.agents/skills/multica-featssship-installation/` using the [README commands](../README.md#installer-agent).
 [install.deploy](../installation/install.py) then installs MAIN/shipping bundles under `.agents/skills/`.
-Dispatch copies dev-rev into each shipping worktree. Updates rebuild the source
-of future copies, preserving target `config.json`, existing child copies and
-the shared split entrypoint used by active experiments.
+Dispatch copies dev-rev into each shipping worktree. Local `update` refreshes future copies and preserves the split entrypoint.
+`upgrade` rebuilds all four workflows. Both preserve local `config.json` and
+existing shipping worktrees.
 Installation deploys `split-feature` alongside `feature`; delegation selects the child workflow from each direction type.
 The CLI supplies the engine; each SKILL.md declares `metadata: {sop: symbolic}`.
 
@@ -56,11 +56,23 @@ digraph installation {
   rankdir=LR; node [shape=box];
   edit [label="edit: align config with the requested workflow"];
   outer_decide [label="outer_decide: outer decides in this installation issue/current thread"];
-  finished [label="finished: retain MAIN checkpoint; update only"];
+  finished [label="finished: retain the active pair"];
+  stage_edit [label="stage_edit: tailor two issues and settings"];
+  repair [label="repair: installer resolves the reported error"];
+  retired [label="retired: history only"];
   edit -> outer_decide [label="publish JSON merge patch; attach config and change context; end turn silently"];
   outer_decide -> edit [label="request_edit: one change request for agent drafting"];
   outer_decide -> finished [label="confirm: validate, set up roles/local skills and create/reuse MAIN"];
+  finished -> finished [label="bootstrap: install locking on an idle existing pair"];
   finished -> finished [label="update: refresh saved MAIN's local delegation and owned context"];
+  finished -> finished [label="upgrade: merge upstream and redeploy"];
+  finished -> stage_edit [label="next_stage: seed a separate draft"];
+  stage_edit -> outer_decide [label="publish"];
+  outer_decide -> stage_edit [label="request_edit for a stage"];
+  outer_decide -> retired [label="confirm stage: verify and switch pair"];
+  outer_decide -> repair [label="stage error"];
+  repair -> retired [label="resume"];
+  repair -> repair [label="unresolved"];
 }
 ```
 
@@ -70,9 +82,9 @@ this installation issue/current thread, then ends the turn silently. Outer `conf
 executes installation; `request_edit --change-request` returns to drafting.
 Drafting creates no roles, local skills or MAIN. The JSON role key is `delegator`.
 Independent MAIN receives only the `featssship.config` owner/filename reference;
-CEO is subscribed. Saved MAIN/agent IDs survive retries. The retained `finished`
-state offers only [update](../README.md#update), preserving settings, MAIN identity,
-delegation progress and in-flight dev-rev copies. Installation does not publish
+CEO is subscribed. Saved MAIN/agent IDs survive retries. In `finished`,
+[update](../README.md#update) preserves settings, MAIN identity, delegation progress
+and in-flight dev-rev copies. Installation does not publish
 platform skills or change agent skill assignments. MAIN runs from the persistent
 target root; shipping roles use their prepared issue worktree.
 
@@ -84,6 +96,26 @@ remain valid after edits, across issues. Serialize edits; immutable attachments
 provide no compare-and-swap. Old revisions remain history.
 See [README](../README.md#configuration) for editing.
 The installer action graphs live in [its controller](../installation/controller.py).
+
+An [older installation](../README.md#existing-installations) with a rebuilt
+installer has no local pair binding. It offers only `bootstrap` until all four
+workflows pass verification. The installer checks active MAIN runs. Operators
+keep new work paused because old commands cannot acquire the project lock.
+
+For a [next stage](../README.md#next-stage), the installer publishes the proposal
+under a separate filename. Confirmation checkpoints the two independent backlog
+issues, installs the confirmed JSON on the new Install and links both successors
+to it. Each retains its original agent. The successor installer starts in
+`finished` with the new MAIN and target workdir, without an old question or thread.
+
+[Upgrade](../installation/upgrade.py) merges the source recorded in the
+installer’s `source.json`. Only divergent source histories need a temporary
+Git worktree. The shared target remains in place outside task workspaces.
+Both paths call [install.deploy](../installation/install.py) and the same project
+script. MAIN actions hold a shared project lock. Upgrade holds it exclusively
+through installed workflow checks or rollback. Both checkouts read the same
+`.multica/featssship/<project-id>.json` binding. Retirement moves older duplicate
+links to the latest pair because Multica allows one level of duplicates.
 
 MAIN runs one sequential batch with `--thread <request UUID>` and optional
 `--config '{"issues":[{}]}'` (one default item). Agent-owned `edit` shows a JSON

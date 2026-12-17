@@ -1,4 +1,6 @@
 """Native CLI, comment records and Git operations shared by the local skills."""
+import atexit
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -10,6 +12,42 @@ import tempfile
 CONFIG_KEY = 'featssship.config'
 DELEGATION_KEY = 'featssship.delegation'
 DISPATCH_KEY = 'featssship.dispatch'
+
+
+def active_pair(repo, project):
+    return repo / '.multica/featssship' / (project + '.json')
+
+
+def lock_installation(repo, project, *, switching=False):
+    """Lock beside the pair record so publishing a new record never replaces the lock."""
+    path = active_pair(repo, project).with_suffix('.lock')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = path.open('a')
+    try:
+        fcntl.flock(handle, fcntl.LOCK_NB | (fcntl.LOCK_EX if switching else fcntl.LOCK_SH))
+    except BlockingIOError as error:
+        handle.close()
+        message = ('The installation is busy. Resume after MAIN finishes.' if switching
+                   else 'Stage activation in progress. MAIN actions are paused.')
+        raise ValueError(message) from error
+    return handle
+
+
+def check_active(issue, role):
+    """Use the installed bundle even when a callback runs from another workdir."""
+    folder = Path(__file__).resolve().parent
+    if folder.parent.name == 'skills':
+        path = active_pair(folder.parent.parent.parent, issue['project_id'])
+        if path.exists() and json.loads(path.read_text())[role] != issue['id']:
+            raise ValueError('This issue is outside the active Install and MAIN pair.')
+
+
+def check_main(context, main):
+    """Keep the binding stable from the precheck through the end of this CLI invocation."""
+    if 'installation_lock' not in context:
+        context['installation_lock'] = lock_installation(context['sop_dir'].parents[2], main['project_id'])
+        atexit.register(context['installation_lock'].close)
+    check_active(main, 'main')
 
 
 def config_ref(issue, key=CONFIG_KEY):
@@ -31,7 +69,6 @@ def attachment(reference):
 
 
 def download_config(reference, directory):
-    # TODO: Replace download/read with native deliverable preview when supported.
     row = attachment(reference)
     downloaded = json.loads(run('multica', 'attachment', 'download', row['id'], '--output-dir', str(directory)))
     return Path(downloaded['path'])
@@ -170,15 +207,16 @@ def clean(repo):
         raise ValueError('Commit or preserve working-tree changes before this action.')
 
 
-def check_repo(repo, binding):
+def check_repo(repo, binding, *, parent=False):
     def slug(url):
         return url.removesuffix('.git').replace('git@github.com:', 'https://github.com/').rstrip('/')
     if slug(git(repo, 'remote', 'get-url', 'origin')) != slug(binding['repository']):
         raise ValueError('Run from the configured target repository root.')
+    if parent and git(repo, 'branch', '--show-current') != binding.get('parent_branch', 'main'):
+        raise ValueError('Run from the configured MAIN branch of the shared checkout.')
 
 
 def index_worktree(worktree):
-    # A linked checkout must not borrow MAIN's index, even under its .git directory.
     binding = git(worktree, 'config', '--local', '--default', '', '--get', 'featssship.codegraph')
     if not binding or (worktree / '.codegraph/codegraph.db').exists():
         return

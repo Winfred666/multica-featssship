@@ -9,7 +9,7 @@ from unittest.mock import patch
 import uuid
 
 import test_workflow
-from featssship import config_ref
+from featssship import config_ref, lock_installation
 from packages import build
 
 SKILL = 'multica-featssship-devrev-split'
@@ -172,6 +172,11 @@ class ExperimentDecisionTests(unittest.TestCase):
         self.assertEqual(publish, ['integrate', '--issue', self.issue])
         self.assertIn(second['commit'], handoff['content'])
         self.assertIn('MAIN', self.step('integrate', ok=False)['error']['message'])
+        with lock_installation(ws.repo, ws.ids['project'], switching=True):
+            blocked = self.step(*publish, actor=self.main_env, ok=False)
+            self.assertIn('Stage activation in progress', blocked['error']['message'])
+            self.assertEqual(self.saved()['commit'], second['commit'])
+            self.assert_pair('in_review')
         ws.call('git', 'commit', '--allow-empty', '-m', 'unreviewed HEAD', cwd=self.tree)
         self.assertIn('measured candidate', self.step(*publish, actor=self.main_env, ok=False)['error']['message'])
         ws.call('git', 'update-ref', 'HEAD', second['commit'], cwd=self.tree)

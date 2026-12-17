@@ -1,13 +1,15 @@
 """Compile standalone packages from repository-owned procedures."""
+import json
 from pathlib import Path
 import shutil
-import subprocess
+from featssship import run
 
 ROOT = Path(__file__).resolve().parent
 DELEGATION = ROOT / 'delegation' if (ROOT / 'delegation').is_dir() else ROOT.parent / 'delegation'
 SOURCES = {'installation': ROOT, 'delegation': DELEGATION / 'normal',
            'feature': DELEGATION / 'normal/dev-rev',
            'split-feature': DELEGATION / 'split/devrev_split'}
+SEPARATE_CHECKOUTS = 'Use separate Git checkouts for featssship source and target MAIN.'
 ENGINE_FILES = ('wrapper.py', 'sop.py', 'monitor.py', 'common.py')
 
 
@@ -20,6 +22,8 @@ def build(role, destination, *, name=None):
         raise ValueError('Unknown bundle: ' + role)
     source = SOURCES[role]
     destination = Path(destination)
+    if role == 'installation' and destination.parent.resolve() == (ROOT.parent / '.agents/skills').resolve():
+        raise ValueError(SEPARATE_CHECKOUTS)
     destination.mkdir(parents=True, exist_ok=True)
     for filename in ('config.json', 'featssship.py', 'thread.py'):
         if filename == 'config.json' and (destination / filename).exists():
@@ -36,8 +40,10 @@ def build(role, destination, *, name=None):
             shutil.copyfile(DELEGATION / 'common' / filename, destination / filename)
         shutil.copyfile(DELEGATION / 'split' / 'PROJECT.md', destination / 'PROJECT.md')
     elif role == 'installation':
-        for filename in ('install.py', 'packages.py', 'role_tools.py'):
+        for filename in ('install.py', 'packages.py', 'role_tools.py', 'stage.py', 'upgrade.py'):
             shutil.copyfile(source / filename, destination / filename)
+        if (ROOT.parent / '.git').exists():
+            (destination / 'source.json').write_text(json.dumps({'path': str(ROOT.parent)}))
         shutil.copytree(DELEGATION, destination / 'delegation', dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns('__pycache__'))
         for old in ('common/router.py', 'split/controller.py', 'split/SKILL.md'):
@@ -61,5 +67,5 @@ def build(role, destination, *, name=None):
         original = next(line[6:] for line in lines if line.startswith('name: '))
         path.write_text('\n'.join('name: ' + name if line.startswith('name:') else line for line in lines).replace(
             'multica sop run ' + original, 'multica sop run ' + name) + '\n')
-    subprocess.run(['multica', 'sop', 'dev', 'validate', str(destination)], check=True, capture_output=True)
+    run('multica', 'sop', 'dev', 'validate', str(destination))
     return destination

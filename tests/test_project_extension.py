@@ -37,7 +37,7 @@ class ProjectExtensionTests(unittest.TestCase):
             bundle.mkdir()
             extension = bundle / 'project.py'
             extension.write_text("def install(repo, config): (repo / 'preview-hook').write_text(config['test_resource'])\ndef main_description(description, config): return description + '\\nScope table\'\n")
-            with patch('packages.subprocess.run'):
+            with patch('packages.run'):
                 build('installation', bundle)
             self.assertTrue(extension.exists())
             project = {'workspace_id': 'workspace', 'description': ''}

@@ -4,6 +4,7 @@ import json
 import re
 from pathlib import Path
 import shlex
+import sys
 
 from featssship import check_repo, cli, config_ref, exclude_local, feature_branch, git, link_config, repo_root
 from packages import build, skill_name
@@ -172,7 +173,7 @@ def main_root(config, issue, state, save_state):
 def execute(config, issue, state, save_state):
     validate(config)
     repo = repo_root()
-    check_repo(repo, config)
+    check_repo(repo, config, parent=True)
     if not issue.get('project_id'):
         state['project_id'] = state.get('project_id') or cli('project', 'create', '--title', config['repository'].rstrip('/').rsplit('/', 1)[-1].removesuffix('.git'), '--repo', config['repository'])['id']
         save_state()
@@ -200,12 +201,28 @@ def update(config, issue, state):
     deploy(config, issue, root, refresh_split=False)
 
 
-def deploy(config, issue, root, *, refresh_split=True):
-    extension = Path(config.get('project_extension') or Path(__file__).with_name('project.py')).expanduser()
+def project_hooks(config, directory):
+    extension = Path(config.get('project_extension') or directory / 'project.py').expanduser()
     if config.get('project_extension') and not extension.is_file():
         raise ValueError('Configured project extension is missing; refusing an uncustomized installation: ' + str(extension))
+    if extension.is_file():
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('featssship_project', extension)
+        hooks = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(hooks)
+        return hooks
+
+
+def bundles(project_id, config):
+    name = 'multica-featssship-' + project_id[:8]
+    return {'delegation': (name, config.get('delegation_sop', name)),
+            **{role: (skill_name(role), skill_name(role)) for role in ('feature', 'split-feature')}}
+
+
+def deploy(config, issue, root, *, refresh_split=True, installer=None):
+    hooks = project_hooks(config, installer or Path(__file__).parent)
     repo = repo_root()
-    check_repo(repo, config)
+    check_repo(repo, config, parent=True)
     project = cli('project', 'get', issue['project_id'])
     if root['workspace_id'] != issue['workspace_id'] or root['project_id'] != issue['project_id'] or project['workspace_id'] != issue['workspace_id']:
         raise ValueError('The selected root and project must belong to the target workspace/project.')
@@ -213,28 +230,28 @@ def deploy(config, issue, root, *, refresh_split=True):
         raise ValueError('The MAIN root must be assigned to a MAIN agent.')
     link_config(root['id'], config_ref(issue))
     exclude_local(repo)
-    destination = repo / '.agents' / 'skills'
-    name = 'multica-featssship-' + issue['project_id'][:8]
-    command_name = config.get('delegation_sop', name)
-    build('delegation', destination / name, name=command_name)
-    build('feature', destination / skill_name('feature'))
-    split = destination / skill_name('split-feature')
-    if refresh_split or not split.exists():
-        build('split-feature', split)
-    if extension.exists():
-        import importlib.util
-        spec = importlib.util.spec_from_file_location('featssship_project', extension)
-        project_hooks = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(project_hooks)
-        project_hooks.install(repo, config)
-    if not config.get('preserve_main_content', False):
+    workflows = bundles(issue['project_id'], config)
+    command_name = workflows['delegation'][1]
+    for role, (folder, name) in workflows.items():
+        destination = repo / '.agents/skills' / folder
+        if role != 'split-feature' or refresh_split or not destination.exists():
+            build(role, destination, name=name if role == 'delegation' else None)
+    if hooks:
+        hooks.install(repo, dict(config, install_issue_id=issue.get('id'), main_issue_id=root['id']))
+    if not installer and not config.get('preserve_main_content', False):
         project_text = re.sub(re.escape(START) + r'.*?' + re.escape(END), '', project.get('description') or '', flags=re.S)
         if project_text != (project.get('description') or ''):
             cli('project', 'update', project['id'], '--description', project_text)
         root_text = section(root.get('description'),
                             'MAIN drafts and delegates through the installed workflow and receives results.\n\nRun `' + shlex.join(['multica', 'sop', 'run', command_name]) + '` from the target repository root.')
-        if extension.exists() and hasattr(project_hooks, 'main_description'):
-            root_text = project_hooks.main_description(root.get('description'), config)
+        if hasattr(hooks, 'main_description'):
+            root_text = hooks.main_description(root.get('description'), config)
         title = 'MAIN DEV: ' + re.sub(r'^(?:MAIN DEV:\s*)+', '', root['title'])
         cli('issue', 'update', root['id'], '--title', title, '--description-stdin', '--no-start', input=root_text)
     return shlex.join(['multica', 'sop', 'run', command_name])
+
+
+if __name__ == '__main__':
+    config, issue, main = json.load(sys.stdin)
+    installer = build('installation', repo_root() / '.agents/skills' / skill_name('installation'))
+    deploy(config, issue, main, installer=installer)
