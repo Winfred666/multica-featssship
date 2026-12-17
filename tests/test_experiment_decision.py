@@ -32,7 +32,7 @@ class ExperimentDecisionTests(unittest.TestCase):
         main, self.thread, name, self.main_env, path = ws.start_batch([request])
         self.main = main['id']
         ws.call(test_workflow.MULTICA, 'sop', 'run', name, 'refresh', '--config-file', str(path), env=self.main_env)
-        ws.call(test_workflow.MULTICA, 'sop', 'run', name, 'confirm', env=self.main_env)
+        ws.confirm(name, self.main_env)
         db = ws.db()
         review, = [row for row in db['issues'].values() if row.get('parent_issue_id') == self.main]
         self.issue = review['id']

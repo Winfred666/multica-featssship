@@ -7,7 +7,7 @@ from pathlib import Path
 from featssship import (DELEGATION_KEY, check_main, check_repo, clean, cli, comment, config_ref,
                        feature_config, git, index_worktree, link_config, mention, repo_root, run)
 from adoption import EVALUATION_KEY, finish
-from thread import deliver_handoff as artifacts, handoff_on_save
+from thread import deliver_handoff as artifacts, handoff_on_save, require_member_answer
 from score import evaluate, numeric_score
 from sop import Completed, Option, Parameter, State, Workflow
 
@@ -279,14 +279,7 @@ def decide(args, context):
     digraph decide { member -> approve -> MAIN; member -> rework -> Developer; member -> cancel -> release; }
     ```"""
     state, binding = context['state'], context['binding']
-    question = current_question(context)
-    replies = cli('issue', 'comment', 'list', context['issue_id'], '--thread', question, '--full')
-    answer = next((row for row in replies if row['id'] == context['native_comment_id']
-                   and row.get('parent_id') == question and row.get('author_type') == 'member'), None)
-    prefix = '!sop-remote ' + context['skill'] + ' '
-    if (not answer or not answer['content'].startswith(prefix) or
-            json.loads(answer['content'][len(prefix):]).get('args') != context['argv']):
-        raise ValueError('Only a human answer to this experiment questionnaire can decide.')
+    require_member_answer(context, state)
     if args.event == 'approve':
         return handoff_on_save(context, binding['delegator_id'],
                                f"Publish approved variant {state['variant']} at `{state['commit']}` on this issue pair.",

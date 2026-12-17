@@ -1,0 +1,89 @@
+import json
+from unittest.mock import patch
+
+from test_workflow import MULTICA, WorkflowFixture
+from install import defaults
+
+
+class InstallationTests(WorkflowFixture):
+    def test_standalone_bundles_and_packaged_installer(self):
+        from packages import build
+        env = {**self.env, 'MULTICA_ISSUE_ID': self.ids['installer'],
+               'MULTICA_WORKSPACE_ID': self.ids['workspace']}
+        for role in ('installation', 'delegation', 'feature', 'split-feature'):
+            directory = build(role, self.base / (role + '-package'))
+            self.assertEqual(json.loads(self.call(MULTICA, 'sop', 'dev', 'validate', str(directory), env=env).stdout)['status'], 'valid')
+            env['MULTICA_SOP_SKILL_ROOTS'] = str(directory.parent)
+            name = next(line[6:] for line in (directory / 'SKILL.md').read_text().splitlines() if line.startswith('name: '))
+            help_text = self.call(MULTICA, 'sop', 'run', name, '--help', env=env).stdout
+            self.assertEqual(help_text.strip(), (directory / 'SKILL.md').read_text().split('---', 2)[2].strip())
+            package = self.base / (role + '-package')
+            (package / 'config.json').write_text('{"DEBUG": false}\n')
+            build(role, package)
+            self.assertFalse(json.loads((package / 'config.json').read_text())['DEBUG'])
+        self.installer_package = self.base / 'installation-package'
+        self.install()
+        agents = {a.get('name'): a for a in self.db()['agents'].values()}
+        self.assertEqual(agents['Developer']['instructions'], 'Use CodeGraph to understand the repository.')
+        self.assertEqual(agents['Reviewer']['instructions'], 'Use Playwright and visualization tools for thorough live '
+                         'end-to-end testing. Provide visual artifacts and keep test code in the repository clean.')
+        self.assertEqual(set(agents['Developer']['mcp_config']['mcpServers']), {'codegraph', 'context7'})
+        self.assertEqual(set(agents['Reviewer']['mcp_config']['mcpServers']), {'playwright'})
+        self.assertNotIn('mcp_config', agents['Delegator'])
+
+    def test_install_role_overrides_without_supported_launcher(self):
+        from packages import build
+        self.installer_package = build('installation', self.base / 'installation-package')
+        with (self.installer_package / 'role_tools.py').open('a') as tools:
+            tools.write('\ndef runtime_path(): raise AssertionError("unsupported launcher")\n')
+        config = self.read_answers()
+        with patch('install.cli', return_value=self.db()['agents'][self.ids['main']]):
+            template = defaults({'assignee_id': self.ids['main']})
+        for role in ('developer', 'reviewer'):
+            config[role] = template[role]
+        self.write_answers(config)
+        self.installer()
+        self.call('git', 'config', '--local', 'featssship.codegraph', 'prior installer')
+        overrides = {'developer': {'instructions': 'Custom', 'mcp_config': {'mcpServers': {'custom': {'command': 'custom'}}}},
+                     'reviewer': {'instructions': '', 'mcp_config': {}}}
+        self.installer('publish', '--patch', json.dumps(overrides))
+        self.assertEqual(self.installer('confirm')['status'], 'finished')
+        agents = {a.get('name'): a for a in self.db()['agents'].values()}
+        self.assertEqual(self.call('git', 'config', '--local', '--get', 'featsship.codegraph', ok=False).returncode, 1)
+        for role, settings in overrides.items():
+            agent = agents[config[role]['name']]
+            self.assertEqual({key: agent[key] for key in settings}, settings)
+
+    def test_install_fills_only_missing_reused_tools(self):
+        db = self.db()
+        db['agents']['reviewer'] = dict(db['agents'][self.ids['main']], id='reviewer', instructions='Keep', mcp_config_redacted=True)
+        worker = db['agents'][self.ids['main']]
+        worker['mcp_config'] = {'mcpServers': {'context7': {'command': 'custom'}}}
+        self.db_path.write_text(json.dumps(db))
+        config = self.read_answers()
+        config['delegator']['id'] = config['developer']['id'] = self.ids['main']
+        config['reviewer']['id'] = 'reviewer'
+        self.write_answers(config)
+        self.install()
+        agents = self.db()['agents']
+        self.assertEqual(agents['reviewer'], db['agents']['reviewer'])
+        added = agents[self.ids['main']]['mcp_config']['mcpServers'].pop('codegraph')
+        self.assertEqual(added['args'], ['serve', '--mcp'])
+        self.assertEqual(agents, db['agents'])
+
+    def test_install_rejects_self_review(self):
+        config = self.read_answers()
+        config['developer']['id'] = config['reviewer']['id'] = self.ids['main']
+        self.write_answers(config)
+        self.installer()
+        self.installer('publish', '--patch', '{}')
+        result = self.installer('confirm', ok=False)
+        self.assertIn('distinct MAIN', result['error']['message'])
+        self.assertEqual(len(self.db()['agents']), 1)
+
+    def test_install_preserves_project_context(self):
+        db = self.db()
+        db['projects'][self.ids['project']]['description'] += '\nKeep this footer.'
+        self.db_path.write_text(json.dumps(db))
+        self.install()
+        self.assertIn('Keep this footer.', self.db()['projects'][self.ids['project']]['description'])

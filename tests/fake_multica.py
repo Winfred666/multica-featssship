@@ -1,7 +1,9 @@
 """Disposable native-CLI fixture; never calls a workspace server."""
+import fcntl
 import json
 import os
 from pathlib import Path
+import socket
 import sys
 import uuid
 
@@ -164,7 +166,14 @@ def main():
 
 if __name__ == '__main__':
     try:
-        main()
+        if port := os.environ.get('FEATSSSHIP_PORT'):
+            pause = Path(os.environ['FEATSSSHIP_FAKE_DB']).with_name(port)
+            if pause.exists() and pause.read_text() in ' '.join(sys.argv[1:]):
+                with socket.create_connection(('127.0.0.1', int(port)), timeout=15) as gate:
+                    gate.recv(1)
+        with Path(os.environ['FEATSSSHIP_FAKE_DB']).open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            main()
     except Exception as error:
         print(str(error), file=sys.stderr)
         sys.exit(1)

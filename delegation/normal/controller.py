@@ -1,35 +1,72 @@
 """MAIN drafts and dispatches shipping features."""
+import json
 from pathlib import Path
 import shutil
 
 from featssship import (DELEGATION_KEY, DISPATCH_KEY, check_repo, cli, config_ref, entry_command,
-                       git, has_manual, index_worktree, link_config, request_config)
+                       git, has_manual, index_worktree, link_config, read_config, request_config)
 from github_issue import issue_link
 from experiment import dispatch_experiment
 from environment import prepare_environment
-from thread import deliver_handoff as artifacts
-from batch import (configured, view, outer_owner, outer_view, refresh, request_changes,
-                   save_progress, DRAFT_PROMPT, OUTER_PROMPT, REPLY_GUIDANCE)
+from thread import deliver_handoff as artifacts, require_member_answer, write_config
+from batch import (batch_config, configured, delegation_ref, dispatch_checkpoint, dispatch_lock, view, outer_owner, outer_view,
+                   refresh, request_changes, save_progress, DRAFT_PROMPT, OUTER_PROMPT, REPLY_GUIDANCE)
 from sop import FINISHED, Option, Parameter, State, Workflow
 
 SOP_DISPLAY_NAME = 'multica-featssship-delegation'
 
 
+def validate_requests(batch, installed):
+    for index, request in enumerate(batch):
+        missing = [key for key in ('name', 'request', 'direction', 'scope') if not (request.get(key) or '').strip()]
+        if missing or request['direction'] not in {direction['name'] for direction in installed['directions']}:
+            raise ValueError('issues[' + str(index) + '] needs an installed direction and: ' + ', '.join(missing))
+
+
+def hotpatch(args, context):
+    """```dot
+    digraph hotpatch { validate [label="Validate one short request and its questions"];
+        dispatch [label="Dispatch once per thread with default review and no manual label"]; validate -> dispatch; }
+    ```"""
+    thread = args.thread or context['record']['thread']
+    patch = dict(context, state={'reply_parent': thread}, dispatch_key=DISPATCH_KEY + '.' + thread,
+                 record={'thread': thread})
+    batch = json.loads(Path(args.config_file).read_text()) if args.config_file else context['config']
+    config = batch_config(batch, patch, hotpatch=True)
+    validate_requests(config['resolved'], context['installed'])
+    with dispatch_checkpoint(context, thread) as (pending, saved):
+        if pending.get('thread') == thread and pending.get('items'):
+            raise ValueError('Resume the approved batch instead of starting a hotpatch.')
+        if saved:
+            if read_config(saved['reference'])['issues'] != config['issues']:
+                raise ValueError('Retry this hotpatch unchanged or use a new request thread.')
+            patch['record'] = saved
+        else:
+            patch['record']['reference'] = delegation_ref(context['issue_id'])
+            write_config(patch, patch['record']['reference'], config)
+        patch['reference'] = patch['record']['reference']
+        dispatch_requests(patch, config['resolved'])
+
+
 def dispatch(args, context):
     """```dot
-    digraph dispatch { gate [label="Validate current batch revision and requests"];
+    digraph dispatch { gate [label="Check human confirmation and current batch revision"];
         items [label="Create/resume children and branches; skip successes"]; report [label="All dispatched: finish; partial failures: report and allow retry"];
         gate -> items -> report; }
     ```"""
-    record, config = context['record'], context['config']
-    if record['draft_attachment_id'] != context['revision']:
-        raise context['error']('invalid_input', 'Refresh the current batch before dispatch.')
-    batch = [request_config(config, context['installed'], index=i) for i in range(len(config['issues']))]
-    for index, request in enumerate(batch):
-        missing = [key for key in ('name', 'request', 'direction', 'scope') if not (request.get(key) or '').strip()]
-        if missing or request['direction'] not in {d['name'] for d in context['installed']['directions']}:
-            raise ValueError('issues[' + str(index) + '] needs an installed direction and: ' + ', '.join(missing))
-    progress = record.setdefault('items', [{} for _ in batch])
+    require_member_answer(context, context['initial'])
+    config, thread = context['config'], context['record']['thread']
+    batch = [request_config(config, context['installed'], index=index) for index in range(len(config['issues']))]
+    validate_requests(batch, context['installed'])
+    with dispatch_checkpoint(context, thread) as (pending, patch):
+        if patch:
+            raise ValueError('Resume the hotpatch on this request thread.')
+        context['record'] = pending
+        dispatch_requests(context, batch)
+
+
+def dispatch_requests(context, batch):
+    progress = context['record'].setdefault('items', [{} for _ in batch])
     failures = []
     for index, (request, item) in enumerate(zip(batch, progress)):
         try:
@@ -43,13 +80,14 @@ def dispatch(args, context):
             failures.append('issues[' + str(index) + '] ' + request['name'] + ': ' + str(error))
     if failures:
         save_progress(context)
+        if 'dispatch_key' in context:
+            raise ValueError('Retry hotpatch with the same draft after fixing: ' + failures[0])
         message = ('Dispatch incomplete. Preserve this approved batch and its child/worktree checkpoints. '
                    'Diagnose the errors below; for a connection failure check connectivity and retry confirm once. '
                    'Fetch remote main before preparing any remaining branch; do not reset existing feature work, '
                    'replay approval or create duplicate children. If still blocked, report the exact blocker.\n\n' +
                    '\n'.join(failures))
         raise ValueError(message)
-    cli('issue', 'metadata', 'delete', context['issue_id'], '--key', DISPATCH_KEY)
 
 
 def dispatch_item(context, request, record, index):
@@ -76,8 +114,10 @@ def dispatch_item(context, request, record, index):
     common = Path(git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'))
     worktree = common / 'featsship' / child['id']
     if not record.get('branch_base'):
-        git(repo, 'fetch', 'origin', parent_branch)
-        base = git(repo, 'rev-parse', 'FETCH_HEAD^{commit}')
+        parent = 'refs/remotes/origin/' + parent_branch
+        with dispatch_lock(common, parent):
+            git(repo, 'fetch', '--no-write-fetch-head', 'origin', '+refs/heads/' + parent_branch + ':' + parent)
+            base = git(repo, 'rev-parse', parent + '^{commit}')
         if not worktree.exists():
             if git(repo, 'for-each-ref', '--format=%(refname)', ref):
                 raise ValueError('Feature branch is already claimed: ' + branch)
@@ -132,10 +172,13 @@ workflow = Workflow(
     Option('refresh', prompt='Validate and publish the whole offline batch for outer confirmation.', action=refresh,
            this_round_reply_guidance_preview=REPLY_GUIDANCE,
            params=(Parameter('--config-file', 'Path to the complete batch JSON'),)),
+    Option('hotpatch', prompt='Hotpatch one issue with default review questions and no manual label.', action=hotpatch,
+           params=(Parameter('--config-file', 'Single-issue JSON. Add --thread UUID for a separate request.', required=False),)),
     Option('confirm', prompt='confirm', action=dispatch),
     Option('request_changes', prompt='edit', action=request_changes,
            params=(Parameter('--change-request', 'Changes to apply to the batch'),)),
     edges=(('edit', 'refresh'), ('refresh', 'outer_decide'),
+           ('edit', 'hotpatch'), ('hotpatch', FINISHED),
            ('outer_decide', 'confirm'), ('confirm', FINISHED),
            ('outer_decide', 'request_changes'), ('request_changes', 'edit')),
     params=(Parameter('--thread', 'Native trigger UUID; original request when starting a batch', required=False),

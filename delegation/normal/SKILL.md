@@ -13,14 +13,16 @@ do not copy preset or direction questions into the draft.
 From the target repository in MAIN DEV:, run
 `multica sop run multica-featssship --thread <request UUID>`.
 Confirmation resolves Git from this installed bundle's target checkout, even
-when the callback's saved workdir is MAIN's task context. Retry partial dispatch
-with `confirm`; saved children are reused.
+when the callback's saved workdir is MAIN's task context. Only a human can
+confirm. Retrying the approved batch reuses saved children.
 The SoP state owns the active batch; a leftover checkpoint cannot block a new
 draft. Successful dispatch clears progress and keeps child configuration
 references. Later `--help` shows this guide; start the next draft with `--thread <request UUID>` and optional `--config`.
 
+In `edit`, choose `hotpatch` only when the user explicitly requests
+a hot patch/fixture, direct patch/fixture or quick patch/fixture. Describing it does not invoke it.
+
 Edit the shown JSON offline and run the returned `refresh --config-file PATH`
-command to publish it. Outer confirms or requests changes through the native
-questionnaire; do not answer on outer's behalf. On first publication and edits,
+command to publish it. On first publication and edits,
 reply in one short paragraph naming only fields changed in this draft and linking
 the current full config. Do not repeat unchanged settings or questions.
