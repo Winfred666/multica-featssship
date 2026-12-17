@@ -72,20 +72,24 @@ def request_config(batch, installed=None, *, index):
     result['developer_id'] = selected.get('developer_id', result['developer_id'])
     result.update(config)
     result['prerequisites'] = selected.get('prerequisites', [])
+    result['type'] = selected.get('type', 'dev')
     profiles = installed.get('review_question_profiles')
-    if profiles and selected:
-        title = config.get('title') or config.get('name', '').replace('-', ' ')
+    if selected and (profiles or result['type'] == 'exp'):
+        title = config.get('title') or ''
+        if result['type'] == 'exp':
+            title = re.sub(r'^(?:dev-|rev-|Develop:\s*)+', '', title)
+        title = title or config.get('name', '').replace('-', ' ')
         kind, sep, action = title.partition(': ')
         kind = kind.partition('(')[0] if sep else 'feat'
         if title:
             result['title'] = f"{kind}({name}): {action if sep else title}"
-        default = 'simplify' if kind in ('refactor', 'simplify') else 'minimal'
-        profile = config.get('review_question_profile', default)
-        if profile not in profiles:
-            raise ValueError('Select a configured review question profile.')
-        questions = list(dict.fromkeys([profiles[profile], *result['questions']]))
-        result.update(review_question_profile=profile, questions=questions)
-    result['type'] = selected.get('type', 'dev')
+        if profiles:
+            default = 'simplify' if kind in ('refactor', 'simplify') else 'minimal'
+            profile = config.get('review_question_profile', default)
+            if profile not in profiles:
+                raise ValueError('Select a configured review question profile.')
+            questions = list(dict.fromkeys([profiles[profile], *result['questions']]))
+            result.update(review_question_profile=profile, questions=questions)
     if result['type'] == 'exp':
         result['experiment'] = {**selected.get('experiment', {}), **config.get('experiment', {})}
     if result['type'] not in ('dev', 'exp'):

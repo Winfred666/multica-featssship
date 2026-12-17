@@ -16,7 +16,7 @@ def dispatch_experiment(context, request, item, index):
     if item.get('dispatched'):
         return
     if not item.get('issue_id'):
-        child = cli('issue', 'create', '--title', request.get('title') or request['name'],
+        child = cli('issue', 'create', '--title', 'rev-' + request['title'],
                     '--description-stdin', '--parent', context['issue_id'],
                     '--project', context['main']['project_id'],
                     '--assignee-id', context['installed']['installed_reviewer_id'],

@@ -2,6 +2,7 @@ import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -20,6 +21,18 @@ from featssship import CONFIG_KEY, DELEGATION_KEY, DISPATCH_KEY, config_ref, fea
 
 
 class BranchNamingTests(unittest.TestCase):
+    def test_experiment_title_uses_resolved_direction_before_role(self):
+        installed = {'directions': [{'name': 'base', 'type': 'exp'}],
+                     'review_question_profiles': {'minimal': 'small?', 'simplify': 'less?'}}
+        for title, kind, question in (('clip curves', 'feat', 'small?'), ('fix: clip curves', 'fix', 'small?'),
+                                      ('dev-refactor(old): clip curves', 'refactor', 'less?'),
+                                      ('Develop: rev-refactor(base): clip curves', 'refactor', 'less?')):
+            with self.subTest(title=title):
+                item = {'name': 'variant', 'title': title}
+                binding = request_config({'issues': [item]}, installed, index=0)
+                self.assertEqual(binding['title'], f'{kind}(base): clip curves')
+                self.assertEqual(binding['questions'], [question])
+
     def test_installed_review_profile_and_direction(self):
         installed = {'review_question_profiles': {'minimal': 'small?', 'simplify': 'less?'},
                      'directions': [{'name': 'ui', 'prerequisites': ['api'], 'questions': ['works?']}]}
@@ -379,7 +392,7 @@ class WorkflowFixture(unittest.TestCase):
     def test_split_questionnaire_uses_child_threads_and_direction_developer(self):
         config = self.read_answers()
         direction_developer = str(uuid.uuid4())
-        config['directions'].append({'name': 'experiment', 'type': 'exp', 'scope': '.',
+        config['directions'].append({'name': 'base', 'type': 'exp', 'scope': '.',
                                      'questions': ['Is the variant valid?'], 'test_command': 'evaluate.py',
                                      'developer_id': direction_developer})
         self.write_answers(config)
@@ -390,7 +403,7 @@ class WorkflowFixture(unittest.TestCase):
         self.install()
         main, thread, name, env, path = self.start_batch([
             {'name': 'repair', 'request': 'Repair benchmark.', 'direction': 'message'},
-            {'name': 'variant', 'request': 'Develop a variant.', 'direction': 'experiment'}])
+            {'name': 'clip-curves', 'request': 'Develop a variant.', 'direction': 'base'}])
         reviewer_id = config_ref(main)['installed_reviewer_id']
         for revision in ('initial', 'edited'):
             draft = json.loads(path.read_text())
@@ -415,23 +428,34 @@ class WorkflowFixture(unittest.TestCase):
                 self.assertEqual(saved['reply_parent'], thread)
                 self.assertEqual(saved['change_request'], 'Edit request')
                 self.assertIn('Edit request', saved['output']['instruction'])
-        self.call(MULTICA, 'sop', 'run', name, 'confirm', env=env)
+
+        def retry_after_branch_conflict(skill, action, branch):
+            command = (MULTICA, 'sop', 'run', skill, action)
+            self.call('git', 'branch', branch)
+            self.assertIn(branch, self.call(*command, env=env, ok=False).stdout)
+            self.call('git', 'branch', '-m', branch, 'occupied/' + branch)
+            self.call(*command, env=env)
+
+        retry_after_branch_conflict(name, 'confirm', 'feat/messages/repair')
         db = self.db()
         children = [row for row in db['issues'].values() if row.get('parent_issue_id') == main['id']]
         shipping = next(row for row in children if row['title'] == 'repair')
-        review = next(row for row in children if row['title'] == 'variant')
+        review, = [row for row in children if row['assignee_id'] == reviewer_id]
+        self.assertEqual(review['title'], 'rev-feat(base): clip curves')
         self.assertNotEqual(shipping['assignee_id'], reviewer_id)
         self.assertIn('prepared feature worktree', shipping['description'])
         self.assertTrue((self.repo / '.git/featsship' / shipping['id'] / '.codegraph/codegraph.db').is_file())
-        self.assertEqual(review['assignee_id'], reviewer_id)
         self.assertIn('No integration or push-to-main', review['description'])
         review_thread = next(row['id'] for row in db['comments'] if row['issue_id'] == review['id'])
+        review['title'] = 'Edited display title'
+        self.db_path.write_text(json.dumps(db))
         env.update(MULTICA_ISSUE_ID=review['id'], MULTICA_AGENT_ID=reviewer_id, MULTICA_COMMENT_ID='')
         skill = 'multica-featssship-devrev-split'
         self.call(MULTICA, 'sop', 'run', skill, '--thread', review_thread, env=env)
-        self.call(MULTICA, 'sop', 'run', skill, 'prepare', env=env)
+        retry_after_branch_conflict(skill, 'prepare', 'feat/base/clip-curves')
         db = self.db()
-        developer = next(row for row in db['issues'].values() if row.get('parent_issue_id') == review['id'])
+        developer, = [row for row in db['issues'].values() if row.get('parent_issue_id') == review['id']]
+        self.assertEqual(developer['title'], 'dev-feat(base): clip curves')
         state = json.loads(db['issues'][review['id']]['metadata']['sop.' + skill])
         self.assertEqual(developer['assignee_id'], direction_developer)
         self.assertEqual(state['owner']['issue_id'], developer['id'])
@@ -459,7 +483,9 @@ class WorkflowFixture(unittest.TestCase):
         self.assertIn('actual changes', json.loads(candidate(empty).stdout)['error']['message'])
         (tree / 'pipeline.txt').write_text('source -> output\n' * 1024)
         self.call('git', 'add', 'pipeline.txt', cwd=tree)
-        self.call('git', 'commit', '-m', 'Experiment pipeline', cwd=tree)
+        command = next(part for part in developer['description'].split('`') if part.startswith('git commit '))
+        self.call(*shlex.split(command), cwd=tree)
+        self.assertEqual(self.call('git', 'log', '-1', '--format=%s', cwd=tree).stdout.strip(), developer['title'])
         commit = self.call('git', 'rev-parse', 'HEAD', cwd=tree).stdout.strip()
         db = self.db()
         db['attachments'][image]['issue_id'] = str(uuid.uuid4())

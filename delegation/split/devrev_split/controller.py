@@ -1,6 +1,7 @@
 """Reviewer owns one experiment; Developer answers an addressed questionnaire."""
 import json
 import re
+import shlex
 from pathlib import Path
 
 from featssship import (DELEGATION_KEY, check_repo, clean, cli, comment, config_ref,
@@ -57,8 +58,9 @@ def prepare(args, context):
     context['args'].thread = state['review_thread']
     repo = repo_root()
     check_repo(repo, binding)
+    title = 'dev-' + binding['title']
     if not state.get('developer_issue_id'):
-        child = cli('issue', 'create', '--title', 'Develop: ' + context['issue']['title'],
+        child = cli('issue', 'create', '--title', title,
                     '--description-stdin', '--parent', context['issue_id'],
                     '--project', context['issue']['project_id'], '--assignee-id', binding['developer_id'],
                     '--status', 'backlog', input=binding['request'])
@@ -86,9 +88,10 @@ def prepare(args, context):
         requirements.append('Commit the pipeline required by the project.')
     if settings.get('visual_attachment') or settings.get('require_visual'):
         requirements.append('Link the required visual image to this issue.')
+    commit = shlex.join(['git', 'commit', '-m', title])
     description = (binding['request'] + '\n\nScope: ' + binding['scope'] + '\n\nVariant: ' + binding['name'] +
                    '\n\nDevelop the candidate/idea in ' + str(worktree) +
-                   '. Keep the prepared branch; commit the finished candidate. '
+                   f'. Keep the prepared branch. Commit the finished candidate with `{commit}`. '
                    'No integration or push-to-main.\n\n' + '\n'.join([*requirements, DEVELOPER_REPLY_GUIDANCE]))
     cli('issue', 'update', child_id, '--description-stdin', '--no-start', input=description)
     cli('issue', 'update', child_id, '--status', 'in_progress', '--no-start')
