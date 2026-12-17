@@ -38,10 +38,8 @@ untouched: verify server names with a member and check the agent's live tools.
 
 ### Installer agent
 
-Build from a persistent featssship **source checkout** into the configured
-**target Git checkout** (replace the example paths below). The destination is
-`<target>/.agents/skills/multica-featssship-installation/`, including helpers and
-child bundles. Run the SoP from the target root, not the source or `/tmp`.
+Build from the persistent source into the target checkout. Substitute your
+paths and verify the destination in `multica sop list` before running the SoP.
 
 ```bash
 cd /persistent/source/installation
@@ -51,23 +49,44 @@ multica sop list
 multica sop run multica-featssship-installation
 ```
 
-`sop list` must show that installed path. Follow returned guidance; on comment
-triggers pass `--thread <trigger UUID>`. Keep the target and bundle at these paths:
-callbacks use saved `workdir` and rediscover `.agents/skills/`, not shell-only
-`MULTICA_SOP_SKILL_ROOTS`. Every executing runtime needs access to these local files.
+On comments add `--thread <trigger UUID>`. Callbacks need the saved `workdir`
+and local `.agents/skills/` on every runtime. Shell-only paths do not persist.
+
+### Project customization
+
+Configure [directions](#configuration) first with `scope`, `test_command` and
+review `questions`. Return unsupported delivery modes to the owner. Never
+fabricate commits or patch generated bundles or issue-local controllers.
+
+Preserve native questionnaires, routing, role separation and human decisions.
+Manual approval offers only **Approve, Rework, Cancel**. No diff, transcript
+or extra prompts. Keep the explained diff table only in the Developer report.
+
+Set `project_extension` to an existing file or omit it to use an optional
+`project.py` beside [install.py](installation/install.py). Install and update
+call `install(repo, config)`. Optional `main_description(description, config)`
+sets MAIN text unless `preserve_main_content` is true. Neither runs per branch.
+
+Use small project scripts only to prepare or release issue-owned resources.
+Before setup or recycling, verify the repository’s `origin` and remote parent tip.
+Use `git worktree list --porcelain` to match the assigned branch to
+`<git-common-dir>/featsship/<issue-id>`. Stop on mismatch. Preserve shared resources.
 
 ### Update
 
-In the same installation issue, run `git -C /persistent/source pull --ff-only`,
-rebuild the installer using the command above, then run from the target root:
-
-```bash
-multica sop run multica-featssship-installation update
-```
-
-`update` refreshes MAIN’s delegation, context and template for new dev children.
-It preserves settings, MAIN identity, progress and in-flight dev-rev copies. Do not repeat initial setup
-or create another MAIN to repair a missing entrypoint.
+1. After approval and merge, use each runtime’s original installer issue and
+   target root. Stop if the installer lacks a saved MAIN or rebuilding would
+   overwrite local integrations. Never create another MAIN.
+2. Fast-forward the clean source checkout to published `main` with
+   `git -C /persistent/source pull --ff-only origin main`. Verify the tip and
+   [rebuild in place](#installer-agent). From the target root run
+   `multica sop run multica-featssship-installation update`.
+3. Compare the installer, delegation and dev template from `multica sop list`
+   with published source. Verify [dispatch](delegation/normal/controller.py)
+   copies the target’s `.agents/skills/multica-featssship-develop-review/`
+   into new worktrees with the three choices above. Confirm IDs, settings,
+   integrations, active worktrees and checkpoints stayed intact. Report the
+   verified revision and paths or a blocker per target.
 
 ## Shipping overview
 
