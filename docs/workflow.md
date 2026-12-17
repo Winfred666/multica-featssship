@@ -6,7 +6,7 @@
 installation/                  Installer and shared config/CLI helpers
 delegation/common/             Shared dispatch, batch drafting and GitHub links
 delegation/normal/             Normal delegation controller and SKILL.md
-  dev-rev/                     Unchanged shipping procedure/controller
+  dev-rev/                     Developer and Reviewer shipping procedure
 delegation/split/              Experiment context
   devrev_split/                Reviewer-owned procedure and canonical score adapter
 ```
@@ -119,15 +119,34 @@ is addressed to MAIN's delegator. Neither role names or creates the branch.
 Later actions reject another branch or repository; review rejects a changed submitted HEAD.
 Integration accepts the approved revision or its scripted rebase checkpoint, not unrelated source edits.
 Dispatch prepares the selected local branch and one issue-owned worktree.
-`manual` defaults to true for dev, with item settings overriding installation defaults.
-Only manual mode creates/pushes a remote feature branch; its first push leases
-the reserved revision and corrections lease the prior submission. Automatic
-features stay local until their approved result is pushed to the existing parent branch.
-Features share no branch registry or SOP-wide lock.
-A manual config adds the manual label before the child starts. Review never
-creates a checkout or switches branches. Automated review approval passes through
-the manual-config diamond directly to the registered `final_approve` action; there
-is no automatic approval State.
+For dev, the item’s `manual` boolean overrides the installation default of true.
+MAIN uses it once to set the initial child label. At dispatch MAIN reserves a
+remote branch for children carrying `manual` and records it in `git_remote_branch`.
+The first push leases the base and corrections lease the prior remote submission.
+Integration verifies that submission and deletes the owned ref with a lease,
+even if the label was removed. Adding the label later creates no remote branch.
+
+### Live manual approval
+
+Change the child’s `manual` label during development or review, including after
+submission. No JSON edit or redispatch is needed. Reviewer approves the exact
+submitted revision. One `issue label list` result controls both routing and reply
+guidance. A failed read stops approval. With the label, MAIN’s delegator receives
+the human questionnaire. Without it, the same `final_approve` action runs directly.
+
+While waiting, Multica’s [`issue.labels_changed` trigger](https://github.com/Winfred666/multica-RSI/blob/8bc16cbb3faa9d9f0d0021064e1b905b83481d41/server/migrations/520_collaboration_wakeup_events.up.sql#L153-L162)
+wakes Reviewer on any child label addition or removal. It starts an agent run,
+so Reviewer runs `multica sop run multica-featssship-develop-review final_approve --on-label-change <approved-commit>`
+in the prepared worktree. The command checks the Reviewer, saved revision and
+current labels. An unrelated edit leaves the same question pending. Removal
+resumes integration with the usual verification and checks. Leaving the wait
+removes the wakeup. Multica can pause a rule after 12 runs in an hour and
+defaults to 20 runs per continuous event rule. If the rule pauses or permissions
+prevent registration, Reviewer can run the same command after removal.
+The human questionnaire remains available.
+
+### Integration and recovery
+
 The feature saves its original child reply thread, creating one on first submission
 if needed. Native callbacks run in that thread; approval, conflict and completion
 cards display separately under MAIN's linked `dispatch_thread`.

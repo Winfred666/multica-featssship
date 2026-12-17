@@ -19,7 +19,8 @@ class ManualRecoveryTests(unittest.TestCase):
         with patch.dict(sys.modules, sop=Mock()):
             module = runpy.run_path(str(ROOT / 'delegation/normal/dev-rev/controller.py'))
         self.actions = module['merge_approved'].__globals__
-        self.actions.update(cli=Mock(return_value={'status': 'in_review'}), comment=Mock(), sleep=Mock(),
+        issue = {'status': 'in_review', 'metadata': {'git_remote_branch': 'feature'}}
+        self.actions.update(cli=Mock(return_value=issue), comment=Mock(), sleep=Mock(),
                             feature_config=lambda issue: dict(reviewer_id='reviewer'))
         self.state = dict(status='manual_approve', reply_parent='child-thread', workdir='worktree')
         self.args = SimpleNamespace(event='final_approve')
@@ -54,11 +55,40 @@ echo 'Traceback: build failed after connection timed out' >&2
 exit 1
 ''')
         hook.chmod(0o755)
-        self.context['binding'].update(manual=True, repository=str(remote), branch='feature',
+        self.context['binding'].update(repository=str(remote), branch='feature',
             parent_branch='main', dispatch_thread='main-thread', test_command='git rev-parse HEAD >> "$FIXTURE/checks"')
-        self.state.update(workdir=str(tree), commit=approved, submitted=approved, changes={'message': 'New text'})
+        self.state.update(workdir=str(tree), commit=approved, remote_lease=approved, changes={'message': 'New text'})
         self.enterContext(chdir(tree))
         return root, tree, remote, approved
+
+    def test_human_approval_leaves_an_unreserved_remote_untouched(self):
+        root, tree, remote, approved = self.approved_worktree()
+        (root / 'repaired').touch()
+        self.state.pop('remote_lease')
+        self.context['issue']['metadata'].clear()
+        base = git(remote, 'rev-parse', 'main')
+        git(remote, 'update-ref', 'refs/heads/feature', base)
+        self.assertEqual(self.actions['merge_approved'](self.args, self.context)['phase'], 'done')
+        self.assertEqual(git(remote, 'rev-parse', 'feature'), base)
+        self.assertEqual(git(remote, 'rev-parse', 'main'), approved)
+
+    def test_label_change_cannot_skip_label_or_remote_verification(self):
+        root, tree, remote, approved = self.approved_worktree()
+        self.context['agent_id'] = 'reviewer'
+        self.args.on_label_change = approved
+        self.state['label_wakeup'] = 'subscription'
+        self.cli.side_effect = [ValueError('lookup failed'), None, [], {}]
+        for reason in ('lookup failed', 'Cannot verify'):
+            with self.assertRaisesRegex(ValueError, reason):
+                self.actions['merge_approved'](self.args, self.context)
+            self.assertIn('label_wakeup', self.state)
+        git(remote, 'update-ref', 'refs/heads/feature', 'main')
+        result = self.actions['merge_approved'](self.args, self.context)
+        self.assertEqual(result['phase'], 'integration_error')
+        self.assertIn('remote feature branch changed', self.state['integration_error'])
+        self.assertNotIn('label_wakeup', self.state)
+        self.assertFalse((root / 'checks').exists())
+        self.assertEqual(git(remote, 'rev-parse', 'main'), git(tree, 'rev-parse', 'HEAD^'))
 
     def check_disconnect(self, receive, expected):
         root, tree, remote, approved = self.approved_worktree()

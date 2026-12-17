@@ -62,6 +62,14 @@ def main():
     elif args[:2] == ['label', 'create']:
         result = {'id': new(), 'name': option('name')}
         db.setdefault('labels', []).append(result)
+    elif args[:3] == ['issue', 'label', 'list']:
+        result = db['issues'][args[3]]['labels']
+    elif args[:3] == ['issue', 'wakeup', 'create']:
+        result = {'id': new(), 'enabled': True, 'event': option('event'), 'mode': option('mode'),
+                  'agent_id': option('agent-id'), 'instruction': option('instruction'), 'parent': option('parent')}
+        db.setdefault('wakeups', {})[result['id']] = result
+    elif args[:3] == ['issue', 'wakeup', 'delete']:
+        result = db['wakeups'].pop(args[4])
     elif args[:3] == ['issue', 'label', 'add']:
         result = db['issues'][args[3]]
         label = next(row for row in db['labels'] if row['id'] == args[4])
@@ -132,6 +140,9 @@ def main():
     elif args[:3] == ['issue', 'comment', 'delete']:
         db['comments'] = [row for row in db['comments'] if row['id'] != args[3]]
         result = {'ok': True}
+    elif args[:3] == ['issue', 'comment', 'resolve']:
+        result = next(row for row in db['comments'] if row['id'] == args[3])
+        result['resolved'] = True
     elif args[:3] == ['issue', 'comment', 'update']:
         result = next(row for row in db['comments'] if row['id'] == args[3])
         if str(result['revision']) != option('expected-revision'):

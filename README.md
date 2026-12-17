@@ -88,9 +88,13 @@ for development and protocol documentation.
 The installer owns `featssship-config.json`: repository, parent branch, roles,
 directions, manual default and optional sandbox settings. Batch items contain
 request-specific overrides; universal defaults still come from the installer.
-Dev children require human approval by default, even when `manual` is missing.
-An explicit item boolean wins over the installation setting. `false` permits
-integration after Reviewer approval. Experiments never integrate.
+For dev children, `manual` sets the initial `manual` label. An item boolean
+overrides the installation default of `true`. You can add or remove the label
+on the child even after submission. When Reviewer approves, a labelled child
+waits for a human decision. Otherwise integration starts immediately.
+Both paths require independent review and the configured checks.
+[Removing it while waiting](docs/workflow.md#live-manual-approval) wakes Reviewer
+to resume the approved revision. Experiments never integrate.
 
 Fresh installs provide `review_question_profiles`: `simplify` for `simplify:`
 and `refactor:` titles, `minimal` otherwise. Set `review_question_profile` on

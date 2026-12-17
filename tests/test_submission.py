@@ -63,8 +63,7 @@ class SubmissionTests(unittest.TestCase):
             (feature / 'file').write_text('corrected\n')
             call('commit', '-am', 'feature', '--amend', cwd=feature)
             latest = call('rev-parse', 'HEAD', cwd=feature)
-            binding = dict(parent_branch='main', branch='feature', repository=str(root / 'origin.git'),
-                           manual=True, test_command='true')
+            binding = dict(parent_branch='main', branch='feature', repository=str(root / 'origin.git'), test_command='true')
             state = {'status': 'develop'}
             snapshots, pushes = [], []
             def tracked_git(repo, *words):
@@ -80,10 +79,15 @@ class SubmissionTests(unittest.TestCase):
                            issue={'metadata': {'git_base_commit': base}}, save_state=save)
             args = SimpleNamespace(changes=json.dumps({'file': 'Corrects the feature.'}),
                                    summary='Feature correction', thread='retained', main_subject=None,
-                                   published_revision=base)
+                                   published_revision=published)
             previous = Path.cwd()
             try:
                 os.chdir(feature)
+                # A matching live and tracked ref alone does not prove ownership.
+                with self.assertRaisesRegex(ValueError, 'reserved by MAIN'):
+                    module['submit'](args, context)
+                context['issue']['metadata']['git_remote_branch'] = 'feature'
+                args.published_revision = base
                 with self.assertRaisesRegex(ValueError, 'exactly match'):
                     module['submit'](args, context)
                 self.assertFalse(pushes)
@@ -98,9 +102,9 @@ class SubmissionTests(unittest.TestCase):
             finally:
                 os.chdir(previous)
             self.assertEqual(result['phase'], 'review')
-            self.assertEqual(state['submitted'], latest)
-            self.assertEqual(snapshots[0]['submitted'], published)
-            self.assertEqual(snapshots[-1]['submitted'], latest)
+            self.assertEqual(state['remote_lease'], latest)
+            self.assertEqual(snapshots[0]['remote_lease'], published)
+            self.assertEqual(snapshots[-1]['remote_lease'], latest)
             self.assertEqual(len(pushes), 1)
             self.assertIn('--force-with-lease=refs/heads/feature:' + published, pushes[0])
             self.assertEqual(call('rev-parse', 'main', cwd=main), base)

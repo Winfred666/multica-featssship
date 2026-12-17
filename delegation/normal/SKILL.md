@@ -5,8 +5,9 @@ metadata: {sop: symbolic}
 ---
 
 Inputs: a batch request in MAIN DEV: and optional `--config '{"issues":[{}]}'`.
-Dev defaults to `manual: true` for human approval. Preserve explicit installation
-or item overrides. Use `review_question_profile` only to override title selection;
+Dev defaults to `manual: true`. Preserve explicit installation or item overrides
+when setting the initial child label. After dispatch, only the child’s `manual`
+label controls human approval. Use `review_question_profile` only to override title selection;
 do not copy preset or direction questions into the draft.
 
 From the target repository in MAIN DEV:, run

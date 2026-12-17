@@ -88,6 +88,13 @@ def dispatch_item(context, request, record, index):
             git(repo, 'worktree', 'add', '-b', branch, str(worktree), base)
         if git(worktree, 'branch', '--show-current') != branch:
             raise ValueError('The feature worktree belongs to another branch.')
+        labels = cli('label', 'list')
+        labels = labels.get('labels', []) if isinstance(labels, dict) else labels
+        cli('issue', 'label', 'add', child['id'], next(label['id'] for label in labels if label['name'] == 'dev'))
+        if request['manual'] and not has_manual(child):
+            label = next((label for label in labels if label['name'] == 'manual'), None)
+            label = label or cli('label', 'create', '--name', 'manual', '--color', '#64748b')
+            cli('issue', 'label', 'add', child['id'], label['id'])
         record['branch_base'] = git(worktree, 'rev-parse', 'HEAD')
         save_progress(context)
     prepare_environment(repo, worktree)
@@ -96,27 +103,20 @@ def dispatch_item(context, request, record, index):
     if not (worktree / skill).exists():
         shutil.copytree(repo / skill, worktree / skill,
                         ignore=shutil.ignore_patterns('.state', '__pycache__', '.errors'))
-    if request['manual'] and not record.get('remote_reserved'):
-        remote = git(repo, 'ls-remote', 'origin', ref).split()
-        if remote and remote[0] != record['branch_base']:
+    if not record.get('remote_reserved') and has_manual({'labels': cli('issue', 'label', 'list', child['id'])}):
+        if git(repo, 'ls-remote', 'origin', ref):
             raise ValueError('Feature branch is already claimed: ' + branch)
-        if not remote:
-            try:
-                git(repo, 'push', '--force-with-lease=' + ref + ':', 'origin', record['branch_base'] + ':' + ref)
-            except ValueError as error:
-                raise ValueError('Delegator: reconcile freshly fetched remote main and the target repository push policy, '
-                                 'then retry this saved dispatch. Preserve the child and worktree; do not bypass hooks. ' + str(error)) from error
+        try:
+            git(repo, 'push', '--force-with-lease=' + ref + ':', 'origin', record['branch_base'] + ':' + ref)
+        except ValueError as error:
+            raise ValueError('Delegator: reconcile freshly fetched remote main and the target repository push policy, '
+                             'then retry this saved dispatch. Preserve the child and worktree; do not bypass hooks. ' + str(error)) from error
         record['remote_reserved'] = True
         save_progress(context)
     cli('issue', 'metadata', 'set', child['id'], '--key', 'git_base_commit',
         '--value', record['branch_base'], '--type', 'string')
-    labels = cli('label', 'list')
-    labels = labels.get('labels', []) if isinstance(labels, dict) else labels
-    cli('issue', 'label', 'add', child['id'], next(label['id'] for label in labels if label['name'] == 'dev'))
-    if request['manual'] and not has_manual(child):
-        label = next((label for label in labels if label['name'] == 'manual'), None)
-        label = label or cli('label', 'create', '--name', 'manual', '--color', '#64748b')
-        cli('issue', 'label', 'add', child['id'], label['id'])
+    if record.get('remote_reserved'):
+        cli('issue', 'metadata', 'set', child['id'], '--key', 'git_remote_branch', '--value', branch, '--type', 'string')
     link_config(child['id'], {**context['reference'], 'index': index}, DELEGATION_KEY)
     description = (request['request'] + '\n\nScope: ' + request['scope'] +
                    '\n\nTest: `' + request['test_command'] + '`' +

@@ -21,7 +21,7 @@ COMMENTS = ('Defaults: repository is the target Git URL, not the featssship sour
             'Confirmation installs missing user-local MCP prerequisites and indexes the checkout. Reuse preserves instructions and existing tools. Use mcp_config: {} to opt out. '
             'Blank model inherits the runtime default. Installation creates one MAIN issue; retries and updates use its saved ID. CEO is subscribed. '
             'Keep direction questions separate from review_question_profiles. Preserve custom presets. '
-            'For dev, manual defaults to true: require human approval after review and reserve a remote feature branch. '
+            'For dev, manual defaults to true and seeds the child’s manual label. Only the live label gates human approval. '
             'Experiment directions retain scope/questions; set test_command to evaluate.py, the private canonical score script, not a public shell command. '
             'Never put hidden data, evaluator code or credentials in this shared attachment. '
             'Use a JSON merge patch: objects merge, arrays replace, null removes a field.')

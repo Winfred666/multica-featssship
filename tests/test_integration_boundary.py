@@ -48,11 +48,11 @@ class IntegrationBoundaryTests(unittest.TestCase):
             call('add', '.', cwd=main); call('commit', '-m', 'later main', cwd=main)
             later = call('rev-parse', 'HEAD', cwd=main)
             call('push', 'origin', 'main', 'feature', cwd=main)
-            binding = dict(parent_branch='main', branch='feature', manual=True, test_command='required')
+            binding = dict(parent_branch='main', branch='feature', test_command='required')
             for head in (approved, later):
                 with self.subTest(head=head):
                     call('reset', '--hard', head, cwd=feature)
-                    state = dict(commit=approved, submitted=approved, integrated=approved,
+                    state = dict(commit=approved, remote_lease=approved, integrated=approved,
                                  feature='original feature', diff='original diff', integration_error='deployment failed')
                     module = controller(); operations = []; completed = []; checks = []
                     def traced(repo, *args):
@@ -71,7 +71,7 @@ class IntegrationBoundaryTests(unittest.TestCase):
                     self.assertEqual(result['phase'], 'done')
                     self.assertEqual(completed, [dict(integrated=approved, published=True)])
                     self.assertFalse(checks)
-                    self.assertEqual((state['commit'], state['submitted'], state['integrated']), (approved,) * 3)
+                    self.assertEqual((state['commit'], state['remote_lease'], state['integrated']), (approved,) * 3)
                     self.assertEqual((state['feature'], state['diff']), ('original feature', 'original diff'))
                     self.assertNotIn('integration_error', state)
                     self.assertEqual(call('rev-parse', 'HEAD', cwd=feature), head)
@@ -80,7 +80,7 @@ class IntegrationBoundaryTests(unittest.TestCase):
             (feature / 'owned').write_text('unreviewed local change\n')
             call('commit', '-am', 'unreviewed', cwd=feature)
             unpublished = call('rev-parse', 'HEAD', cwd=feature)
-            state = dict(commit=approved, submitted=approved, integrated=approved, changes={})
+            state = dict(commit=approved, remote_lease=approved, integrated=approved, changes={})
             module = controller()
             module['finish'] = lambda *a, **kw: self.fail('Unpublished changes cannot be discarded')
             previous = Path.cwd()
@@ -92,7 +92,7 @@ class IntegrationBoundaryTests(unittest.TestCase):
                 os.chdir(previous)
             self.assertEqual(result['phase'], 'integration_error')
             self.assertEqual(call('rev-parse', 'HEAD', cwd=feature), unpublished)
-            self.assertEqual((state['commit'], state['submitted'], state['integrated']), (approved,) * 3)
+            self.assertEqual((state['commit'], state['remote_lease'], state['integrated']), (approved,) * 3)
 
     def test_rewritten_main_replays_only_approved_delta_and_preserves_owned_conflicts(self):
         for owned_conflict in (False, True):
@@ -127,8 +127,8 @@ class IntegrationBoundaryTests(unittest.TestCase):
                 self.assertIsNotNone(retained)
                 before = {p.name: p.read_bytes() for p in retained.iterdir() if p.is_file()}
                 self.assertIn(boundary[:7], (retained / 'done').read_text())
-                binding = dict(parent_branch='main', branch='feature', manual=True, test_command='true')
-                state = dict(commit=approved, submitted=approved, changes={}, preview_url='owned-preview')
+                binding = dict(parent_branch='main', branch='feature', test_command='true')
+                state = dict(commit=approved, remote_lease=approved, changes={}, preview_url='owned-preview')
                 context = dict(binding=binding, state=state, phase='integration_error')
                 previous = Path.cwd()
                 try:
@@ -140,7 +140,7 @@ class IntegrationBoundaryTests(unittest.TestCase):
                 finally:
                     os.chdir(previous)
                 self.assertEqual(state['commit'], approved)
-                self.assertEqual(state['submitted'], approved)
+                self.assertEqual(state['remote_lease'], approved)
                 self.assertEqual(state['preview_url'], 'owned-preview')
                 self.assertFalse((feature / 'cancelled-lint').exists())
                 self.assertEqual((feature / 'host').read_text(), 'current main\n')

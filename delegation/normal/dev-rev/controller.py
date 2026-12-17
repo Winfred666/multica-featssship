@@ -6,7 +6,7 @@ import re
 import sys
 from time import sleep
 
-from featssship import check_repo, clean, cli, comment, feature_config, git, run, test
+from featssship import check_repo, clean, cli, comment, feature_config, git, has_manual, run, test
 from thread import post, reply_parent, wake_callback
 from sop import Branch, Completed, Option, Parameter, State, Workflow
 
@@ -215,7 +215,7 @@ def submit(args, context):
     """```dot
     digraph submit { node [shape=box]; main [label="Commit main product edits; push all local main commits"];
         prepare [label="Rebase feature; verify one commit; run required checks"];
-        review [label="Push feature only if manual; request Reviewer"];
+        review [label="Push reserved branch if owned; request Reviewer"];
         recover [label="Reviewer: recover Git failure; source conflicts to Developer"];
         main -> prepare -> review; main -> recover [label="error"]; prepare -> recover [label="error"]; }
     ```"""
@@ -226,18 +226,22 @@ def submit(args, context):
     except json.JSONDecodeError as error:
         raise ValueError('Supply --changes as a JSON object mapping changed file paths to behavior explanations, not prose.') from error
     report = diff_report(repo, binding, changes=changes)
+    metadata = context['issue']['metadata']
+    if metadata.get('git_remote_branch') == binding['branch']:
+        state.setdefault('remote_lease', metadata['git_base_commit'])
     published = getattr(args, 'published_revision', None)
     if published:
+        if not state.get('remote_lease'):
+            raise ValueError('Recovery requires a remote branch reserved by MAIN.')
         ref = 'refs/heads/' + binding['branch']
-        if (not binding['manual'] or git(repo, 'ls-remote', 'origin', ref).split() != [published, ref]
+        if (git(repo, 'ls-remote', 'origin', ref).split() != [published, ref]
                 or git(repo, 'rev-parse', 'refs/remotes/origin/' + binding['branch']) != published):
             raise ValueError('The recovery revision must exactly match the live and tracked feature branch.')
     if not args.thread:
         args.thread = state['reply_parent'] = post(context, args.summary + '\n\n' + report)['id']
     state['changes'] = changes
-    state.setdefault('submitted', state.get('commit', context['issue']['metadata'].get('git_base_commit', '')))
     if published:
-        state['submitted'] = published
+        state['remote_lease'] = published
     state.pop('integrated', None)
     state.update(commit=feature, feature=feature_link(repo, binding, feature), diff=report,
                  submission={'main_subject': args.main_subject})
@@ -274,13 +278,10 @@ def prepare_review(args, context):
         if git(repo, 'rev-list', '--count', revisions) != '1' or git(repo, 'rev-list', '--merges', revisions):
             raise ValueError('Keep one feature commit; amend corrections. Do not create merge commits.')
         test(repo, binding['test_command'])
-        ref = 'refs/heads/' + binding['branch']
-        if binding['manual']:
-            lease = state.get('submitted', context['issue']['metadata'].get('git_base_commit', ''))
-            if not git(repo, 'ls-remote', 'origin', ref):
-                lease = ''
+        if lease := state.get('remote_lease'):
+            ref = 'refs/heads/' + binding['branch']
             git(repo, 'push', '--force-with-lease=' + ref + ':' + lease, 'origin', 'HEAD:' + ref)
-        state['submitted'] = feature
+            state['remote_lease'] = feature
         context['save_state']()
         state.pop('integration_error', None)
         cli('issue', 'status', context['issue_id'], 'in_review')
@@ -330,22 +331,58 @@ def final_note(context):
     return note + '\n\nVerified: `' + binding['test_command'] + '` passed.\n\n' + state['diff'] + ('\n\n' + state['main_restore_warning'] if state.get('main_restore_warning') else '')
 
 
+def manual_required(context):
+    # Issue detail can silently return [] on a label read error. The labels endpoint fails explicitly.
+    labels = cli('issue', 'label', 'list', context['issue_id'])
+    if not isinstance(labels, list) or any(not isinstance(label, dict) or not isinstance(label.get('name'), str)
+                                           or not label['name'].strip() for label in labels):
+        raise ValueError('Cannot verify the child labels. Retry before integration.')
+    return has_manual({'labels': labels})
+
+
+def wait_for_approval(context):
+    state = context['state']
+    command = f"multica sop run {context['skill']} final_approve --on-label-change {state['commit']}"
+    guidance = 'Briefly explain the reviewed changes. The human approval questionnaire goes to MAIN’s dispatch thread.'
+    try:
+        wakeup = cli('issue', 'wakeup', 'create', context['issue_id'], '--event', 'issue.labels_changed',
+                     '--mode', 'continuous', '--agent-id', context['binding']['reviewer_id'],
+                     '--parent', state['reply_parent'], '--instruction',
+                     f"Child labels changed. In {state['workdir']} run only `{command}`. "
+                     'If still waiting or the review has ended, exit silently. Never answer for the human.')
+        if not wakeup.get('id') or not wakeup.get('enabled'):
+            raise ValueError(wakeup.get('last_error') or 'Label wakeup was not enabled.')
+        state['label_wakeup'] = wakeup['id']
+    except ValueError as error:
+        guidance += f' Report that automatic resumption is unavailable ({error}). After label removal Reviewer can run `{command}`.'
+    return {'phase': 'manual_approve', 'this_round_reply_guidance': guidance + ' End this turn.'}
+
+
+def stop_label_wakeup(context):
+    if wakeup := context['state'].get('label_wakeup'):
+        cli('issue', 'wakeup', 'delete', context['issue_id'], wakeup)
+        del context['state']['label_wakeup']
+
+
 def verdict(args, context):
     """```dot
     digraph verdict { node [shape=box]; inspect [label="Read submitted revision"];
         rework [label="Return corrections to Developer"];
-        approve [label="Approve; Reviewer owns integration"];
+        approve [label="Read live child labels for approval"];
         inspect -> rework [label="rework"]; inspect -> approve [label="approve"]; }
     ```"""
+    if context['phase'] == 'manual_approve':
+        stop_label_wakeup(context)
     if args.event == 'cancel':
         context['state']['cancel_reason'] = args.reason
         return finish(context)
     binding, state = context['binding'], context['state']
     if not (context['phase'] in ('manual_approve', 'integration_error') and args.event == 'rework') and git(shared_repo(context), 'rev-parse', 'HEAD') != state['commit']:
         raise ValueError('Review the exact submitted revision; changed code needs a new submission.')
-    if args.event == 'approve' and context['phase'] == 'review' and binding['manual']:
-        return {'this_round_reply_guidance': 'Briefly explain the reviewed changes. '
-                'The human approval questionnaire goes to MAIN’s dispatch thread; end this turn.'}
+    if args.event == 'approve':
+        if context['agent_id'] != binding['reviewer_id'] or context['agent_id'] == binding['developer_id']:
+            raise ValueError('Only the assigned Reviewer can approve the submitted revision.')
+        return wait_for_approval(context) if manual_required(context) else {'phase': 'final_approve'}
     if args.event == 'rework':
         if context['phase'] == 'integration_error':
             state.pop('integration_error', None)
@@ -395,6 +432,15 @@ def merge_approved(args, context):
         check -> rebase -> finish;
         rebase -> judge [label="error"]; finish -> judge [label="error"]; }
     ```"""
+    label_revision = getattr(args, 'on_label_change', None)
+    if context['phase'] == 'manual_approve':
+        if label_revision is not None:
+            if context['agent_id'] != context['binding']['reviewer_id'] or label_revision != context['state']['commit']:
+                raise ValueError('Only Reviewer can resume the approved revision on a label change.')
+            if manual_required(context):
+                # Leave the existing human question unanswered on unrelated label edits.
+                return {'accepted': False, 'this_round_reply_guidance': FINAL_DONE}
+        stop_label_wakeup(context)
     repo, binding, state = feature_repo(context), context['binding'], context['state']
     commit = state.get('integrated', state['commit'])
     stage = 'Approved revision verification'
@@ -407,7 +453,8 @@ def merge_approved(args, context):
         if previous_main and previous_main != boundary:
             raise ValueError('The explicit previous-main boundary must be the approved replay revision\'s parent.')
         verify_approved_revision(repo, binding, state['commit'], commit)
-        if binding['manual'] and git(repo, 'ls-remote', 'origin', 'refs/heads/' + binding['branch']).split()[0] != state['commit']:
+        ref = 'refs/heads/' + binding['branch']
+        if state.get('remote_lease') and git(repo, 'ls-remote', 'origin', ref).split() != [state['commit'], ref]:
             raise ValueError('The remote feature branch changed after submission.')
         rebase = retained_rebase(repo)
         if rebase:
@@ -465,7 +512,7 @@ def merge_approved(args, context):
             detail = detail[:200] + ' ... ' + detail[-1000:]
         state['integration_error'] = f'{stage} failed.\n{detail}'
         result = {'phase': 'integration_error'}
-    if result['phase'] == 'integration_error' and context['phase'] == 'manual_approve':
+    if result['phase'] == 'integration_error' and context['phase'] == 'manual_approve' and label_revision is None:
         return {'phase': 'resume_reviewer'}
     return result
 
@@ -642,12 +689,11 @@ def finish(context, integrated=None, published=False):
         except ValueError as error:
             state['integration_error'] = f"Required checks passed. Push to {binding['parent_branch']} failed.\n{error}"
             return {'phase': 'integration_error'}
-    if not cancelled and binding['manual']:
+    if not cancelled and (lease := state.get('remote_lease')):
         ref = 'refs/heads/' + binding['branch']
-        remote = git(repo, 'ls-remote', 'origin', ref).split()
-        if remote:
-            submitted = state.get('submitted', state['commit'])
-            git(repo, 'push', '--force-with-lease=' + ref + ':' + submitted, 'origin', ':' + ref)
+        if git(repo, 'ls-remote', 'origin', ref):
+            git(repo, 'push', '--force-with-lease=' + ref + ':' + lease, 'origin', ':' + ref)
+        state.pop('remote_lease')
     os.chdir(common)
     run('git', '--git-dir', str(common), 'worktree', 'remove', str(repo))
     run('git', '--git-dir', str(common), 'branch', '-D', binding['branch'])
@@ -658,6 +704,8 @@ def finish(context, integrated=None, published=False):
     if cancelled:
         comment(binding['main_issue_id'], final_note(context), binding['dispatch_thread'])
     cli('issue', 'metadata', 'delete', context['issue_id'], '--key', 'git_base_commit')
+    if context['issue']['metadata'].get('git_remote_branch'):
+        cli('issue', 'metadata', 'delete', context['issue_id'], '--key', 'git_remote_branch')
     cli('issue', 'status', context['issue_id'], 'cancelled' if cancelled else 'done')
     if not cancelled:
         context['pending_delivery_thread'] = binding['dispatch_thread']
@@ -688,13 +736,14 @@ workflow = Workflow(
                    Parameter('--changes', 'JSON object: changed file paths to behavior explanations'),
                    Parameter('--published-revision', 'Recovery only: verified live and tracked feature revision to lease', required=False),
                    Parameter('--main-subject', 'Meaningful semantic subject for pending main product changes', required=False))),
-    Option('approve', prompt='Approve the revision; manual config waits for outer approval.', action=verdict,
+    Option('approve', prompt='Approve the revision. The child’s manual label requires human approval.', action=verdict,
            params=(Parameter('--finding', 'Review answers and evidence'),)),
     Option('rework', prompt='rework', action=verdict,
            params=(Parameter('--finding', 'Quick diagnosis and required Developer corrections'),)),
     Option('cancel', prompt='cancel', action=verdict,
            params=(Parameter('--reason', 'Concrete cancellation blocker'),)),
-    Option('final_approve', prompt='approve', action=merge_approved),
+    Option('final_approve', prompt='approve', action=merge_approved,
+           params=(Parameter('--on-label-change', 'Resume only if manual was removed from this approved revision.', required=False),)),
     Option('resume_reviewer', prompt='Wake Reviewer after a failed manual publication.', action=resume_reviewer),
     Option('environment_repaired', prompt='Reviewer recovery completed: retry publication with required checks.', action=recover,
            params=(Parameter('--main-subject', 'Semantic subject for pending main product changes', required=False),
@@ -709,8 +758,7 @@ workflow = Workflow(
            params=(Parameter('--finding', 'Required corrections to the delivered feature'),)),
     Option('push', prompt='Publish the amendment. Map the three largest changed paths to behavior summaries in --changes JSON.', action=push,
            params=(Parameter('--changes', 'JSON object: changed file paths to behavior explanations'),)),
-    Branch('approval', 'manual config?',
-           select=lambda args, context: 'manual_approve' if context['binding']['manual'] else 'final_approve'),
+    Branch('approval', 'Child has the manual label?'),
     Branch('merge_result', 'Publication successful?'),
     edges=(
         ('develop', 'submit'), ('develop', 'cancel'),

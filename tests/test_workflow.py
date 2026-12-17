@@ -90,14 +90,11 @@ class WorkflowFixture(unittest.TestCase):
         self.base = Path(self.temporary.name)
         self.repo = self.base / 'target'
         self.remote = self.base / 'origin.git'
-        self.env = {**os.environ, 'GIT_AUTHOR_NAME': 'Fixture', 'GIT_AUTHOR_EMAIL': 'fixture@example.test',
-                    'GIT_COMMITTER_NAME': 'Fixture', 'GIT_COMMITTER_EMAIL': 'fixture@example.test'}
-        # Keep runtime error reporting and fixture CLI calls entirely local.
+        # The task environment file overrides even explicit fixture settings on CLI startup.
+        self.env = {key: value for key, value in os.environ.items() if not key.startswith('MULTICA_')}
+        self.env.update(HOME=str(self.base), GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.test',
+                        GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.test')
         self.env.pop('SYMBOLIC_SOP_ERROR_REPO', None)
-        self.env.pop('MULTICA_TASK_ID', None)
-        self.env.pop('MULTICA_COMMENT_ID', None)
-        for key in ('MULTICA_SERVER_URL', 'MULTICA_TOKEN'):
-            self.env.pop(key, None)
         self.call('git', 'init', '--bare', '--initial-branch=main', str(self.remote), cwd=self.base)
         self.call('git', 'clone', str(self.remote), str(self.repo), cwd=self.base)
         (self.repo / 'message.txt').write_text('baseline\n')
@@ -148,6 +145,13 @@ class WorkflowFixture(unittest.TestCase):
                 self.end_headers()
                 self.wfile.write(json.dumps(rows).encode())
             def do_POST(self):
+                if self.path == '/api/upload-file':
+                    body = self.rfile.read(int(self.headers['Content-Length']))
+                    fixture.uploads.append(body.split(b'filename="', 1)[1].split(b'"', 1)[0].decode())
+                    self.send_response(201)
+                    self.end_headers()
+                    self.wfile.write(json.dumps({'id': str(uuid.uuid4())}).encode())
+                    return
                 if not (self.path.startswith('/api/issues/') and self.path.endswith('/comments')):
                     self.send_error(404)
                     return
@@ -160,6 +164,7 @@ class WorkflowFixture(unittest.TestCase):
                 self.send_header('Content-Type', 'application/json')
                 self.end_headers()
                 self.wfile.write(json.dumps(row).encode())
+        self.uploads = []
         server = HTTPServer(('127.0.0.1', 0), NativeTransport)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -169,12 +174,21 @@ class WorkflowFixture(unittest.TestCase):
         binaries.mkdir()
         for name in ('node', 'npm', 'npx', 'google-chrome'):
             (binaries / name).symlink_to(shutil.which('true'))
+        if dot := shutil.which('dot'):
+            # User-local Graphviz launchers may resolve their libraries relative to HOME.
+            renderer = binaries / 'dot'
+            renderer.write_text(f'#!/bin/sh\nHOME="{Path.home()}" exec "{dot}" "$@"\n')
+            renderer.chmod(0o755)
         indexer = binaries / 'codegraph'
         indexer.write_text('#!/bin/sh\n[ "$1" = init ] || exit 0\nmkdir -p "$3/.codegraph" && touch "$3/.codegraph/codegraph.db"\n')
         indexer.chmod(0o755)
         script = binaries / 'multica'
         script.write_text('#!' + sys.executable + '\nimport os, runpy, sys\nif sys.argv[1:2] == [\"sop\"]: os.execv(' + repr(MULTICA) + ', [' + repr(MULTICA) + ', *sys.argv[1:]])\nrunpy.run_path(' + repr(str(ROOT / 'tests/fake_multica.py')) + ", run_name='__main__')\n")
         script.chmod(0o755)
+        # The CLI passes its own absolute path to the embedded engine. Keep nested calls in this fixture.
+        python = binaries / 'python3'
+        python.write_text(f'#!/bin/sh\nexport MULTICA_CLI_PATH="{script}"\nexec "{sys.executable}" "$@"\n')
+        python.chmod(0o755)
         self.env.update(PATH=str(binaries) + os.pathsep + os.environ['PATH'], FEATSSSHIP_FAKE_DB=str(self.db_path))
         config = {'repository': str(self.remote), 'delegator': {'name': 'Delegator', 'runtime_id': self.ids['runtime'], 'model': 'fixture', 'thinking_level': 'high'}, 'developer': {'name': 'Developer', 'runtime_id': self.ids['runtime'], 'model': 'fixture'},
                   'reviewer': {'name': 'Reviewer', 'runtime_id': self.ids['runtime'], 'model': 'fixture'},
@@ -242,18 +256,18 @@ class WorkflowFixture(unittest.TestCase):
         state = json.loads(self.db()['issues'][main['id']]['metadata']['sop.' + name])
         return main, thread, name, env, Path(state['draft']['path'])
 
-    def test_update_refreshes_manual_gate_for_new_children(self):
+    def test_update_preserves_active_copies_and_seeds_manual_label_for_new_children(self):
         self.install()
         skill = 'multica-featssship-develop-review'
         template = Path('.agents/skills') / skill
-        resolver = self.repo / template / 'featssship.py'
-        previous = resolver.read_text().replace("get('manual', True)", "get('manual', False)")
-        resolver.write_text(previous)
+        controller = self.repo / template / 'controller.py'
+        previous = '# existing child controller'
+        controller.write_text(previous)
         active = self.repo / '.git/featsship/active' / template
-        shutil.copytree(resolver.parent, active)
-        resolver.with_name('config.json').write_text('{"DEBUG": false}')
+        shutil.copytree(controller.parent, active)
+        controller.with_name('config.json').write_text('{"DEBUG": false}')
         self.assertEqual(self.installer('update')['status'], 'finished')
-        self.assertEqual((active / resolver.name).read_text(), previous)
+        self.assertEqual((active / controller.name).read_text(), previous)
         self.assertNotIn('manual', self.read_answers())
 
         main, thread, name, env, path = self.start_batch([{'name': 'repair', 'request': 'Repair message.'}])
@@ -263,20 +277,83 @@ class WorkflowFixture(unittest.TestCase):
         child = next(row for row in db['issues'].values() if row.get('parent_issue_id') == main['id'])
         tree = self.repo / '.git/featsship' / child['id']
         self.assertEqual(json.loads((tree / template / 'config.json').read_text()), {'DEBUG': False})
+        self.assertEqual((tree / template / controller.name).read_text(), (ROOT / 'delegation/normal/dev-rev/controller.py').read_text())
         self.assertNotIn('manual', self.document(child, DELEGATION_KEY)['issues'][0])
+        self.assertIn('manual', {label['name'] for label in child['labels']})
+
+    def test_live_manual_label_after_submission(self):
+        config = self.read_answers()
+        config['directions'][0]['test_command'] = 'git rev-parse HEAD >> "$HOME/checks"'
+        self.write_answers(config)
+        self.install()
+        main, thread, name, env, path = self.start_batch([
+            {'name': 'local', 'request': 'Add local.', 'manual': False},
+            {'name': 'reserved', 'request': 'Add reserved.', 'manual': True}])
+        self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', str(path), env=env)
+        self.call(MULTICA, 'sop', 'run', name, 'confirm', env=env)
         reviewer = config_ref(main)['installed_reviewer_id']
-        anchor = str(uuid.uuid4())
-        db['comments'].append({'id': anchor, 'issue_id': child['id'], 'parent_id': None,
-                               'content': 'Submitted', 'revision': 1})
-        child['assignee_id'] = reviewer
-        child['metadata']['sop.' + skill] = json.dumps({'status': 'review', 'workdir': str(tree),
-            'commit': self.call('git', 'rev-parse', 'HEAD', cwd=tree).stdout.strip()})
-        self.db_path.write_text(json.dumps(db))
-        env.update(MULTICA_ISSUE_ID=child['id'], MULTICA_AGENT_ID=reviewer, MULTICA_COMMENT_ID=anchor)
-        result = self.call(MULTICA, 'sop', 'run', skill, 'approve', '--finding', 'Verified.', cwd=tree, env=env)
-        self.assertEqual(json.loads(result.stdout)['status'], 'manual_approve')
-        owner = json.loads(self.db()['issues'][child['id']]['metadata']['sop.' + skill])['owner']
-        self.assertEqual((owner['issue_id'], owner['thread'], owner['id']), (main['id'], thread, None))
+        skill = 'multica-featssship-develop-review'
+        for title, reserved in [('local', False), ('reserved', True)]:
+            child = next(row for row in self.db()['issues'].values() if row['title'] == title)
+            issue = child['id']
+            tree = self.repo / '.git/featsship' / issue
+            ref = 'refs/heads/feat/messages/' + title
+            env.update(MULTICA_ISSUE_ID=issue, MULTICA_AGENT_ID=child['assignee_id'], MULTICA_COMMENT_ID='')
+            def step(*args, ok=True):
+                return json.loads(self.call(MULTICA, 'sop', 'run', skill, *args, cwd=tree, env=env, ok=ok).stdout)
+            def set_manual(enabled):
+                db = self.db()
+                db['issues'][issue]['labels'] = [{'name': 'dev'}] + ([{'name': 'manual'}] if enabled else [])
+                self.db_path.write_text(json.dumps(db))
+            def remote():
+                return self.call('git', 'ls-remote', 'origin', ref).stdout.split()
+            self.assertEqual('manual' in {label['name'] for label in child['labels']}, reserved)
+            self.assertEqual(bool(remote()), reserved)
+            self.assertEqual(step()['status'], 'develop')
+            (tree / title).write_text('review me\n')
+            self.call('git', 'add', title, cwd=tree)
+            self.call('git', 'commit', '-m', title, cwd=tree)
+            result = step('submit', '--summary', title, '--changes', json.dumps({title: 'Adds ' + title}))
+            self.assertEqual(result['status'], 'review')
+            commit = self.call('git', 'rev-parse', 'HEAD', cwd=tree).stdout.strip()
+            self.assertEqual(remote(), [commit, ref] if reserved else [])
+            self.assertIn('Reviewer', step('approve', '--finding', 'Self-review', ok=False)['error']['message'])
+            env['MULTICA_AGENT_ID'] = reviewer
+            db = self.db()
+            del db['issues'][issue]['labels']
+            self.db_path.write_text(json.dumps(db))
+            self.assertEqual(step('approve', '--finding', 'Unreadable labels', ok=False)['status'], 'review')
+            set_manual(not reserved)
+            before = len(self.db()['calls'])
+            result = step('approve', '--finding', 'Verified.')
+            reads = [call for call in self.db()['calls'][before:] if call[:3] == ['issue', 'label', 'list']]
+            self.assertEqual([call[3] for call in reads], [issue])
+            if not reserved:
+                self.assertEqual(result['status'], 'manual_approve')
+                self.assertIn('human approval questionnaire', result['instruction'])
+                self.assertFalse(remote())
+                db = self.db()
+                state = json.loads(db['issues'][issue]['metadata']['sop.' + skill])
+                owner = state['owner']
+                self.assertEqual((owner['issue_id'], owner['thread'], owner['id']), (main['id'], thread, None))
+                wake = db['wakeups'][state['label_wakeup']]
+                self.assertEqual((wake['event'], wake['mode'], wake['agent_id']), ('issue.labels_changed', 'continuous', reviewer))
+                callback = ('final_approve', '--on-label-change', commit)
+                self.assertIn(' '.join(callback), wake['instruction'])
+                db['issues'][issue]['labels'].append({'name': 'other'})
+                self.db_path.write_text(json.dumps(db))
+                self.assertEqual(step(*callback, ok=False)['status'], 'manual_approve')
+                self.assertEqual(self.db()['comments'], db['comments'])
+                set_manual(False)
+                self.assertEqual(step(*callback[:-1], 'stale', ok=False)['status'], 'manual_approve')
+                result = step(*callback)
+            self.assertEqual(result['status'], 'done')
+            self.assertNotIn('human approval', result['instruction'])
+            self.assertFalse(self.db().get('wakeups'))
+            self.assertFalse(remote())
+            self.assertFalse(tree.exists())
+            self.assertEqual(self.call('git', 'rev-parse', 'main', cwd=self.remote).stdout.strip(), commit)
+            self.assertEqual((self.base / 'checks').read_text().splitlines().count(commit), 3)
 
     def test_split_questionnaire_uses_child_threads_and_direction_developer(self):
         config = self.read_answers()
@@ -335,9 +412,7 @@ class WorkflowFixture(unittest.TestCase):
         self.assertEqual(state['owner']['thread'], state['developer_thread'])
         forwarded = next(row for row in db['comments'] if row['id'] == state['questionnaire']['forwarded_comment_id'])
         self.assertEqual(forwarded['parent_id'], state['developer_thread'])
-        self.assertTrue(any(call[:2] == ['attachment', 'upload'] and '--independent' in call
-                            and call[2].endswith('multica-featssship-devrev-split-state.html')
-                            for call in db['calls']))
+        self.assertIn('multica-featssship-devrev-split-state.html', self.uploads)
         tree = Path(state['worktree'])
         self.assertTrue((tree / '.codegraph/codegraph.db').is_file())
         image, answer = str(uuid.uuid4()), str(uuid.uuid4())
