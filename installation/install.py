@@ -7,6 +7,7 @@ import shlex
 import sys
 
 from featssship import check_repo, cli, config_ref, exclude_local, feature_branch, git, link_config, repo_root
+from guardrails import equip
 from packages import build, skill_name
 from role_tools import provision
 
@@ -219,8 +220,7 @@ def bundles(project_id, config):
             **{role: (skill_name(role), skill_name(role)) for role in ('feature', 'split-feature')}}
 
 
-def deploy(config, issue, root, *, refresh_split=True, installer=None):
-    hooks = project_hooks(config, installer or Path(__file__).parent)
+def prepare_repository(config, issue, root):
     repo = repo_root()
     check_repo(repo, config, parent=True)
     project = cli('project', 'get', issue['project_id'])
@@ -228,8 +228,15 @@ def deploy(config, issue, root, *, refresh_split=True, installer=None):
         raise ValueError('The selected root and project must belong to the target workspace/project.')
     if root.get('assignee_type') != 'agent':
         raise ValueError('The MAIN root must be assigned to a MAIN agent.')
-    link_config(root['id'], config_ref(issue))
     exclude_local(repo)
+    equip(repo, config)
+    return repo, project
+
+
+def deploy(config, issue, root, *, refresh_split=True, installer=None):
+    hooks = project_hooks(config, installer or Path(__file__).parent)
+    repo, project = prepare_repository(config, issue, root)
+    link_config(root['id'], config_ref(issue))
     workflows = bundles(issue['project_id'], config)
     command_name = workflows['delegation'][1]
     for role, (folder, name) in workflows.items():

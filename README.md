@@ -74,8 +74,8 @@ Manual approval offers only **Approve, Rework, Cancel**. No diff, transcript
 or extra prompts. Keep the explained diff table only in the Developer report.
 
 Set `project_extension` to a persistent script or keep `project.py` beside the
-installed `install.py`. Every deployment calls `install(repo, config)` with
-`install_issue_id` and `main_issue_id`. Make resource setup safe to repeat with
+installed `install.py`. Add repository links or hooks in `install(repo, config)`.
+Every deployment passes `install_issue_id` and `main_issue_id`. Make setup safe to repeat with
 new or previous IDs. Initial install and local update can use an optional
 `main_description(description, config)` unless `preserve_main_content` is true.
 

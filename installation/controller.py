@@ -21,6 +21,7 @@ COMMENTS = ('Defaults: repository is the target Git URL, not the featssship sour
             'replace the list to set all concurrent directions. Missing acceptance questions/test_command must be filled from context. '
             'Roles default to new agents using the installer runtime/model; set role.id to reuse one. MAIN and Developer may share an agent; Reviewer must be distinct from both. '
             'Confirmation installs missing user-local MCP prerequisites and indexes the checkout. Reuse preserves instructions and existing tools. Use mcp_config: {} to opt out. '
+            'Each deployment installs private Python parsers for offline Git hooks and pushes changed lint rules to the configured GitHub parent branch. '
             'Blank model inherits the runtime default. Installation creates one MAIN issue; retries and updates use its saved ID. CEO is subscribed. '
             'Keep direction questions separate from review_question_profiles. Preserve custom presets. '
             'For dev, manual defaults to true and seeds the child’s manual label. Only the live label gates human approval. '
@@ -112,7 +113,7 @@ workflow = Workflow(
     Option('confirm', 'confirm', confirm),
     Option('request_edit', 'edit', request_edit,
            params=(Parameter('--change-request', 'Changes to make to the configuration'),)),
-    State('finished', 'Installation retained. Act only on an explicit request. Otherwise end this turn.',
+    State('finished', 'Installation retained. Updates and upgrades push changed GitHub lint rules. Act only on an explicit request. Otherwise end this turn.',
           precheck=observed, options=installed_options),
     Option('bootstrap', 'Pause MAIN, wait for running commands to finish, then rebuild all workflows for the saved pair.', upgrade),
     Option('update', 'Refresh the saved MAIN’s delegation, shipping template and installation-managed context; keep in-flight dev-rev copies.', refresh),

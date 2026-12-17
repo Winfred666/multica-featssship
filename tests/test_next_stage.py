@@ -29,7 +29,7 @@ class NextStageTests(unittest.TestCase):
         self.skills = site.repo / '.agents/skills'
         site.installer_package = self.skills / INSTALL
         self.git(site.base, 'init', '-b', 'main', str(self.upstream))
-        for folder in ('installation', 'delegation'):
+        for folder in ('installation', 'delegation', '.githooks'):
             shutil.copytree(ROOT / folder, self.upstream / folder, ignore=shutil.ignore_patterns('__pycache__'))
         self.git(self.upstream, 'add', '.')
         self.git(self.upstream, 'commit', '-m', 'Published installer')
