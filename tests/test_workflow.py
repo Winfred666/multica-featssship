@@ -209,6 +209,23 @@ class WorkflowFixture(unittest.TestCase):
     def db(self):
         return json.loads(self.db_path.read_text())
 
+    def assert_wakeup_after_save(self, issue, skill, parent, status):
+        db = self.db()
+        calls = db['calls']
+        wake, = [c for c in calls if c[:4] == ['issue', 'wakeup', 'create', issue['id']]]
+        options = dict(zip(wake[4::2], wake[5::2]))
+        self.assertEqual((options['--agent-id'], options['--parent']), (issue['assignee_id'], parent))
+        self.assertEqual((options['--mode'], options['--kind']), ('once', 'at'))
+        self.assertIn(f'Resume {status} in {self.repo} with `multica sop run {skill}`', options['--instruction'])
+        saves = [c for c in calls[:calls.index(wake)] if c[:6] == [
+            'issue', 'metadata', 'set', issue['id'], '--key', 'sop.' + skill]]
+        state = json.loads(saves[-1][saves[-1].index('--value') + 1])
+        self.assertEqual(state['status'], status)
+        self.assertNotIn('questionnaire', state)
+        self.assertFalse(any('mention://agent/' + issue['assignee_id'] in row['content']
+                             for row in db['comments'] if row['issue_id'] == issue['id']))
+        return state
+
     def document(self, issue, key=CONFIG_KEY):
         reference = config_ref(issue, key)
         if not reference:
@@ -315,6 +332,10 @@ class WorkflowFixture(unittest.TestCase):
             self.call('git', 'commit', '-m', title, cwd=tree)
             result = step('submit', '--summary', title, '--changes', json.dumps({title: 'Adds ' + title}))
             self.assertEqual(result['status'], 'review')
+            db = self.db()
+            self.assertFalse(db.get('wakeups'))
+            mention, = [c for c in db['comments'] if c['issue_id'] == issue and 'mention://agent/' + reviewer in c['content']]
+            self.assertEqual(mention['parent_id'], json.loads(db['issues'][issue]['metadata']['sop.' + skill])['reply_parent'])
             commit = self.call('git', 'rev-parse', 'HEAD', cwd=tree).stdout.strip()
             self.assertEqual(remote(), [commit, ref] if reserved else [])
             self.assertIn('Reviewer', step('approve', '--finding', 'Self-review', ok=False)['error']['message'])
@@ -388,7 +409,12 @@ class WorkflowFixture(unittest.TestCase):
             self.assertTrue(resolved['manual'])
             self.assertNotIn(resolved['questions'][0], guidance)
             if revision == 'initial':
-                self.call(MULTICA, 'sop', 'run', name, 'request_changes', '--change-request', 'Edit request', env=env)
+                self.call(MULTICA, 'sop', 'run', name, 'request_changes', '--change-request', 'Edit request',
+                          env={**env, 'MULTICA_COMMENT_ID': str(uuid.uuid4())})
+                saved = self.assert_wakeup_after_save(main, name, thread, 'edit')
+                self.assertEqual(saved['reply_parent'], thread)
+                self.assertEqual(saved['change_request'], 'Edit request')
+                self.assertIn('Edit request', saved['output']['instruction'])
         self.call(MULTICA, 'sop', 'run', name, 'confirm', env=env)
         db = self.db()
         children = [row for row in db['issues'].values() if row.get('parent_issue_id') == main['id']]
@@ -418,10 +444,11 @@ class WorkflowFixture(unittest.TestCase):
         image, answer = str(uuid.uuid4()), str(uuid.uuid4())
         db['attachments'][image] = {'id': image, 'content_type': 'image/png', 'markdown_url': '/image',
                                     'issue_id': developer['id']}
-        db['comments'].append({'id': answer, 'issue_id': developer['id'], 'parent_id': forwarded['id'],
+        question = state['questionnaire']['que_comment_id']
+        db['comments'].append({'id': answer, 'issue_id': review['id'], 'parent_id': question,
                                'content': 'Candidate ready', 'revision': 1})
         self.db_path.write_text(json.dumps(db))
-        env.update(MULTICA_ISSUE_ID=developer['id'], MULTICA_COMMENT_ID=answer)
+        env.update(MULTICA_COMMENT_ID=answer)
         def candidate(commit, pipeline, *, ok=True):
             return self.call(MULTICA, 'sop', 'run', skill, 'candidate_ready', '--issue', review['id'],
                              '--commit', commit, '--summary', 'Variant', '--pipeline', pipeline,
@@ -444,12 +471,8 @@ class WorkflowFixture(unittest.TestCase):
         self.db_path.write_text(json.dumps(db))
         route = 'Connected source to output. Public checks passed.'
         self.call(MULTICA, 'sop', 'run', skill, 'candidate_ready', '--issue', review['id'], '--summary', route, env=env)
-        db = self.db()
-        wake = next(row for row in db['comments'] if row['issue_id'] == review['id'] and 'Candidate ready:' in row['content'])
-        self.assertEqual(wake['parent_id'], review_thread)
-        state = json.loads(db['issues'][review['id']]['metadata']['sop.' + skill])
-        self.assertEqual(state['status'], 'review')
-        self.assertEqual(state['submission'], f"./{developer['id']}#comment-{answer}")
+        state = self.assert_wakeup_after_save(review, skill, review_thread, 'review')
+        self.assertEqual(state['submission'], f"./{review['id']}#comment-{question}")
         self.assertEqual((state['route'], state['commit'], state['pipeline'], state['visual']['id']),
                          (route, commit, 'pipeline.txt', image))
 
@@ -611,31 +634,26 @@ class WorkflowFixture(unittest.TestCase):
 
 
 class CallbackRoutingTests(unittest.TestCase):
-    def test_callback_uses_saved_owner_thread_not_display_thread(self):
+    def test_cross_issue_mention_uses_saved_owner_thread_and_surfaces_refusal(self):
         from types import SimpleNamespace
-        from unittest.mock import patch
-        from thread import post, reply_parent, wake_callback
+        from thread import deliver_handoff, handoff_on_save, post, reply_parent
 
-        context = {'issue_id': 'owner', 'native_issue_id': 'owner', 'native_comment_id': 'answer',
-                   'args': SimpleNamespace(thread=None), 'state': {}}
+        context = {'issue_id': 'owner', 'native_issue_id': 'owner', 'native_comment_id': 'answer', 'agent_id': 'reviewer',
+                   'args': SimpleNamespace(thread=None), 'skill': 'shipping', 'state': {'status': 'review', 'workdir': 'repo'}}
         reply_parent(context)
-        self.assertEqual(context['state']['reply_parent'], 'answer')
-        with patch('thread.mention', return_value='@developer'), patch('thread.cli') as cli:
-            wake_callback(context, 'developer', 'Changes')
-            self.assertEqual(cli.call_args.args, ('issue', 'comment', 'add', 'owner', '--content-stdin',
-                                                  '--parent', 'answer'))
+        with patch('thread.cli') as cli:
             post(context, 'Config', attachment='config.json')
             self.assertEqual(cli.call_args.args, ('issue', 'comment', 'add', 'owner', '--content-stdin',
                                                   '--parent', 'answer', '--attachment', 'config.json'))
-            context.update(native_issue_id='display', native_comment_id='display-answer',
-                           args=SimpleNamespace(thread='display-thread'))
-            wake_callback(context, 'reviewer', 'Recover')
-            self.assertEqual(cli.call_args.args, ('issue', 'comment', 'add', 'owner', '--content-stdin',
-                                                  '--parent', 'answer'))
-            context['state'].clear()
-            with self.assertRaisesRegex(ValueError, 'No saved reply thread'):
-                wake_callback(context, 'developer', 'Changes')
-            self.assertEqual(cli.call_count, 3)
+        context.update(native_issue_id='display', native_comment_id='display-answer')
+        handoff_on_save(context, 'reviewer', 'Recover')
+        with patch('thread.mention', return_value='@reviewer'), patch('thread.comment') as reply:
+            reply.return_value = {'trigger_outcomes': [{'target_id': 'reviewer', 'status': 'blocked',
+                                                       'reason_code': 'runtime_offline'}]}
+            with self.assertRaisesRegex(SystemExit, 'runtime_offline'):
+                deliver_handoff(context)
+            reply.assert_called_once()
+            self.assertEqual(reply.call_args.args[::2], ('owner', 'answer'))
 
 
 if __name__ == '__main__':

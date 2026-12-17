@@ -116,6 +116,9 @@ def main():
         result = {'id': new(), 'issue_id': args[3], 'parent_id': parent, 'content': text('content'), 'revision': 1,
                   'author_type': 'agent', 'author_id': os.environ.get('MULTICA_AGENT_ID'),
                   'source_task_id': os.environ.get('MULTICA_TASK_ID')}
+        if 'mention://agent/' in result['content']:
+            target = result['content'].split('mention://agent/')[1].split(')')[0]
+            result['trigger_outcomes'] = [{'target_id': target, 'status': 'queued'}]
         if option('attachment'):
             file = Path(option('attachment'))
             attachment = {'id': new(), 'filename': file.name, 'data': file.read_text(),

@@ -6,7 +6,8 @@ import tempfile
 from pathlib import Path
 
 from featssship import (DELEGATION_KEY, check_repo, clean, cli, comment, config_ref,
-                       feature_config, git, index_worktree, link_config, mention, repo_root, run, wake_agent)
+                       feature_config, git, index_worktree, link_config, mention, repo_root, run)
+from thread import deliver_handoff as artifacts, handoff_on_save
 from score import evaluate, numeric_score
 from sop import Completed, Option, Parameter, State, Workflow
 
@@ -142,6 +143,10 @@ def references(repo, commit, child, settings, args):
 
 def submitted(args, context):
     state, binding = context['state'], context['binding']
+    # The CLI folds the Developer answer into the Reviewer question and removes the command.
+    question = state.get('questionnaire', {}).get('que_comment_id')
+    if not question or not context['native_comment_id'] or context['native_issue_id'] != context['issue_id']:
+        raise ValueError('Answer the native questionnaire on the Reviewer issue.')
     repo = Path(state['worktree'])
     common = Path(git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'))
     if (repo != common / 'featsship' / state['developer_issue_id']
@@ -157,15 +162,11 @@ def submitted(args, context):
     child = cli('issue', 'get', state['developer_issue_id'])
     settings = binding.get('experiment', {})
     pipeline, visual = references(repo, commit, child, settings, args)
-    submission = context['native_comment_id']
-    if not submission or context['native_issue_id'] != child['id']:
-        raise ValueError('Answer the native questionnaire from the Developer issue.')
+    issue = context['issue'].get('identifier') or context['issue_id']
     state.update(commit=commit, route=paragraph(args.summary), pipeline=pipeline, visual=visual,
-                 variant=binding['name'], submission=f"./{child.get('identifier') or child['id']}#comment-{submission}")
-    context['save_state']()
-    wake_agent({**context, 'native_comment_id': state['review_thread']}, binding['reviewer_id'],
-               'Candidate ready: variant ' + state['variant'] + '. Inspect it and measure before reporting.')
-    return {'this_round_reply_guidance': 'End this turn silently; Reviewer has been notified.'}
+                 variant=binding['name'], submission=f'./{issue}#comment-{question}')
+    return handoff_on_save(context, binding['reviewer_id'], 'Candidate ready: ' + state['variant'] + '.',
+                           parent=state['review_thread'])
 
 
 def review(context):

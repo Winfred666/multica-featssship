@@ -6,7 +6,7 @@ import tempfile
 
 from featssship import DELEGATION_KEY, DISPATCH_KEY, attachment, check_repo, cli, config_ref, delegation_config, download_config, entry_command, git, has_manual, link_config, read_config, request_config
 
-from thread import reply_parent, wake_callback, write_config
+from thread import handoff_on_save, write_config
 
 SOP_DISPLAY_NAME = 'multica-featssship-delegation'
 
@@ -86,7 +86,7 @@ def view(context):
 
 
 def outer_owner(context):
-    return {'issue_id': context['issue_id'], 'thread': reply_parent(context),
+    return {'issue_id': context['issue_id'], 'thread': context['record']['thread'],
             'id': None, 'content': '/note'}
 
 
@@ -99,7 +99,8 @@ def request_changes(args, context):
     if any(item.get('issue_id') for item in context['record'].get('items', [])):
         raise ValueError('Children exist; resume dispatch instead of editing this batch.')
     context['state']['change_request'] = args.change_request
-    wake_callback(context, context['main']['assignee_id'], 'Batch changes requested: ' + args.change_request)
+    return handoff_on_save(context, context['main']['assignee_id'], 'Batch changes requested.',
+                           parent=context['record']['thread'])
 
 
 def refresh(args, context):

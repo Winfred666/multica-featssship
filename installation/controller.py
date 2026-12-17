@@ -2,7 +2,7 @@
 import json
 
 from featssship import CONFIG_KEY, cli, config_ref, link_config, merge_patch, read_config
-from thread import reply_parent, wake_callback, write_config
+from thread import deliver_handoff as artifacts, handoff_on_save, reply_parent, write_config
 from sop import Option, Parameter, State, Workflow
 
 CACHE_VIEW = False
@@ -74,7 +74,7 @@ def publish(args, context):
 
 def request_edit(args, context):
     context['state']['change_request'] = args.change_request
-    wake_callback(context, context['issue']['assignee_id'], 'Configuration changes requested: ' + args.change_request)
+    return handoff_on_save(context, context['issue']['assignee_id'], 'Configuration changes requested.')
 
 
 def confirm(args, context):

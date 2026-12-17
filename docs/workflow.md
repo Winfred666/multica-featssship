@@ -92,11 +92,11 @@ including its first publication, then enters addressed-owner `outer_decide`. The
 refresh action requests one short paragraph naming only fields changed in this
 revision and linking the current attachment. Edit only `issues`; `resolved` is
 regenerated from installation settings and item overrides, never consumed as
-input. The engine publishes the native questionnaire in self
-`MULTICA_ISSUE_ID` and the current thread. Outer `confirm` directly dispatches;
-`request_changes --change-request TEXT` returns to MAIN drafting with that request. No comment
-confirmation scan or responder restriction is added. Partial failures retain
-checkpoints and retry with `confirm` without restarting successful children.
+input. The engine publishes the questionnaire in the current MAIN thread.
+Outer `confirm` dispatches the batch. `request_changes --change-request TEXT`
+saves the request in `edit` and wakes MAIN once in the original batch thread.
+The revised batch still needs human confirmation. Partial failures retain
+checkpoints so `confirm` can retry without restarting successful children.
 Once a child exists, resume dispatch rather than editing or refreshing.
 
 MAIN passes a short name;
@@ -177,18 +177,17 @@ read-only for source; approved integration runs the scripted checks. Human accep
 State owners resolve native `{id, name}` in the wrapper for actor checks,
 handoffs and tiny HTML labels.
 
-Successful submission and Reviewer rework return `this_round_reply_guidance`: the acting agent uses
-`multica-peer-mention-protocol` to post one direct handoff in the current issue
-thread, mentioning the receiving role, then ends the turn silently. The template
-supplies the exact mention, submitted commit, full-diff link and numeric deltas;
-only a brief feature-wide explanation needs filling. Size-ranked files are labeled
-as numeric context, not a complete feature explanation. No peer auto-posting,
-steering or handcrafted special-comment publication remains. The engine
-keeps the destination's ordinary guidance, ownership and later callbacks intact;
-only this invocation's output is masked. A Developer publication failure or failed
-outer approval saves Reviewer's recovery choices before posting a targeted mention
-in the child thread. If posting fails, the saved choices remain available. A Reviewer
-already running integration gets the recovery choices directly.
+The CLI saves the destination and closes the answered questionnaire before the
+[`artifacts` hook](../installation/thread.py) delivers the handoff. Submission and
+rework send one ordinary mention to the other agent. The sender ends the turn.
+Multica [suppresses a task's self-mention on its own issue](https://github.com/Winfred666/multica-RSI/blob/8bc16cbb3faa9d9f0d0021064e1b905b83481d41/server/internal/handler/comment.go#L3439-L3445).
+When both the executing agent and issue match the destination, the hook creates
+one `at` wakeup in the saved thread with the workdir and bare SoP command.
+A failed manual publication wakes Reviewer in `integration_error`. A Reviewer
+already running integration receives those choices directly. A refused
+wakeup or mention fails the command with the reason and leaves the saved state
+available for resumption.
+
 The final review action entering addressed approval returns minimal
 reply guidance to explain the changes and end the turn. The engine publishes and
 forwards its ordinary questionnaire; no separate wait comment, comment-scanning
@@ -231,15 +230,15 @@ MAIN: delegation (same native batch confirmation)
      -> review -> measure -> report -> submit --review TEXT -> finished
 ```
 
-Reviewer retains the SoP record and identity throughout. The native engine
-publishes the questionnaire in Reviewer's issue and forwards its link/agent
-mention to the Developer issue. Developer follows that question's `!sop-remote`
-answer instructions, not `sop run`. The engine executes the callback under the
-owning Reviewer task; Developer never receives a Reviewer credential.
-MAIN prepares a Reviewer thread and passes it in the issue's `--thread` command;
-Reviewer prepares a Developer thread for the addressed questionnaire. The
-Developer callback wakes Reviewer in the saved Reviewer thread, not the
-Developer issue's trigger thread.
+MAIN supplies the Reviewer thread via `--thread`. Reviewer prepares a Developer
+thread. The engine publishes the questionnaire on the Reviewer issue and
+forwards the link with a Developer mention. Developer answers `candidate_ready`
+via `!sop-remote` on the linked question. Multica executes the callback as
+Reviewer on the Reviewer issue. The callback pins the Developer commit, links
+the answered question and wakes Reviewer once in the original thread. Reviewer
+resumes `review` in the saved SoP workdir. The candidate stays in the Developer
+worktree.
+
 The Reviewer submit action enters terminal `finished`, which clears native SoP
 state. It first marks both issues `in_review`, not `done`, and saves the public
 `featssship.experiment_submitted` receipt. That receipt prevents another evaluation

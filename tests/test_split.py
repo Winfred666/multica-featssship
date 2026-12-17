@@ -69,7 +69,7 @@ class ExperimentTests(unittest.TestCase):
         git(self.repo, 'commit', '--allow-empty', '-m', 'baseline')
         self.base = git(self.repo, 'rev-parse', 'HEAD')
         self.actions = split_controller()
-        self.actions.update(wake_agent=Mock(), cli=Mock(), comment=Mock(), git=Mock(wraps=git))
+        self.actions.update(cli=Mock(), comment=Mock(), git=Mock(wraps=git))
 
     def variant(self, name, **settings):
         installed = {'installed_reviewer_id': 'reviewer', 'directions': [
@@ -79,8 +79,8 @@ class ExperimentTests(unittest.TestCase):
         tree = self.repo / '.git/featsship' / name
         git(self.repo, 'worktree', 'add', '-b', binding['branch'], str(tree), self.base)
         state = dict(worktree=str(tree), base=self.base, developer_issue_id=name, review_thread='review-thread',
-                     questionnaire={'forwarded_comment_id': 'prompt-' + name})
-        context = dict(native_comment_id='answer-' + name, native_issue_id=name,
+                     questionnaire={'que_comment_id': 'question-' + name, 'forwarded_comment_id': 'prompt-' + name})
+        context = dict(native_comment_id='answer-' + name, native_issue_id='review-' + name,
                        state=state, binding=binding, issue_id='review-' + name, issue={'metadata': {}}, save_state=Mock())
         self.actions['cli'].return_value = dict(id=name, metadata={})
         args = SimpleNamespace(summary=f'{name} uses **sampling**.  Public checks passed.', commit=None,
@@ -90,6 +90,8 @@ class ExperimentTests(unittest.TestCase):
     def test_only_clean_changed_descendant_at_full_head(self):
         tree, args, context = self.variant('alpha')
         submit = self.actions['submitted']
+        with self.assertRaisesRegex(ValueError, 'Reviewer issue'):
+            submit(args, {**context, 'native_issue_id': 'alpha'})
         with self.assertRaisesRegex(ValueError, 'actual changes'):
             submit(args, context)
         (tree / 'source').write_text('candidate')
@@ -197,7 +199,6 @@ class ExperimentTests(unittest.TestCase):
                 git(tree, 'commit', '-m', name)
                 head = git(tree, 'rev-parse', 'HEAD')
                 actions['submitted'](args, context)
-                self.assertEqual(actions['wake_agent'].call_args.args[0]['native_comment_id'], 'review-thread')
                 self.assertIn(name + ' -> result', actions['review'](context)['instruction'])
                 (tree / 'flow.txt').write_text('later pipeline')
                 (tree / 'result').write_text('not the submitted score')
@@ -237,7 +238,7 @@ class ExperimentTests(unittest.TestCase):
                 self.assertEqual((main, thread), ('original-main', 'original-thread'))
                 first, second = note.split('\n\n')
                 self.assertEqual(first, '/note ' + conclusion)
-                self.assertIn(f'[Developer’s route](./{name}#comment-answer-{name}): {args.summary} ', second)
+                self.assertIn(f'[Developer’s route](./review-{name}#comment-question-{name}): {args.summary} ', second)
                 self.assertIn(head[:12], second)
                 self.assertIn(f'[pipeline](/snapshots/{head}-flow.txt)', second)
                 self.assertIn(f'[visual](/{name})', second)

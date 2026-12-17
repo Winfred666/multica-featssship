@@ -7,7 +7,7 @@ import sys
 from time import sleep
 
 from featssship import check_repo, clean, cli, comment, feature_config, git, has_manual, run, test
-from thread import post, reply_parent, wake_callback
+from thread import deliver_handoff, handoff_on_save, post, reply_parent
 from sop import Branch, Completed, Option, Parameter, State, Workflow
 
 FINAL_DONE = 'directly and silently end this turn'
@@ -36,7 +36,7 @@ def outer_owner(context):
 
 def handoff(context, role, message):
     state = context['state']
-    return handoff_on_save(context, role,
+    return handoff_on_save(context, context['binding'][role + '_id'],
                            message + f'\n\nSubmitted revision: {state["feature"]}\n\n{state["diff"]}')
 
 
@@ -54,30 +54,7 @@ def integration_view(context):
 
 def wake_recovery(context):
     return {'phase': 'integration_error',
-            **handoff_on_save(context, 'reviewer', context['state']['integration_error'])}
-
-
-def resume_reviewer(args, context):
-    # Multica suppresses self-mentions and the creating task's own completion
-    # event. A one-time wakeup queues behind the Reviewer callback.
-    state = context['state']
-    stage = state['integration_error'].splitlines()[0]
-    resume = f"Resume integration_error in {state['workdir']} with `multica sop run {context['skill']}`."
-    try:
-        if not state.get('reply_parent'):
-            raise ValueError('No saved child thread for Reviewer recovery.')
-        wakeup = cli('issue', 'wakeup', 'create', context['issue_id'], '--kind', 'at', '--after', '1s', '--mode', 'once',
-                     '--agent-id', context['binding']['reviewer_id'], '--parent', state['reply_parent'],
-                     '--instruction', f'{stage} {resume}')
-        if not wakeup.get('id') or not wakeup.get('enabled'):
-            raise ValueError(wakeup.get('last_error') or 'Multica did not enable the Reviewer wakeup.')
-    except ValueError as error:
-        comment(context['issue_id'], f'/note {stage} Reviewer wakeup failed ({error}).', args.thread)
-
-
-def handoff_on_save(context, role, message):
-    context['pending_handoff'] = (context['binding'][role + '_id'], message)
-    return {'this_round_reply_guidance': FINAL_DONE}
+            **handoff_on_save(context, context['binding']['reviewer_id'], context['state']['integration_error'])}
 
 
 def artifacts(context):
@@ -85,9 +62,7 @@ def artifacts(context):
     if ((thread := context.get('pending_delivery_thread'))
             and context['state'].get('questionnaire', {}).get('forwarded_comment_id')):
         cli('issue', 'comment', 'resolve', thread)
-    if handoff := context.get('pending_handoff'):
-        wake_callback(context, *handoff)
-    return {}
+    return deliver_handoff(context)
 
 
 def report_conflict(args, context):
@@ -107,7 +82,7 @@ def choose_conflict(args, context):
                 'use_incoming': 'Keep the incoming feature in the reported conflict.',
                 'custom_resolution': getattr(args, 'steer', '')}[args.event]
     context['state']['conflict_decision'] = 'Outer conflict decision: ' + decision
-    return handoff_on_save(context, 'reviewer',
+    return handoff_on_save(context, context['binding']['reviewer_id'],
                            decision + ' Resolve only the reported conflict, preserve Git state and run required checks. '
                            'Do not treat this content decision as approval of unrelated edits or alter approval checkpoints. '
                            'If the resolved revision needs fresh review, use the existing rework/submission path.')
@@ -119,12 +94,12 @@ def observed(context):
     if issue['status'] == 'cancelled' or (issue['status'] == 'done' and context['phase'] not in ('done', 'amending')):
         raise Completed(FINAL_DONE, target=Workflow.FINISHED)
     state = context['state']
-    # The daemon removes the approval command after completion. Keep the durable
+    # The daemon removes the answer command after completion. Keep the durable
     # child thread for recovery while replying to the native trigger this round.
     child_thread = state.get('reply_parent') or state.get('questionnaire', {}).get('que_comment_id')
     context['args'].thread = ((context['native_comment_id'] or reply_parent(context))
                               if context['native_issue_id'] == context['issue_id'] else child_thread)
-    if context['args'].event == 'final_approve':
+    if state.get('questionnaire') or context['args'].event == 'final_approve':
         state['reply_parent'] = child_thread
     elif context['args'].thread:
         state['reply_parent'] = context['args'].thread
@@ -389,7 +364,7 @@ def verdict(args, context):
             state.pop('submission', None)
         cli('issue', 'status', context['issue_id'], 'in_progress')
         if context['phase'] == 'manual_approve':
-            return handoff_on_save(context, 'developer', 'Corrections requested: ' + args.finding)
+            return handoff_on_save(context, binding['developer_id'], 'Corrections requested: ' + args.finding)
         return handoff(context, 'developer', args.finding)
     return {}
 
@@ -513,7 +488,7 @@ def merge_approved(args, context):
         state['integration_error'] = f'{stage} failed.\n{detail}'
         result = {'phase': 'integration_error'}
     if result['phase'] == 'integration_error' and context['phase'] == 'manual_approve' and label_revision is None:
-        return {'phase': 'resume_reviewer'}
+        return wake_recovery(context)
     return result
 
 
@@ -575,7 +550,7 @@ def amend(args, context):
     common = Path(git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'))
     checkout(context, common, context['state']['integrated'])
     cli('issue', 'status', context['issue_id'], 'in_progress')
-    return handoff_on_save(context, 'developer', 'Amend the delivered feature: ' + args.finding)
+    return handoff_on_save(context, context['binding']['developer_id'], 'Amend the delivered feature: ' + args.finding)
 
 
 def push(args, context):
@@ -744,7 +719,6 @@ workflow = Workflow(
            params=(Parameter('--reason', 'Concrete cancellation blocker'),)),
     Option('final_approve', prompt='approve', action=merge_approved,
            params=(Parameter('--on-label-change', 'Resume only if manual was removed from this approved revision.', required=False),)),
-    Option('resume_reviewer', prompt='Wake Reviewer after a failed manual publication.', action=resume_reviewer),
     Option('environment_repaired', prompt='Reviewer recovery completed: retry publication with required checks.', action=recover,
            params=(Parameter('--main-subject', 'Semantic subject for pending main product changes', required=False),
                    Parameter('--previous-main', 'Explicit parent boundary to replace a verified history-wide replay', required=False))),
@@ -768,7 +742,6 @@ workflow = Workflow(
         ('approval', 'manual_approve'), ('approval', 'final_approve'),
         ('manual_approve', 'rework'), ('manual_approve', 'final_approve'), ('manual_approve', 'cancel'),
         ('final_approve', 'merge_result'),
-        ('merge_result', 'resume_reviewer'), ('resume_reviewer', 'integration_error'),
         ('merge_result', 'integration_error'), ('merge_result', 'done'), ('merge_result', 'review'),
         ('integration_error', 'environment_repaired'), ('integration_error', 'rework'),
         ('integration_error', 'report_conflict'), ('report_conflict', 'conflict_decide'),

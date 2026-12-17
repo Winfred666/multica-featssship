@@ -24,10 +24,11 @@ class ManualRecoveryTests(unittest.TestCase):
                             feature_config=lambda issue: dict(reviewer_id='reviewer'))
         self.state = dict(status='manual_approve', reply_parent='child-thread', workdir='worktree')
         self.args = SimpleNamespace(event='final_approve')
-        self.context = dict(issue_id='child', native_issue_id='child', native_comment_id='temporary-answer',
+        self.context = dict(issue_id='child', native_issue_id='child', native_comment_id='temporary-answer', agent_id='reviewer',
                             phase='manual_approve', skill='shipping', args=self.args, state=self.state)
         self.actions['observed'](self.context)
         self.cli = self.actions['cli'] = Mock(return_value={'id': 'wake', 'enabled': True})
+        self.enterContext(patch('thread.cli', self.cli))
 
     def approved_worktree(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -74,7 +75,6 @@ exit 1
 
     def test_label_change_cannot_skip_label_or_remote_verification(self):
         root, tree, remote, approved = self.approved_worktree()
-        self.context['agent_id'] = 'reviewer'
         self.args.on_label_change = approved
         self.state['label_wakeup'] = 'subscription'
         self.cli.side_effect = [ValueError('lookup failed'), None, [], {}]
@@ -121,7 +121,7 @@ exit 1
     def test_persistent_outage_stops_for_reviewer(self):
         root, tree, remote, approved = self.approved_worktree()
         git(tree, 'config', 'remote.origin.receivepack', 'echo "Connection timed out" >&2; exit 1;')
-        self.assertEqual(self.actions['merge_approved'](self.args, self.context), {'phase': 'resume_reviewer'})
+        self.assertEqual(self.actions['merge_approved'](self.args, self.context)['phase'], 'integration_error')
         self.assertEqual([c.args for c in self.actions['sleep'].call_args_list], [(1,), (2,)])
         self.assertEqual(git(remote, 'rev-parse', 'feature'), approved)
         self.assertIn('Push to main failed', self.state['integration_error'])
@@ -149,13 +149,15 @@ exit 1
     def test_rejected_push_then_repair(self):
         root, tree, remote, approved = self.approved_worktree()
         result = self.actions['merge_approved'](self.args, self.context)
-        self.assertEqual(result, {'phase': 'resume_reviewer'})
+        self.assertEqual(result['phase'], 'integration_error')
         self.assertIn('build failed', self.state['integration_error'])
         self.actions['sleep'].assert_not_called()
         self.assertEqual((root / 'attempts').read_text().splitlines(), [approved])
         self.assertEqual(git(remote, 'rev-parse', 'feature'), approved)
         self.assertEqual(git(remote, 'rev-parse', 'main'), git(tree, 'rev-parse', 'HEAD^'))
-        self.actions['resume_reviewer'](self.args, self.context)
+        self.cli.assert_not_called()
+        self.state['status'] = result['phase']
+        self.actions['artifacts'](self.context)
         self.cli.assert_called_once()
         wake = self.cli.call_args.args
         self.assertEqual(wake[:4], ('issue', 'wakeup', 'create', 'child'))
@@ -180,15 +182,13 @@ exit 1
     def test_long_check_failure_and_wakeup_refusal(self):
         self.approved_worktree()
         self.context['binding']['test_command'] = 'printf "%05000d" 0; echo "Traceback: broken check"; exit 1'
-        self.assertEqual(self.actions['merge_approved'](self.args, self.context), {'phase': 'resume_reviewer'})
+        self.state['status'] = self.actions['merge_approved'](self.args, self.context)['phase']
         self.assertIn('broken check', self.state['integration_error'])
         self.assertLess(len(self.state['integration_error']), 1500)
 
         self.cli.side_effect = ValueError('wakeup permission denied')
-        self.actions['resume_reviewer'](self.args, self.context)
-        self.actions['comment'].assert_called_once()
-        issue, note, parent = self.actions['comment'].call_args.args
-        self.assertEqual((issue, parent), ('child', 'temporary-answer'))
-        self.assertIn('Required checks before rebase failed', note)
-        self.assertIn('wakeup permission denied', note)
-        self.assertNotIn('Traceback', note)
+        with self.assertRaisesRegex(SystemExit, 'wakeup permission denied') as error:
+            self.actions['artifacts'](self.context)
+        self.assertIn('Required checks before rebase failed', str(error.exception))
+        self.assertNotIn('Traceback', str(error.exception))
+        self.cli.assert_called_once()
