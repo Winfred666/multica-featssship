@@ -1,0 +1,164 @@
+"""Exercise manual publication with real Git hooks and dropped push replies."""
+from contextlib import chdir
+import os
+from pathlib import Path
+import runpy
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'installation'))
+from featssship import git
+
+
+class ManualRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        with patch.dict(sys.modules, sop=Mock()):
+            module = runpy.run_path(str(ROOT / 'delegation/normal/dev-rev/controller.py'))
+        self.actions = module['merge_approved'].__globals__
+        self.actions.update(cli=Mock(return_value={'status': 'in_review'}), comment=Mock(), sleep=Mock(),
+                            feature_config=lambda issue: dict(reviewer_id='reviewer'))
+        self.state = dict(status='manual_approve', reply_parent='child-thread', workdir='worktree')
+        self.args = SimpleNamespace(event='final_approve')
+        self.context = dict(issue_id='child', native_issue_id='child', native_comment_id='temporary-answer',
+                            phase='manual_approve', skill='shipping', args=self.args, state=self.state)
+        self.actions['observed'](self.context)
+        self.cli = self.actions['cli'] = Mock(return_value={'id': 'wake', 'enabled': True})
+
+    def approved_worktree(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, FIXTURE=str(root),
+            GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.test',
+            GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.test'))
+        main, remote = root / 'main', root / 'origin.git'
+        tree = main / '.git/featsship/child'
+        git(root, 'init', '--bare', '--initial-branch=main', str(remote))
+        git(root, 'clone', str(remote), str(main))
+        git(main, 'commit', '--allow-empty', '-m', 'base')
+        git(main, 'worktree', 'add', '-b', 'feature', str(tree))
+        (tree / 'message').write_text('approved\n')
+        git(tree, 'add', 'message')
+        git(tree, 'commit', '-m', 'feature')
+        git(tree, 'push', 'origin', 'main', 'feature')
+        approved = git(tree, 'rev-parse', 'HEAD')
+        hook = main / '.git/hooks/pre-push'
+        hook.write_text('''#!/bin/sh
+read src commit dst rest
+[ "$dst" = refs/heads/main ] || exit 0
+echo "$commit" >> "$FIXTURE/attempts"
+test -e "$FIXTURE/repaired" && exit 0
+echo 'Traceback: build failed after connection timed out' >&2
+exit 1
+''')
+        hook.chmod(0o755)
+        self.context['binding'].update(manual=True, repository=str(remote), branch='feature',
+            parent_branch='main', dispatch_thread='main-thread', test_command='git rev-parse HEAD >> "$FIXTURE/checks"')
+        self.state.update(workdir=str(tree), commit=approved, submitted=approved, changes={'message': 'New text'})
+        self.enterContext(chdir(tree))
+        return root, tree, remote, approved
+
+    def check_disconnect(self, receive, expected):
+        root, tree, remote, approved = self.approved_worktree()
+        (root / 'repaired').touch()
+        # Drop the first reply, either discarding the pack or applying it.
+        server = root / 'receive'
+        server.write_text(f'''#!/bin/sh
+if test -e "$FIXTURE/dropped"; then exec git receive-pack "$@"; fi
+touch "$FIXTURE/dropped"
+git receive-pack --advertise-refs "$1"
+{receive} >/dev/null
+exit 1
+''')
+        server.chmod(0o755)
+        git(tree, 'config', 'remote.origin.receivepack', str(server))
+        traced = self.actions['git'] = Mock(wraps=git)
+        self.assertEqual(self.actions['merge_approved'](self.args, self.context)['phase'], 'done')
+        self.assertEqual([call.args[1] for call in traced.call_args_list
+                          if call.args[1] in ('push', 'ls-remote') and call.args[-1].endswith('refs/heads/main')], expected)
+        self.assertEqual((root / 'checks').read_text().splitlines(), [approved] * 2)
+        self.assertEqual(git(remote, 'rev-parse', 'main'), approved)
+        self.assertFalse(tree.exists())
+
+    def test_transient_disconnect_retries_automatically(self):
+        self.check_disconnect('cat', ['push', 'ls-remote', 'push'])
+
+    def test_accepted_push_with_lost_reply_is_never_repeated(self):
+        self.check_disconnect('git receive-pack --stateless-rpc "$1"', ['push', 'ls-remote'])
+
+    def test_persistent_outage_stops_for_reviewer(self):
+        root, tree, remote, approved = self.approved_worktree()
+        git(tree, 'config', 'remote.origin.receivepack', 'echo "Connection timed out" >&2; exit 1;')
+        self.assertEqual(self.actions['merge_approved'](self.args, self.context), {'phase': 'resume_reviewer'})
+        self.assertEqual([c.args for c in self.actions['sleep'].call_args_list], [(1,), (2,)])
+        self.assertEqual(git(remote, 'rev-parse', 'feature'), approved)
+        self.assertIn('Push to main failed', self.state['integration_error'])
+        self.assertFalse((root / 'attempts').exists())
+
+    def test_rejections_do_not_retry(self):
+        for reason in ('Authentication failed', 'RPC failed; HTTP 403', '[remote rejected] (protected branch)',
+                       'pre-receive hook declined', 'non-fast-forward', 'policy violation'):
+            with self.subTest(reason=reason):
+                self.actions['git'] = Mock(side_effect=ValueError(reason + '\nfatal: the remote end hung up unexpectedly'))
+                with self.assertRaises(ValueError):
+                    self.actions['push_parent']('repo', 'main', 'approved')
+                self.actions['git'].assert_called_once_with('repo', 'push', 'origin', 'approved:refs/heads/main')
+
+    def test_retry_requires_an_unchanged_remote_parent(self):
+        for probe in ('other\trefs/heads/main', '', ValueError('Could not resolve host')):
+            with self.subTest(probe=probe):
+                self.actions['git'] = Mock(side_effect=[ValueError('Connection reset by peer'), probe, 'base'])
+                with self.assertRaises(ValueError):
+                    self.actions['push_parent']('repo', 'main', 'approved')
+                commands = [c.args[1] for c in self.actions['git'].call_args_list]
+                self.assertEqual(commands[:2], ['push', 'ls-remote'])
+                self.assertEqual(commands.count('push'), 1)
+
+    def test_rejected_push_then_repair(self):
+        root, tree, remote, approved = self.approved_worktree()
+        result = self.actions['merge_approved'](self.args, self.context)
+        self.assertEqual(result, {'phase': 'resume_reviewer'})
+        self.assertIn('build failed', self.state['integration_error'])
+        self.actions['sleep'].assert_not_called()
+        self.assertEqual((root / 'attempts').read_text().splitlines(), [approved])
+        self.assertEqual(git(remote, 'rev-parse', 'feature'), approved)
+        self.assertEqual(git(remote, 'rev-parse', 'main'), git(tree, 'rev-parse', 'HEAD^'))
+        self.actions['resume_reviewer'](self.args, self.context)
+        self.cli.assert_called_once()
+        wake = self.cli.call_args.args
+        self.assertEqual(wake[:4], ('issue', 'wakeup', 'create', 'child'))
+        options = dict(zip(wake[4::2], wake[5::2]))
+        self.assertEqual((options['--agent-id'], options['--parent']), ('reviewer', 'child-thread'))
+        self.assertEqual((options['--mode'], options['--kind']), ('once', 'at'))
+        self.assertIn('Push to main failed', options['--instruction'])
+        self.assertIn(str(tree), options['--instruction'])
+        self.assertIn('multica sop run shipping', options['--instruction'])
+        self.assertNotIn('Traceback', options['--instruction'])
+        self.actions['comment'].assert_not_called()
+
+        (root / 'repaired').touch()
+        self.context['phase'] = 'integration_error'
+        self.assertEqual(self.actions['recover'](None, self.context)['phase'], 'done')
+        self.assertEqual((root / 'checks').read_text().splitlines(), [approved] * 4)
+        self.assertEqual((root / 'attempts').read_text().splitlines(), [approved] * 2)
+        self.assertEqual(git(remote, 'rev-parse', 'main'), approved)
+        self.assertFalse(tree.exists())
+        self.assertEqual(sum(call.args[:2] == ('issue', 'wakeup') for call in self.cli.call_args_list), 1)
+
+    def test_long_check_failure_and_wakeup_refusal(self):
+        self.approved_worktree()
+        self.context['binding']['test_command'] = 'printf "%05000d" 0; echo "Traceback: broken check"; exit 1'
+        self.assertEqual(self.actions['merge_approved'](self.args, self.context), {'phase': 'resume_reviewer'})
+        self.assertIn('broken check', self.state['integration_error'])
+        self.assertLess(len(self.state['integration_error']), 1500)
+
+        self.cli.side_effect = ValueError('wakeup permission denied')
+        self.actions['resume_reviewer'](self.args, self.context)
+        self.actions['comment'].assert_called_once()
+        issue, note, parent = self.actions['comment'].call_args.args
+        self.assertEqual((issue, parent), ('child', 'temporary-answer'))
+        self.assertIn('Required checks before rebase failed', note)
+        self.assertIn('wakeup permission denied', note)
+        self.assertNotIn('Traceback', note)

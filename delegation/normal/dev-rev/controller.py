@@ -4,6 +4,7 @@ import os
 import json
 import re
 import sys
+from time import sleep
 
 from featssship import check_repo, clean, cli, comment, feature_config, git, run, test
 from thread import post, reply_parent, wake_callback
@@ -15,17 +16,10 @@ REVIEW_PROMPT = ('Reviewer: inspect the submitted diff in this issue\'s shared f
                  'without source edits or tests. '
                  'Answer the selected review questions in --finding. Approve or return corrections.')
 
-INTEGRATION_PROMPT = ('Reviewer: quickly judge and recover this integration/publication failure. '
-                      'Preserve interrupted Git/rebase state; do not abort or restart it blindly. '
-                      'Repair within existing authorization without editing tracked product code or bypassing required checks. '
-                      'Hash changes from a clean rebase alone do not require source rework. '
-                      'Human working edits on main are stashed/restored during integration; restore conflicts stay on main, not Developer rework. '
-                      'A clean main working tree does not imply a conflict-free feature replay. '
-                      'Return actual source conflict resolution to Developer via rework, preserving the retained rebase; '
-                      'resolved code needs submission, fresh review and approval. '
-                      'Use report_conflict only for ambiguous upstream versus incoming intent, '
-                      'never for a wrong working directory or branch-selection error. '
-                      'Choose rework only when Developer corrections are needed; retain submission, review and any required outer approval.')
+INTEGRATION_PROMPT = ('Reviewer, preserve interrupted Git operations, main edits and stashes. '
+                      'Repair within your authority without editing tracked code or bypassing checks, then run environment_repaired. '
+                      'Clean rebases retain approval. Use rework for source changes requiring fresh review and approval. '
+                      'Use report_conflict only if upstream and incoming intent are ambiguous.')
 
 
 def owner(role):
@@ -61,6 +55,24 @@ def integration_view(context):
 def wake_recovery(context):
     return {'phase': 'integration_error',
             **handoff_on_save(context, 'reviewer', context['state']['integration_error'])}
+
+
+def resume_reviewer(args, context):
+    # Multica suppresses self-mentions and the creating task's own completion
+    # event. A one-time wakeup queues behind the Reviewer callback.
+    state = context['state']
+    stage = state['integration_error'].splitlines()[0]
+    resume = f"Resume integration_error in {state['workdir']} with `multica sop run {context['skill']}`."
+    try:
+        if not state.get('reply_parent'):
+            raise ValueError('No saved child thread for Reviewer recovery.')
+        wakeup = cli('issue', 'wakeup', 'create', context['issue_id'], '--kind', 'at', '--after', '1s', '--mode', 'once',
+                     '--agent-id', context['binding']['reviewer_id'], '--parent', state['reply_parent'],
+                     '--instruction', f'{stage} {resume}')
+        if not wakeup.get('id') or not wakeup.get('enabled'):
+            raise ValueError(wakeup.get('last_error') or 'Multica did not enable the Reviewer wakeup.')
+    except ValueError as error:
+        comment(context['issue_id'], f'/note {stage} Reviewer wakeup failed ({error}).', args.thread)
 
 
 def handoff_on_save(context, role, message):
@@ -107,11 +119,14 @@ def observed(context):
     if issue['status'] == 'cancelled' or (issue['status'] == 'done' and context['phase'] not in ('done', 'amending')):
         raise Completed(FINAL_DONE, target=Workflow.FINISHED)
     state = context['state']
-    # Same-issue writes cover the native trigger; remote callbacks retain the child anchor.
+    # The daemon removes the approval command after completion. Keep the durable
+    # child thread for recovery while replying to the native trigger this round.
+    child_thread = state.get('reply_parent') or state.get('questionnaire', {}).get('que_comment_id')
     context['args'].thread = ((context['native_comment_id'] or reply_parent(context))
-                              if context['native_issue_id'] == context['issue_id'] else
-                              (state.get('reply_parent') or state.get('questionnaire', {}).get('que_comment_id')))
-    if context['args'].thread:
+                              if context['native_issue_id'] == context['issue_id'] else child_thread)
+    if context['args'].event == 'final_approve':
+        state['reply_parent'] = child_thread
+    elif context['args'].thread:
         state['reply_parent'] = context['args'].thread
 
 
@@ -382,6 +397,7 @@ def merge_approved(args, context):
     ```"""
     repo, binding, state = feature_repo(context), context['binding'], context['state']
     commit = state.get('integrated', state['commit'])
+    stage = 'Approved revision verification'
     try:
         check_repo(repo, binding)
         git(repo, 'fetch', 'origin', binding['parent_branch'])
@@ -423,7 +439,9 @@ def merge_approved(args, context):
                 state.pop('integration_error', None)
                 return finish(context, integrated=commit, published=True)
             verify_approved_revision(repo, binding, state['commit'])
+            stage = 'Required checks before rebase'
             test(repo, binding['test_command'])
+        stage = 'Feature rebase'
         if rebase:
             git(repo, 'rebase', '--continue')
         git(repo, 'rebase', '--onto', upstream, git(repo, 'rev-parse', 'HEAD^'))
@@ -431,17 +449,24 @@ def merge_approved(args, context):
         verify_approved_revision(repo, binding, state['commit'])
         commit = git(repo, 'rev-parse', 'HEAD')
         state.update(integrated=commit, feature=feature_link(repo, binding, commit), diff=diff_report(repo, binding, changes=state['changes']))
+        stage = 'Required checks after rebase'
         test(repo, binding['test_command'])
+        stage = 'Local parent update'
         warning = advance_parent(repo, binding, commit, approved=state['commit'])
         if warning:
             state['main_restore_warning'] = warning
         state.pop('integration_error', None)
+        stage = 'Publication cleanup'
         result = finish(context)
     except ValueError as error:
-        state['integration_error'] = 'Integration stopped: ' + str(error)
+        # The 8 KiB issue metadata includes both the error and its rendered view.
+        detail = str(error)
+        if len(detail) > 1200:
+            detail = detail[:200] + ' ... ' + detail[-1000:]
+        state['integration_error'] = f'{stage} failed.\n{detail}'
         result = {'phase': 'integration_error'}
     if result['phase'] == 'integration_error' and context['phase'] == 'manual_approve':
-        return wake_recovery(context)
+        return {'phase': 'resume_reviewer'}
     return result
 
 
@@ -571,6 +596,38 @@ def push(args, context):
         return {'phase': 'integration_error'}
 
 
+def transient_push_failure(error):
+    message = str(error).lower()
+    # A failing pre-push hook can print its own network errors. Git appends
+    # "failed to push some refs" when the hook rejects the push.
+    if re.search(r'failed to push some refs|rejected|\bhook\b|denied|authentication|protected branch|'
+                 r'non-fast-forward|policy violation|(?:http |returned error: )4\d\d\b', message):
+        return False
+    return bool(re.search(r'could not resolve host|temporary failure in name resolution|failed to connect to|'
+                          r'connection (?:reset|refused|timed out)|operation timed out|network is unreachable|'
+                          r'empty reply from server|remote end hung up unexpectedly|(?:http |returned error: )50[234]\b',
+                          message))
+
+
+def push_parent(repo, branch, commit):
+    ref = 'refs/heads/' + branch
+    for delay in (1, 2, None):
+        try:
+            git(repo, 'push', 'origin', commit + ':' + ref)
+            return
+        except ValueError as error:
+            if not transient_push_failure(error):
+                raise
+            if delay:
+                sleep(delay)
+            # A lost reply can hide a successful push, even on the last attempt.
+            tip = git(repo, 'ls-remote', 'origin', ref).split()
+            if tip == [commit, ref]:
+                return
+            if delay is None or tip != [git(repo, 'rev-parse', commit + '^'), ref]:
+                raise
+
+
 def finish(context, integrated=None, published=False):
     """Reuse publication/cleanup for retained done; only cancellation finishes the SOP."""
     repo, binding, state = shared_repo(context), context['binding'], context['state']
@@ -581,9 +638,9 @@ def finish(context, integrated=None, published=False):
     integrated = integrated or state.get('integrated')
     if not cancelled and not published:
         try:
-            git(repo, 'push', 'origin', integrated + ':refs/heads/' + binding['parent_branch'])
+            push_parent(repo, binding['parent_branch'], integrated)
         except ValueError as error:
-            state['integration_error'] = 'Parent push failed; retained the feature worktree for Reviewer recovery. ' + str(error)
+            state['integration_error'] = f"Required checks passed. Push to {binding['parent_branch']} failed.\n{error}"
             return {'phase': 'integration_error'}
     if not cancelled and binding['manual']:
         ref = 'refs/heads/' + binding['branch']
@@ -626,7 +683,7 @@ workflow = Workflow(
     State('amending', 'Developer: minimal inline replacements within the delivered feature only; reject another feature. '
           'Verify, then push for automatic replay/publication preserving newer main commits. No fresh review or approval.',
           precheck=observed, owner=owner('developer')),
-    Option('submit', prompt='Test and request independent review; push only if manual.', action=submit,
+    Option('submit', prompt='Request review. Map the three largest changed paths to behavior summaries in --changes JSON.', action=submit,
            params=(Parameter('--summary', 'Delivered behavior and evidence'),
                    Parameter('--changes', 'JSON object: changed file paths to behavior explanations'),
                    Parameter('--published-revision', 'Recovery only: verified live and tracked feature revision to lease', required=False),
@@ -638,6 +695,7 @@ workflow = Workflow(
     Option('cancel', prompt='cancel', action=verdict,
            params=(Parameter('--reason', 'Concrete cancellation blocker'),)),
     Option('final_approve', prompt='approve', action=merge_approved),
+    Option('resume_reviewer', prompt='Wake Reviewer after a failed manual publication.', action=resume_reviewer),
     Option('environment_repaired', prompt='Reviewer recovery completed: retry publication with required checks.', action=recover,
            params=(Parameter('--main-subject', 'Semantic subject for pending main product changes', required=False),
                    Parameter('--previous-main', 'Explicit parent boundary to replace a verified history-wide replay', required=False))),
@@ -649,7 +707,7 @@ workflow = Workflow(
            params=(Parameter('--steer', 'Resolution instructions for Reviewer'),)),
     Option('amend', prompt='Request rework of the delivered feature.', action=amend,
            params=(Parameter('--finding', 'Required corrections to the delivered feature'),)),
-    Option('push', prompt='Publish the amended commit, clean up and mark the native issue done.', action=push,
+    Option('push', prompt='Publish the amendment. Map the three largest changed paths to behavior summaries in --changes JSON.', action=push,
            params=(Parameter('--changes', 'JSON object: changed file paths to behavior explanations'),)),
     Branch('approval', 'manual config?',
            select=lambda args, context: 'manual_approve' if context['binding']['manual'] else 'final_approve'),
@@ -662,6 +720,7 @@ workflow = Workflow(
         ('approval', 'manual_approve'), ('approval', 'final_approve'),
         ('manual_approve', 'rework'), ('manual_approve', 'final_approve'), ('manual_approve', 'cancel'),
         ('final_approve', 'merge_result'),
+        ('merge_result', 'resume_reviewer'), ('resume_reviewer', 'integration_error'),
         ('merge_result', 'integration_error'), ('merge_result', 'done'), ('merge_result', 'review'),
         ('integration_error', 'environment_repaired'), ('integration_error', 'rework'),
         ('integration_error', 'report_conflict'), ('report_conflict', 'conflict_decide'),
