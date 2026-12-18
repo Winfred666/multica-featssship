@@ -93,36 +93,47 @@ def git(*args):
     return subprocess.run(['git', *args], check=True, capture_output=True).stdout
 
 
+def reject(message):
+    sys.exit(f'{message}\nUpdate the index and retry with `git hook run pre-commit`.')
+
+
 def check():
     changes = git('diff', '--cached', '--raw', '-z', '--no-abbrev', '--no-renames', '--diff-filter=ACMT')
     entries = iter(changes.split(b'\0')[:-1])
     for index, (record, name) in enumerate(zip(entries, entries, strict=True), 1):
-        label = f'Guardrails: staged file {index}'
+        label = f'Staged file {index}'
         path = PurePosixPath(name.decode())
         if PRIVATE_FILE.fullmatch(path.name) or PRIVATE.search('/' + str(path)):
-            sys.exit(label + ' has a private path.')
+            reject(f'{label} has a private path. Unstage it and keep it outside version control.')
         _, mode, _, oid, _ = record.split()
         if mode == b'160000':
             continue
         raw = git('cat-file', 'blob', oid)
         text = raw.decode(errors='replace')
-        if PRIVATE.search(text):
-            sys.exit(label + ' contains possible private data or credentials.')
+        if match := PRIVATE.search(text):
+            line = text.count('\n', 0, match.start()) + 1
+            reject(f'{label}, line {line} may contain private data or credentials. '
+                   'Remove personal details and load secrets from the environment.')
         if b'\0' in raw and path.suffix.lower() not in BRACES | PYTHON | SHELL:
             continue
         if b'\0' in raw or '\ufffd' in text:
-            sys.exit(label + ' has invalid source encoding.')
+            reject(f'{label} has invalid source encoding. Save it as UTF-8 without NUL bytes.')
+        label = repr(str(path))
+        lines = len(text.splitlines())
         cap = limit(path)
-        if len(text.splitlines()) > cap:
-            sys.exit(f'{label} exceeds {cap} physical lines. Split the file.')
+        if lines > cap:
+            reject(f'{label} has {lines} staged lines. The limit is {cap}, including blanks. '
+                   'Split the file into smaller modules.')
         if comment(path, text):
-            sys.exit(label + ' contains forbidden comments.')
+            reject(f'{label} contains source comments. Remove them and express the intent in code. '
+                   'Comment markers inside strings are allowed.')
     if subprocess.run(['git', 'diff', '--cached', '--check'], capture_output=True).returncode:
-        sys.exit('Guardrails: staged whitespace or conflict markers.')
+        reject('Check staged changes for whitespace errors and unresolved conflict markers. '
+               'Remove trailing spaces and resolve conflicts.')
 
 
 if __name__ == '__main__':
     try:
         check()
     except (OSError, ValueError, subprocess.CalledProcessError, tokenize.TokenError, SyntaxError):
-        sys.exit('Guardrails: cannot inspect the staged content.')
+        reject('Cannot inspect the index. Check staged file encoding, syntax and Git access.')
