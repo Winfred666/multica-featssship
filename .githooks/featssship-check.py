@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Featssship staged policy. Runs from Git's working directory with its index."""
+from functools import cache
 import io
 from pathlib import PurePosixPath
 import re
@@ -7,14 +8,55 @@ import subprocess
 import sys
 import tokenize
 
-PYTHON = {'.py', '.pyi', '.pyw'}
-SOURCE = {'.c', '.cc', '.cpp', '.cxx', '.cu', '.m', '.mm'}
-HEADER = {'.h', '.hh', '.hpp', '.hxx', '.cuh', '.inl'}
-SCRIPT = {'.js', '.jsx', '.cjs', '.mjs', '.ts', '.tsx', '.cts', '.mts'}
-BRACES = SOURCE | HEADER | SCRIPT | {'.go', '.rs', '.java', '.cs', '.kt', '.swift', '.scss'}
-SHELL = {'.sh', '.bash', '.zsh'}
-LIMITS = {**dict.fromkeys(PYTHON, 350), **dict.fromkeys(BRACES, 300),
-          **dict.fromkeys(HEADER, 200), '.tsx': 400, '.jsx': 400, '.mjs': 500}
+RULES = (
+    ('cpp', 200, 'h hh hpp hxx h++ inl ipp tpp'),
+    ('cuda', 200, 'cuh'),
+    ('c', 300, 'c'),
+    ('cpp', 300, 'cc cpp cxx c++ cppm ixx mm'),
+    ('cuda', 300, 'cu'),
+    ('objc', 300, 'm'),
+    ('python', 350, 'py pyi pyw'),
+    ('javascript', 300, 'js cjs tss'),
+    ('javascript', 400, 'jsx'),
+    ('javascript', 500, 'mjs'),
+    ('typescript', 300, 'ts cts mts'),
+    ('tsx', 400, 'tsx'),
+    ('go', 300, 'go'),
+    ('rust', 300, 'rs'),
+    ('java', 300, 'java'),
+    ('kotlin', 300, 'kt kts'),
+    ('scala', 300, 'scala sc'),
+    ('csharp', 300, 'cs csx'),
+    ('swift', 300, 'swift'),
+    ('dart', 300, 'dart'),
+    ('zig', 300, 'zig'),
+    ('ruby', 300, 'rb rake gemspec'),
+    ('php', 300, 'php phtml'),
+    ('lua', 300, 'lua'),
+    ('elixir', 300, 'ex exs'),
+    ('haskell', 300, 'hs'),
+    ('r', 300, 'r'),
+    ('julia', 300, 'jl'),
+    ('bash', 300, 'sh bash zsh'),
+    ('fish', 300, 'fish'),
+    ('powershell', 300, 'ps1 psm1'),
+    ('css', 300, 'css'),
+    ('scss', 300, 'scss'),
+    ('html', 400, 'htm html'),
+    ('vue', 400, 'vue'),
+    ('svelte', 400, 'svelte'),
+    ('sql', 300, 'sql'),
+    ('proto', 300, 'proto'),
+    ('cmake', 300, 'cmake'),
+    ('make', 300, 'mk'),
+)
+EXTENSIONS = {'.' + ext: (lang, cap) for lang, cap, group in RULES for ext in group.split()}
+FILENAMES = {'makefile': 'make', 'gnumakefile': 'make', 'cmakelists.txt': 'cmake', 'dockerfile': 'dockerfile'}
+INTERPRETERS = {'sh': 'sh', 'bash': 'bash', 'zsh': 'zsh', 'fish': 'fish', 'python': 'py', 'python3': 'py',
+                'node': 'js', 'ruby': 'rb', 'php': 'php', 'lua': 'lua'}
+TEST_DIRS = {'test', 'tests', '__tests__', 'spec', 'specs', '__specs__'}
+TEST_NAME = re.compile(r'^(?:test|spec)_|[._-](?:test|spec)$|(?:Test|Tests|Spec)$')
+TEXT_LIMIT = 500
 
 PRIVATE_FILE = re.compile(
     r'(?i)^(?:\.env(?:\..*)?|\.netrc|\.npmrc|\.pypirc|id_(?:dsa|rsa|ecdsa|ed25519)|'
@@ -27,65 +69,70 @@ PRIVATE = re.compile(
     r'\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|xox[baprs]-[\w-]{10,}|'
     r'(?:api[_-]?key|access[_-]?key|secret|password|passwd|token)["\']?\s*[:=]\s*'
     r'["\']?[\w./+~-]{4,}(?![\w.(])|\b[a-z]+://[^/\s]+:[^/\s]+@)')
-QUOTED = r'''"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*' '''
-RAW = r'R"([^\s()\\]{0,16})\(.*?\)\1"'
-CPP_NUMBER = r"\b[0-9]\w*(?:'\w+)+"
-C_LITERAL = re.compile('|'.join((RAW, CPP_NUMBER, QUOTED)), re.S | re.X)
-GO_LITERAL = re.compile(r'`[^`]*`|' + QUOTED, re.X)
-JS_REGEX = (r'(?:^|(?<=[=(:,!?;{&|>\[])|\b(?:return|case|throw)\b)\s*'
-            r'/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+/[a-z]*')
-JS_CODE = re.compile('|'.join((QUOTED, JS_REGEX, r'\\/|//|/\*|[{}`]')), re.S | re.X)
-JS_TEMPLATE = re.compile(r'\\.|`|\$\{', re.S)
 
 
-def limit(path):
-    if path.suffix.lower() in SCRIPT:
-        if path.parts[:2] == ('src', 'contracts'):
-            return 60
-        if set(path.parts) & {'test', 'tests', '__tests__', 'spec', 'specs', '__specs__'} or re.search(r'\.(test|spec)\.', path.name):
-            return 500
-    return LIMITS.get(path.suffix.lower(), 500)
+def rule(path, raw):
+    name = path.name.lower()
+    if name in FILENAMES:
+        return FILENAMES[name], 300
+    suffix = '.cpp' if path.suffix == '.C' else path.suffix.lower()
+    if not suffix and raw.startswith(b'#!'):
+        words = raw[2:].split(b'\n', 1)[0].decode().split()
+        for word in words:
+            program = PurePosixPath(word).name
+            if program in INTERPRETERS:
+                suffix = '.' + INTERPRETERS[program]
+                break
+    language, cap = EXTENSIONS.get(suffix, (None, TEXT_LIMIT))
+    if language in {'javascript', 'typescript', 'tsx'} and path.parts[:2] == ('src', 'contracts'):
+        return language, 60
+    if cap != 200 and (TEST_DIRS.intersection(path.parts[:-1]) or TEST_NAME.search(path.stem)):
+        return language, 500
+    return language, cap
 
 
-def script_comment(text):
-    closing = []
-    offset = 0
-    while True:
-        pattern = JS_TEMPLATE if closing and closing[-1] == '`' else JS_CODE
-        match = pattern.search(text, offset)
-        if not match:
-            return False
-        offset = match.end()
-        delimiter = match[0]
-        if delimiter in ('//', '/*'):
-            return True
-        if closing and delimiter == closing[-1]:
-            closing.pop()
-        elif delimiter == '`':
-            closing.append('`')
-        elif delimiter in ('{', '${'):
-            closing.append('}')
+@cache
+def parser(language):
+    try:
+        from tree_sitter_language_pack import get_parser
+        return get_parser(language)
+    except (ImportError, LookupError, ValueError, OSError):
+        sys.exit('Guardrail parser unavailable. Run the installer update to restore the local grammars.')
 
 
-def comment(path, text):
-    ext = path.suffix.lower()
-    if ext in PYTHON:
-        for item in tokenize.generate_tokens(io.StringIO(text).readline):
+def embedded_language(node):
+    if node.type == 'shell_text':
+        return 'bash'
+    if node.type != 'raw_text' or node.parent.type not in {'script_element', 'style_element'}:
+        return
+    attributes = {attr.named_child(0).text.lower(): attr.named_child(1).text.strip(b"'\"").lower()
+                  for attr in node.parent.child(0).named_children if attr.type == 'attribute' and attr.named_child_count > 1}
+    lang = attributes.get(b'lang', b'')
+    if node.parent.type == 'style_element':
+        return 'scss' if lang == b'scss' else 'css'
+    if attributes.get(b'type', b'') in {b'', b'module', b'text/javascript', b'application/javascript'}:
+        return {b'ts': 'typescript', b'tsx': 'tsx'}.get(lang, 'javascript')
+
+
+def comment(language, raw):
+    if language == 'python':
+        for item in tokenize.generate_tokens(io.StringIO(raw.decode()).readline):
             if item.type == tokenize.COMMENT and not (item.start == (1, 0) and item.string.startswith('#!')):
                 return True
-    if ext in SCRIPT:
-        return script_comment(text)
-    if ext in BRACES:
-        literals = GO_LITERAL if ext == '.go' else C_LITERAL
-        code = literals.sub(' ', re.sub(r'\\\r?\n', '', text))
-        return '//' in code or '/*' in code
-    if ext in SHELL:
-        code = re.sub(QUOTED, ' ', text, flags=re.X)
-        return bool(re.search(r'(?:^|\s)#', re.sub(r'^#![^\n]*', '', code)))
-    if ext == '.css':
-        return '/*' in re.sub(QUOTED, ' ', text, flags=re.X)
-    if ext in {'.html', '.htm'}:
-        return '<!--' in text
+        return False
+    if language in {'c', 'cpp', 'cuda', 'objc'}:
+        raw = re.sub(rb'\\\r?\n', b'', raw)
+        raw = re.sub(rb'(?m)^[ \t]*#[ \t]*(?:define|pragma|error|warning)\b', b'', raw)
+    nodes = [parser(language).parse(raw).root_node]
+    while nodes:
+        node = nodes.pop()
+        if node.type == 'comment' or node.type.endswith('_comment'):
+            if node.start_byte == 0 and raw.startswith(b'#!') and language in {'bash', 'fish', 'ruby', 'r'}:
+                continue
+            return True
+        if (embedded := embedded_language(node)) and comment(embedded, node.text):
+            return True
+        nodes.extend(node.named_children)
     return False
 
 
@@ -114,17 +161,17 @@ def check():
             line = text.count('\n', 0, match.start()) + 1
             reject(f'{label}, line {line} may contain private data or credentials. '
                    'Remove personal details and load secrets from the environment.')
-        if b'\0' in raw and path.suffix.lower() not in BRACES | PYTHON | SHELL:
+        language, cap = rule(path, raw)
+        if b'\0' in raw and not language:
             continue
         if b'\0' in raw or '\ufffd' in text:
             reject(f'{label} has invalid source encoding. Save it as UTF-8 without NUL bytes.')
         label = repr(str(path))
         lines = len(text.splitlines())
-        cap = limit(path)
         if lines > cap:
             reject(f'{label} has {lines} staged lines. The limit is {cap}, including blanks. '
                    'Split the file into smaller modules.')
-        if comment(path, text):
+        if language and comment(language, raw):
             reject(f'{label} contains source comments. Remove them and express the intent in code. '
                    'Comment markers inside strings are allowed.')
     if subprocess.run(['git', 'diff', '--cached', '--check'], capture_output=True).returncode:
@@ -134,6 +181,11 @@ def check():
 
 if __name__ == '__main__':
     try:
-        check()
+        if sys.argv[1:] == ['--check-parsers']:
+            for language in {lang for lang, _, _ in RULES} | set(FILENAMES.values()):
+                if language != 'python':
+                    parser(language)
+        else:
+            check()
     except (OSError, ValueError, subprocess.CalledProcessError, tokenize.TokenError, SyntaxError):
         reject('Cannot inspect the index. Check staged file encoding, syntax and Git access.')
