@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 
 CONFIG_KEY = 'featssship.config'
+ROLE_IDS = {role: 'installed_' + role + '_id' for role in ('delegator', 'developer', 'reviewer')}
 DELEGATION_KEY = 'featssship.delegation'
 DISPATCH_KEY = 'featssship.dispatch'
 
@@ -43,11 +44,16 @@ def check_active(issue, role):
 
 
 def check_main(context, main):
-    """Keep the binding stable from the precheck through the end of this CLI invocation."""
+    """Lock MAIN and keep the draft's settings for the lifetime of its batch."""
     if 'installation_lock' not in context:
         context['installation_lock'] = lock_installation(context['sop_dir'].parents[2], main['project_id'])
         atexit.register(context['installation_lock'].close)
     check_active(main, 'main')
+    if context['issue_id'] == main['id']:
+        state, args = context['state'], context['args']
+        batch = state.get('draft') or config_ref(main, DISPATCH_KEY) or {}
+        if args.event != 'hotpatch' or not args.thread or args.thread == batch.get('thread'):
+            main['metadata'][CONFIG_KEY] = state.setdefault('batch_source', config_ref(main))
 
 
 def config_ref(issue, key=CONFIG_KEY):
@@ -60,41 +66,48 @@ def link_config(issue_id, reference, key=CONFIG_KEY):
         '--value', json.dumps(reference), '--type', 'string')
 
 
-def attachment(reference):
-    owner = cli('issue', 'get', reference['issue_id'])
+def attachment(reference, owner=None):
+    owner = owner or cli('issue', 'get', reference['issue_id'])
     rows = [row for row in owner.get('attachments', []) if row['filename'] == reference['filename']]
+    if 'attachment_id' in reference:
+        rows = [row for row in rows if row['id'] == reference['attachment_id']]
     if not rows:
         raise ValueError('Configuration attachment is missing: ' + json.dumps(reference))
     return max(rows, key=lambda row: (row.get('created_at', ''), row['id']))
 
 
-def download_config(reference, directory):
-    row = attachment(reference)
+def download_config(reference, directory, owner=None):
+    row = attachment(reference, owner)
     downloaded = json.loads(run('multica', 'attachment', 'download', row['id'], '--output-dir', str(directory)))
     return Path(downloaded['path'])
 
 
-def read_config(reference):
+def read_config(reference, owner=None):
     with tempfile.TemporaryDirectory(prefix='.featssship-', dir=Path.cwd()) as directory:
-        return json.loads(download_config(reference, directory).read_text()) | {
-            key: value for key, value in reference.items() if key.startswith('installed_')}
+        config = json.loads(download_config(reference, directory, owner).read_text())
+    if set(ROLE_IDS.values()) <= reference.keys():
+        for role, key in ROLE_IDS.items():
+            config[key] = config[role].get('id') or reference[key]
+    return config
 
 
 def merge_patch(config, patch):
-    """JSON merge patch: objects merge, arrays replace, null deletes a field."""
+    """Merge draft settings, replacing tool maps and discarding generated IDs."""
+    if not isinstance(patch, dict):
+        raise ValueError('--patch must be a JSON object.')
     result = dict(config)
     for key, value in patch.items():
         if value is None:
             result.pop(key, None)
-        elif isinstance(value, dict):
+        elif isinstance(value, dict) and key != 'mcp_config':
             result[key] = merge_patch(result.get(key, {}) if isinstance(result.get(key), dict) else {}, value)
         else:
             result[key] = value
-    return result
+    return {k: v for k, v in result.items() if k not in ROLE_IDS.values()}
 
 
 def request_config(batch, installed=None, *, index):
-    """Resolve one batch item against live universal settings."""
+    """Resolve one batch item against its MAIN's confirmed settings."""
     config = {key: value for key, value in batch.items() if key not in ('issues', 'resolved')}
     config.update(batch['issues'][index])
     installed = installed if installed is not None else read_config(config['source'])
@@ -103,7 +116,7 @@ def request_config(batch, installed=None, *, index):
     selected = next((d for d in directions if d['name'] == name), {})
     result = {key: installed[key] for key in ('repository', 'sandbox') if key in installed}
     result.update(parent_branch=installed.get('parent_branch', 'main'), manual=installed.get('manual', True),
-                  **{role + '_id': installed.get('installed_' + role + '_id') for role in ('delegator', 'developer', 'reviewer')},
+                  **{role + '_id': installed.get(key) for role, key in ROLE_IDS.items()},
                   direction=name, scope=selected.get('scope', ''), test_command=selected.get('test_command', ''),
                   questions=selected.get('questions', []))
     result['developer_id'] = selected.get('developer_id', result['developer_id'])

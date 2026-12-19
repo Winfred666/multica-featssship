@@ -1,18 +1,15 @@
 #!/usr/bin/env python3
 """README installer: edit one config, then install after human confirmation."""
 import json
-import re
 from pathlib import Path
 import shlex
 import sys
 
-from featssship import check_repo, cli, config_ref, exclude_local, feature_branch, git, link_config, repo_root
+from featssship import (ROLE_IDS, active_pair, attachment, check_active, check_repo, cli, config_ref, exclude_local,
+                        feature_branch, git, link_config, read_config, repo_root)
 from guardrails import equip
 from packages import build, skill_name
 from role_tools import provision
-
-START, END = '<!-- featssship:installation -->', '<!-- /featssship:installation -->'
-
 
 DUTIES = {'delegator': 'Draft and delegate features with the repository-local featssship skill and receive results. For human-approved experiments, run the MAIN integration handoff on the existing pair.',
           'developer': 'Own only development: implement, test, correct and submit via the selected repository-local workflow. In experiments, answer the addressed development questionnaire when finished; do not run the Reviewer SoP.',
@@ -35,12 +32,6 @@ ROLE_DEFAULTS = {
         }},
     },
 }
-
-
-def section(original, text):
-    addition = START + '\n' + text + '\n' + END
-    pattern = re.escape(START) + r'.*?' + re.escape(END)
-    return re.sub(pattern, lambda _: addition, original or '', flags=re.S) if START in (original or '') else (original or '').rstrip() + '\n\n' + addition
 
 
 def defaults(issue):
@@ -81,16 +72,12 @@ def validate(config):
         if direction['name'] in names:
             raise ValueError('Direction names must be distinct.')
         names.add(direction['name'])
-    for role in ('delegator', 'developer', 'reviewer'):
-        if not (config.get('installed_' + role + '_id') or config.get(role, {}).get('id')):
+    for role in ROLE_IDS:
+        if not config.get(role, {}).get('id'):
             for key in ('name', 'runtime_id'):
                 required(config.get(role, {}), key)
             if not isinstance(config[role].get('model'), str):
                 raise ValueError(role + '.model must be a string; blank inherits the runtime default.')
-    ids = [config.get('installed_' + role + '_id') or config.get(role, {}).get('id') for role in ('delegator', 'developer', 'reviewer')]
-    main, developer, reviewer = ids
-    if reviewer and reviewer in (main, developer):
-        raise ValueError('Select distinct MAIN and Reviewer agents, and distinct Developer and Reviewer agents.')
 
 
 def managed_servers(role, settings):
@@ -124,82 +111,119 @@ def role_tools(role, settings, issue, existing=None):
         cli('agent', 'update', existing['id'], '--mcp-config-stdin', input=json.dumps(payload))
 
 
-def agent(config, role, issue):
-    key = 'installed_' + role + '_id'
-    selected = config.get(key) or config.get(role, {}).get('id')
-    reused = bool(selected)
-    if not selected:
-        settings = ROLE_DEFAULTS.get(role, {}) | config[role]
-        words = ['agent', 'create', '--name', settings['name'], '--runtime-id', settings['runtime_id'],
-                 '--model', settings['model'], '--instructions', settings.get('instructions', DUTIES[role])]
-        if role in ROLE_DEFAULTS:
-            words += ['--description', DUTIES[role]]
-        payload = None
-        if 'mcp_config' in settings:
-            words.append('--mcp-config-stdin')
-            payload = json.dumps(role_tools(role, settings, issue) if role in ROLE_DEFAULTS else settings['mcp_config'])
-        if settings.get('thinking_level'):
-            words += ['--thinking-level', settings['thinking_level']]
-        created = cli(*words, input=payload)
-        selected = created['id']
-    if config.get(key) != selected:
-        reference = {**config_ref(issue), key: selected}
-        link_config(issue['id'], reference)
-        issue['metadata']['featssship.config'] = reference
+def live_agent(selected, issue, *, required=True):
     data = cli('agent', 'get', selected)
-    if not data.get('runtime_id') or data.get('workspace_id') != issue['workspace_id']:
-        raise ValueError('Select an agent bound to a runtime in the target workspace.')
-    if reused and role in ROLE_DEFAULTS:
-        role_tools(role, config.get(role, {}), issue, data)
-    return selected
+    if (data['id'] == selected and data['workspace_id'] == issue['workspace_id']
+            and data.get('runtime_id') and not data.get('archived_at')):
+        return data
+    if required:
+        raise ValueError(f'{selected} is archived or unavailable. Select a live agent on a runtime in this workspace.')
 
 
-def main_root(config, issue, state, save_state):
-    if state.get('main_issue_id'):
-        root = cli('issue', 'get', state['main_issue_id'])
-        config['installed_delegator_id'] = root['assignee_id']
-        agent(config, 'delegator', issue)
-    else:
-        main = agent(config, 'delegator', issue)
-        root = cli('issue', 'create', '--title', 'MAIN DEV: ' + config['repository'].rstrip('/').rsplit('/', 1)[-1].removesuffix('.git') + ' feature ship',
-                   '--description-stdin', '--project', issue['project_id'], '--allow-duplicate',
-                   '--assignee-id', main, '--status', 'backlog',
-                   input='MAIN delegates features and receives verified results.')
-        state['main_issue_id'] = root['id']
-        save_state()
-    cli('issue', 'subscriber', 'add', root['id'], '--user', 'CEO')
+def agent(role, settings, issue, existing):
+    if existing:
+        if role in ROLE_DEFAULTS:
+            role_tools(role, settings, issue, existing)
+        return existing['id']
+    settings = ROLE_DEFAULTS.get(role, {}) | settings
+    words = ['agent', 'create', '--name', settings['name'], '--runtime-id', settings['runtime_id'],
+             '--model', settings['model'], '--instructions', settings.get('instructions', DUTIES[role])]
+    if role in ROLE_DEFAULTS:
+        words += ['--description', DUTIES[role]]
+    payload = None
+    if 'mcp_config' in settings:
+        words.append('--mcp-config-stdin')
+        payload = json.dumps(role_tools(role, settings, issue) if role in ROLE_DEFAULTS else settings['mcp_config'])
+    if settings.get('thinking_level'):
+        words += ['--thinking-level', settings['thinking_level']]
+    created = cli(*words, input=payload)
+    return live_agent(created['id'], issue)['id']
+
+
+def resolve_roles(context, config, previous, *, keep=None):
+    validate(config)
+    issue, repo = context['issue'], context['repo']
+    check_repo(repo, config, parent=True)
+    issue['runtime_path'] = context['state'].get('runtime_path')
+    overrides = {d['developer_id'] for d in config['directions'] if 'developer_id' in d}
+    selected = {role: config[role].get('id') for role in ROLE_IDS}
+    live = {uid: live_agent(uid, issue) for uid in overrides | set(selected.values()) if uid}
+    existing = {role: live.get(uid) for role, uid in selected.items()}
+    for role, key in ROLE_IDS.items():
+        if not existing[role] and previous.get(key) and config[role] == previous[role]:
+            existing[role] = live_agent(previous[key], issue, required=bool(keep))
+    main, developer, reviewer = ((existing[role] or {}).get('id') for role in ROLE_IDS)
+    if reviewer and reviewer in overrides | {main, developer}:
+        raise ValueError('Select distinct MAIN and Reviewer agents, and distinct Developer and Reviewer agents.')
+    if keep:
+        if any(not existing[role] or existing[role]['id'] != keep[key] for role, key in ROLE_IDS.items()):
+            raise ValueError('The configuration changes the installed roles.')
+        return keep
+    roles = {key: agent(role, config[role], issue, existing[role]) for role, key in ROLE_IDS.items()}
+    if 'codegraph' not in managed_servers('developer', config['developer']) and git(
+            repo, 'config', '--local', '--default', '', '--get', 'featssship.codegraph'):
+        git(repo, 'config', '--local', '--unset', 'featssship.codegraph')
+    return roles
+
+
+def installed_main(context, config):
+    issue, saved = context['issue'], context['state'].get('main_issue_id')
+    main = cli('issue', 'get', saved) if saved else {}
+    binding = config_ref(main) or {}
+    if (not binding.get('attachment_id') or not context['reference'].items() <= binding.items()
+            or main['project_id'] != issue['project_id'] or main['workspace_id'] != issue['workspace_id']
+            or not set(ROLE_IDS.values()) <= binding.keys() or main['status'] in ('failed', 'done', 'cancelled', 'archived')
+            or main.get('archived_at') or main.get('duplicate_of') or main.get('status_category') == 'closed'
+            or main.get('assignee_type') != 'agent' or main.get('assignee_id') != binding['installed_delegator_id']):
+        raise ValueError('No usable saved MAIN.')
+    check_active(main, 'main')
+    context['previous'] = read_config(binding, issue)
+    check_repo(context['repo'], context['previous'], parent=True)
+    resolve_roles(context, config, context['previous'], keep=binding)
+    return main, binding
+
+
+def create_main(context, config):
+    issue, state = context['issue'], context['state']
+    ref = context['reference']
+    context['binding'] = dict(ref, attachment_id=attachment(ref, issue)['id'], **resolve_roles(context, config, {}))
+    name = config['repository'].rstrip('/').rsplit('/', 1)[-1].removesuffix('.git')
+    if not issue.get('project_id'):
+        state['project_id'] = state.get('project_id') or cli('project', 'create', '--title', name, '--repo', config['repository'])['id']
+        context['save_state']()
+        cli('issue', 'update', issue['id'], '--project', state['project_id'], '--no-start')
+        issue['project_id'] = state['project_id']
+    main = context['binding']['installed_delegator_id']
+    command = shlex.join(['multica', 'sop', 'run', bundles(issue['project_id'], config)['delegation'][1]])
+    root = cli('issue', 'create', '--title', f'MAIN DEV: {name} feature ship',
+               '--description-stdin', '--project', issue['project_id'], '--allow-duplicate',
+               '--assignee-id', main, '--status', 'backlog',
+               input=f'MAIN delegates features and receives results. Run `{command}` from the target repository root.')
+    state['main_issue_id'] = root['id']
+    context['save_state']()
     return root
 
 
-def execute(config, issue, state, save_state):
-    validate(config)
-    repo = repo_root()
-    check_repo(repo, config, parent=True)
-    if not issue.get('project_id'):
-        state['project_id'] = state.get('project_id') or cli('project', 'create', '--title', config['repository'].rstrip('/').rsplit('/', 1)[-1].removesuffix('.git'), '--repo', config['repository'])['id']
-        save_state()
-        cli('issue', 'update', issue['id'], '--project', state['project_id'], '--no-start')
-        issue['project_id'] = state['project_id']
-    root = main_root(config, issue, state, save_state)
-    issue['runtime_path'] = state.get('runtime_path')
-    developer = agent(config, 'developer', issue)
-    reviewer = agent(config, 'reviewer', issue)
-    if reviewer in (developer, root['assignee_id']):
-        raise ValueError('Select distinct MAIN and Reviewer agents, and distinct Developer and Reviewer agents.')
-    if 'codegraph' not in managed_servers('developer', config.get('developer', {})):
-        if git(repo, 'config', '--local', '--default', '', '--get', 'featssship.codegraph'):
-            git(repo, 'config', '--local', '--unset', 'featssship.codegraph')
-    command = deploy(config, issue, root)
-    return {'root_issue_id': root['id'], 'developer_id': developer, 'reviewer_id': reviewer,
-            'command': command, 'inputs': '--thread REQUEST_UUID --config <batch-issues-JSON>'}
+def bind(context, issue, main_id):
+    repo, source = context['repo'], context['source']
+    if not source:
+        return
+    path = active_pair(repo, issue['project_id'])
+    path.parent.mkdir(parents=True, exist_ok=True)
+    link = active_pair(source, issue['project_id'])
+    if link.resolve() != path:
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(path)
+    temporary = path.with_suffix('.tmp')
+    temporary.write_text(json.dumps(dict(install=issue['id'], main=main_id, target=str(repo), source=str(source))))
+    temporary.replace(path)
 
 
-def update(config, issue, state):
-    main_id = state.get('main_issue_id')
-    if not main_id:
-        raise ValueError('The installation checkpoint has no MAIN issue ID; do not create another MAIN.')
-    root = cli('issue', 'get', main_id)
-    deploy(config, issue, root, refresh_split=False)
+def activate(context, issue, main):
+    cli('issue', 'subscriber', 'add', main['id'], '--user', 'CEO')
+    link_config(main['id'], context['binding'])
+    link_config(issue['id'], context['binding'])
+    bind(context, issue, main['id'])
 
 
 def project_hooks(config, directory):
@@ -220,7 +244,8 @@ def bundles(project_id, config):
             **{role: (skill_name(role), skill_name(role)) for role in ('feature', 'split-feature')}}
 
 
-def prepare_repository(config, issue, root):
+def deploy(config, issue, root, *, installer=None):
+    hooks = project_hooks(config, installer or Path(__file__).parent)
     repo = repo_root()
     check_repo(repo, config, parent=True)
     project = cli('project', 'get', issue['project_id'])
@@ -230,31 +255,15 @@ def prepare_repository(config, issue, root):
         raise ValueError('The MAIN root must be assigned to a MAIN agent.')
     exclude_local(repo)
     equip(repo, config)
-    return repo, project
-
-
-def deploy(config, issue, root, *, refresh_split=True, installer=None):
-    hooks = project_hooks(config, installer or Path(__file__).parent)
-    repo, project = prepare_repository(config, issue, root)
-    link_config(root['id'], config_ref(issue))
     workflows = bundles(issue['project_id'], config)
     command_name = workflows['delegation'][1]
     for role, (folder, name) in workflows.items():
-        destination = repo / '.agents/skills' / folder
-        if role != 'split-feature' or refresh_split or not destination.exists():
-            build(role, destination, name=name if role == 'delegation' else None)
+        build(role, repo / '.agents/skills' / folder, name=name if role == 'delegation' else None)
     if hooks:
         hooks.install(repo, dict(config, install_issue_id=issue.get('id'), main_issue_id=root['id']))
-    if not installer and not config.get('preserve_main_content', False):
-        project_text = re.sub(re.escape(START) + r'.*?' + re.escape(END), '', project.get('description') or '', flags=re.S)
-        if project_text != (project.get('description') or ''):
-            cli('project', 'update', project['id'], '--description', project_text)
-        root_text = section(root.get('description'),
-                            'MAIN drafts and delegates through the installed workflow and receives results.\n\nRun `' + shlex.join(['multica', 'sop', 'run', command_name]) + '` from the target repository root.')
-        if hasattr(hooks, 'main_description'):
-            root_text = hooks.main_description(root.get('description'), config)
-        title = 'MAIN DEV: ' + re.sub(r'^(?:MAIN DEV:\s*)+', '', root['title'])
-        cli('issue', 'update', root['id'], '--title', title, '--description-stdin', '--no-start', input=root_text)
+        if not installer and not config.get('preserve_main_content') and hasattr(hooks, 'main_description'):
+            cli('issue', 'update', root['id'], '--description-stdin', '--no-start',
+                input=hooks.main_description(root.get('description'), config))
     return shlex.join(['multica', 'sop', 'run', command_name])
 
 

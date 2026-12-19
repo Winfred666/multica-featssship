@@ -1,33 +1,22 @@
 """Draft configuration, collect native outer confirmation and retain installation."""
 import json
 
-from featssship import check_active, cli, config_ref, link_config, merge_patch, read_config
+from featssship import attachment, check_active, cli, link_config, merge_patch, read_config
 from thread import deliver_handoff as artifacts, handoff_on_save, reply_parent, write_config
 from sop import Completed, Option, Parameter, State, Workflow
 
 CACHE_VIEW = False
 
-from install import ROLE_DEFAULTS, defaults, execute, managed_servers, update
+from install import ROLE_DEFAULTS, activate, create_main, defaults, deploy, installed_main, managed_servers
 from role_tools import runtime_path
 import stage
-from upgrade import bind, checkouts, installed_options, upgrade
+from upgrade import checkouts, sync
 
-PROMPT = ('Adjust the config to match the requested workflow. Keep what already fits. '
-          'Ask the human one question only if the context leaves something unclear. ')
-COMMENTS = ('Defaults: repository is the target Git URL, not the featssship source. '
-            'Each directions entry owns type (dev or exp, default dev), name, scope (paths), Reviewer questions (string list), test_command and branch_prefix; '
-            'optional developer_id selects an existing developer agent UUID for that direction. '
-            'Developer precedence: delegation item developer_id, then direction developer_id, then the installed global Developer. '
-            'replace the list to set all concurrent directions. Missing acceptance questions/test_command must be filled from context. '
-            'Roles default to new agents using the installer runtime/model; set role.id to reuse one. MAIN and Developer may share an agent; Reviewer must be distinct from both. '
-            'Confirmation installs missing user-local MCP prerequisites and indexes the checkout. Reuse preserves instructions and existing tools. Use mcp_config: {} to opt out. '
-            'Each deployment installs private Python parsers for offline Git hooks and pushes changed lint rules to the configured GitHub parent branch. '
-            'Blank model inherits the runtime default. Installation creates one MAIN issue; retries and updates use its saved ID. CEO is subscribed. '
-            'Keep direction questions separate from review_question_profiles. Preserve custom presets. '
-            'For dev, manual defaults to true and seeds the child’s manual label. Only the live label gates human approval. '
-            'Experiment directions retain scope/questions; set test_command to evaluate.py, the private canonical score script, not a public shell command. '
-            'Never put hidden data, evaluator code or credentials in this shared attachment. '
-            'Use a JSON merge patch: objects merge, arrays replace, null removes a field.')
+PROMPT = ('Edit featssship-config.json with publish --patch. Objects merge, arrays replace and null removes a field. '
+          'Use the target Git URL and supply each direction’s scope, questions and test_command (evaluate.py for exp). '
+          'Set role.id to reuse a live agent or remove it to create one. Reviewer must be distinct from MAIN and Developer. '
+          'Use mcp_config: {} to opt out of default tools. Keep secrets and private experiments out of this attachment. '
+          'Confirmation installs tools and workflows, pushes changed GitHub lint rules and creates MAIN.')
 
 
 def observed(context):
@@ -36,21 +25,19 @@ def observed(context):
         raise Completed(RETIRED, target='retired')
     if issue['workspace_id'] != context['workspace_id'] or issue.get('assignee_id') != context['agent_id']:
         raise context['error']('wrong_agent', 'Use the assigned installation issue and installer identity.')
-    checkouts(context)
+    if context['phase'] != 'finished':
+        checkouts(context)
     if issue.get('project_id') and not context['state'].get('stage', {}).get('activated'):
         check_active(issue, 'install')
-    reference = config_ref(issue)
-    if not reference:
-        reference = {'issue_id': issue['id'], 'filename': 'featssship-config.json'}
-        if not any(row['filename'] == reference['filename'] for row in issue.get('attachments', [])):
-            write_config(context, reference, defaults(issue))
-        link_config(issue['id'], reference)
-        issue['metadata']['featssship.config'] = reference
-    context.update(config=read_config(reference), reference=reference, issue=issue)
+    reference = {'issue_id': issue['id'], 'filename': 'featssship-config.json'}
+    if context['phase'] == 'edit' and not any(row['filename'] == reference['filename'] for row in issue.get('attachments', [])):
+        write_config(context, reference, defaults(issue))
+        issue = cli('issue', 'get', issue['id'])
+    context.update(reference=reference, issue=issue)
 
 
 def view(context):
-    return {'instruction': PROMPT + COMMENTS + '\n\nRead the latest configuration attachment: ' + json.dumps(context['reference']) +
+    return {'instruction': PROMPT + '\n\nRead the latest configuration attachment: ' + json.dumps(context['reference']) +
             '\nRequested changes: ' + context['state'].get('change_request', 'Prepare the initial configuration.')}
 
 
@@ -61,23 +48,17 @@ def outer_owner(context):
 
 def publish(args, context):
     patch = json.loads(args.patch)
-    if not isinstance(patch, dict):
-        raise context['error']('invalid_input', '--patch must be a JSON object.')
     if 'stage' in context['state']:
-        stage.publish(context, patch)
-        return {'this_round_reply_guidance': 'End this turn silently.'}
-    if any(key.startswith('installed_') or key.endswith('_id') for key in patch):
-        raise context['error']('invalid_input', 'Use role.id to select an agent; installed_* IDs are maintained by installation.')
-    config = merge_patch(context['config'], patch)
-    for role in ('developer', 'reviewer', 'delegator'):
-        if isinstance(patch.get(role), dict) and patch[role].get('mcp_config') is not None:
-            config[role]['mcp_config'] = patch[role]['mcp_config']
-    if any(managed_servers(role, config.get(role, {})) for role in ROLE_DEFAULTS):
-        context['state']['runtime_path'] = runtime_path()
+        config = stage.publish(context, patch)
     else:
-        context['state'].pop('runtime_path', None)
-    write_config(context, context['reference'], config,
-                 context['state'].get('change_request', 'Initial configuration.'))
+        ref = context['reference']
+        config = merge_patch(read_config(ref, context['issue']), patch)
+        write_config(context, ref, config, context['state'].get('change_request', 'Installation settings.'))
+        link_config(context['issue_id'], ref)
+    managed = any(managed_servers(role, config.get(role, {})) for role in ROLE_DEFAULTS)
+    context['state']['runtime_path'] = runtime_path() if managed else None
+    if context['issue']['status'] == 'done':
+        cli('issue', 'status', context['issue_id'], 'in_progress', '--no-start')
     return {'this_round_reply_guidance': 'End this turn silently.'}
 
 
@@ -90,14 +71,47 @@ def request_edit(args, context):
 def confirm(args, context):
     if 'stage' in context['state']:
         return stage.advance(args, context)
-    execute(context['config'], context['issue'], context['state'], context['save_state'])
-    bind(context, context['issue'], context['state']['main_issue_id'])
-    cli('issue', 'status', context['issue_id'], 'done')
+    if context['state'].get('main_issue_id'):
+        return {'phase': 'finished'}
+    issue = context['issue']
+    config = read_config(context['reference'], issue)
+    root = create_main(context, config)
+    try:
+        deploy(config, issue, root)
+        activate(context, issue, root)
+        cli('issue', 'status', context['issue_id'], 'done')
+    except (ValueError, OSError, RuntimeError) as error:
+        context['notice'] = f'MAIN was created but installation stopped. {error} Use next_stage to recover.'
+        return {'phase': 'finished'}
     return {'phase': 'finished', 'this_round_reply_guidance': 'End this turn silently.'}
 
 
-def refresh(args, context):
-    update(context['config'], context['issue'], context['state'])
+MENU = 'Use update to sync upstream and apply compatible settings in place. Use next_stage to replace or recover MAIN.'
+
+
+def menu(context):
+    return {'instruction': context.get('notice', MENU)}
+
+
+def update(args, context):
+    """```dot
+    digraph update { validate -> sync -> deploy -> finished; validate -> finished [label="Use next_stage if incompatible"]; }
+    ```"""
+    issue, ref = context['issue'], context['reference']
+    try:
+        checkouts(context)
+        current = read_config(ref, issue)
+        config = merge_patch(current, json.loads(args.patch or '{}'))
+        main, previous = installed_main(context, config)
+        with sync(context, lambda: (config, issue, main)) as (_, _, undo):
+            owner = issue if config == current else write_config(context, ref, config, 'Updated installation settings.')
+            binding = dict(previous, attachment_id=attachment(ref, owner)['id'])
+            if binding != previous:
+                for target in (main, issue):
+                    link_config(target['id'], binding)
+                    undo.callback(link_config, target['id'], previous)
+    except (ValueError, OSError, RuntimeError, LookupError, TypeError, AttributeError) as error:
+        context['notice'] = f'Update stopped. {error} Use next_stage to recover or replace MAIN.'
 
 
 RETIRED = 'This installation is closed. End this turn silently.'
@@ -113,11 +127,9 @@ workflow = Workflow(
     Option('confirm', 'confirm', confirm),
     Option('request_edit', 'edit', request_edit,
            params=(Parameter('--change-request', 'Changes to make to the configuration'),)),
-    State('finished', 'Installation retained. Updates and upgrades push changed GitHub lint rules. Act only on an explicit request. Otherwise end this turn.',
-          precheck=observed, options=installed_options),
-    Option('bootstrap', 'Pause MAIN, wait for running commands to finish, then rebuild all workflows for the saved pair.', upgrade),
-    Option('update', 'Refresh the saved MAIN’s delegation, shipping template and installation-managed context; keep in-flight dev-rev copies.', refresh),
-    Option('upgrade', 'Merge upstream featssship and run the installer for the active pair.', upgrade),
+    State('finished', MENU, precheck=observed, view=menu, preview=MENU),
+    Option('update', 'Sync upstream and apply settings to the current MAIN.', update,
+           params=(Parameter('--patch', 'Optional JSON merge patch', required=False),)),
     Option('next_stage', 'Draft the next Install and MAIN pair from the current installation.', stage.start,
            params=(Parameter('--stage', 'Free-form stage name'),)),
     State('stage_edit', 'Draft the successor pair.', precheck=observed, view=stage.view,
@@ -130,9 +142,7 @@ workflow = Workflow(
         ('edit', 'publish'), ('publish', 'outer_decide'),
         ('outer_decide', 'confirm'), ('confirm', 'finished'), ('confirm', 'repair'), ('confirm', 'retired'),
         ('outer_decide', 'request_edit'), ('request_edit', 'edit'), ('request_edit', 'stage_edit'),
-        ('finished', 'bootstrap'), ('bootstrap', 'finished'),
         ('finished', 'update'), ('update', 'finished'),
-        ('finished', 'upgrade'), ('upgrade', 'finished'),
         ('finished', 'next_stage'), ('next_stage', 'stage_edit'), ('stage_edit', 'publish'),
         ('repair', 'resume'), ('resume', 'repair'), ('resume', 'retired'),
     ),

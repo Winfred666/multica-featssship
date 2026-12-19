@@ -2,44 +2,43 @@
 import json
 from pathlib import Path
 
-from featssship import active_pair, attachment, cli, config_ref, link_config, merge_patch, read_config
-from install import validate
+from featssship import active_pair, attachment, cli, config_ref, link_config, merge_patch, read_config, run
+from install import activate, bind, defaults, resolve_roles, validate
 from thread import handoff_on_save, reply_parent, write_config
-from upgrade import upgrade
-
-ROLES = ('delegator', 'developer', 'reviewer')
+from upgrade import INSTALLER, checkouts, sync
 
 
-def originals(context):
-    issue, ref = context['issue'], context['reference']
-    main = cli('issue', 'get', context['state']['main_issue_id'])
-    if main.get('duplicate_of') or main['status'] in ('done', 'cancelled') or main.get('status_category') == 'closed':
-        raise ValueError('The saved MAIN is closed.')
-    if (main['project_id'] != issue['project_id'] or main['workspace_id'] != issue['workspace_id']
-            or main['assignee_id'] != ref['installed_delegator_id'] or config_ref(main) != ref
-            or ref['issue_id'] != issue['id']):
-        raise ValueError('Check the saved Install and MAIN project, role and settings bindings.')
-    return {'install': issue, 'main': main}
+def available_settings(issue, reference):
+    try:
+        return read_config(reference, issue)
+    except (KeyError, ValueError):
+        return {}
 
 
 def start(args, context):
     """```dot
     digraph next_stage { originals -> draft [label="Copy issue text and effective settings"]; }
     ```"""
+    checkouts(context)
     state = context['state']
     state.pop('reply_parent', None)
     if not reply_parent(context):
         raise ValueError('Use --thread with the stage request on the active Install issue.')
+    saved = state.get('main_issue_id')
+    try:
+        main = cli('issue', 'get', saved) if saved else {}
+    except ValueError:
+        main = {}
+    if main and (main['project_id'], main['workspace_id']) != (context['issue']['project_id'], context['workspace_id']):
+        main = {}
     draft = {key: {field: issue.get(field) or '' for field in ('title', 'description')}
-             for key, issue in originals(context).items()}
-    settings = dict(context['config'])
-    for role in ROLES:
-        settings[role] = dict(settings[role], id=settings.pop('installed_' + role + '_id'))
+             for key, issue in (('install', context['issue']), ('main', main))}
+    config = available_settings(context['issue'], context['reference']) or defaults(context['issue'])
     path = active_pair(context['repo'], context['issue']['project_id']).with_suffix('.draft.json')
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(dict(draft, settings=settings, stage=args.stage), ensure_ascii=False, indent=2))
+    path.write_text(json.dumps(dict(draft, settings=config, stage=args.stage), ensure_ascii=False, indent=2))
     state.pop('change_request', None)
-    state['stage'] = dict(name=args.stage, draft=str(path), reference={
+    state['stage'] = dict(name=args.stage, previous=main.get('id'), draft=str(path), reference={
         'issue_id': context['issue_id'], 'filename': 'featssship-next-stage.json'})
 
 
@@ -48,7 +47,7 @@ def view(context):
     stage = state['stage']
     return {'instruction': f"Draft {stage['name']!r} from the current pair and settings in {stage['draft']}. "
             'Tailor install.title, install.description, main.title and main.description to this stage. '
-            'Preserve roles, project duties, E2E, resource setup and local guidance. Omit secrets. '
+            'Edit settings including repository, role IDs and directions. Omit secrets. '
             'Edit that file and publish --patch \'{}\', or pass a JSON merge patch. Arrays replace whole lists.\n'
             + state.get('change_request', '')}
 
@@ -59,35 +58,24 @@ def publish(context, patch):
     draft = merge_patch(json.loads(path.read_text()), patch)
     if set(draft) != {'install', 'main', 'stage', 'settings'} or draft['stage'] != stage['name']:
         raise ValueError('Keep the requested stage name.')
-    for key, original in originals(context).items():
-        if not isinstance(draft[key], dict) or set(draft[key]) != {'title', 'description'}:
+    for key in ('install', 'main'):
+        if not all(draft[key].get(field, '').strip() for field in ('title', 'description')):
             raise ValueError('Supply the title and description for ' + key + '.')
-        for field in ('title', 'description'):
-            value = draft[key].get(field)
-            if not isinstance(value, str) or not value.strip() or value == original.get(field):
-                raise ValueError(f'Draft a new {key}.{field} for this stage.')
-    settings = draft['settings']
-    validate(settings)
-    for key in ('repository', 'parent_branch'):
-        if settings.get(key) != context['config'].get(key):
-            raise ValueError('Keep the current MAIN checkout and ' + key + '.')
-    for role in ROLES:
-        key = 'installed_' + role + '_id'
-        if settings[role].get('id') != context['reference'][key] or key in settings:
-            raise ValueError('Keep the installed ' + role + ' ID.')
-    if context['issue']['status'] == 'done':
-        cli('issue', 'status', context['issue_id'], 'in_progress', '--no-start')
-    write_config(context, stage['reference'], draft, context['state'].get('change_request', 'Proposed Install, MAIN and settings.'))
+    validate(draft['settings'])
+    ref = stage['reference']
+    comment = write_config(context, ref, draft, context['state'].get('change_request', 'Proposed Install, MAIN and settings.'))
+    ref['attachment_id'] = comment['attachments'][0]['id']
     path.write_text(json.dumps(draft, ensure_ascii=False, indent=2))
-    stage['revision'] = attachment(stage['reference'])['id']
+    return draft['settings']
 
 
 def review(context):
     if proposal := context['state'].get('stage'):
         row = attachment(proposal['reference'])
-        return {'instruction': f"Confirm the new pair, settings and upgrade for {proposal['name']}. "
+        return {'instruction': f"Confirm the new Install, MAIN and settings for {proposal['name']}. "
                 f"[Review the draft]({row['markdown_url']})"}
-    return {'instruction': 'Confirm configuration.'}
+    row = attachment(context['reference'])
+    return {'instruction': f"Confirm [featssship-config.json]({row['markdown_url']}). This creates MAIN."}
 
 
 def repair(context):
@@ -95,72 +83,64 @@ def repair(context):
             '\nInstaller: resolve this error and resume. Preserve the originals and saved successors.'}
 
 
-def successors(context, history):
+def successors(context):
     stage = context['state']['stage']
-    if attachment(stage['reference'])['id'] != stage['revision']:
-        raise ValueError('The published stage draft changed after review.')
     draft = read_config(stage['reference'])
+    config = draft['settings']
+    saved = stage.get('roles')
+    previous = config | saved if saved else context['previous']
+    roles = stage['roles'] = resolve_roles(context, config, previous, keep=saved)
+    project = context['issue']['project_id']
     pair = {}
-    for role, original in originals(context).items():
+    for role, assignee in (('install', context['agent_id']), ('main', roles['installed_delegator_id'])):
         entry = draft[role]
         if role not in stage:
-            created = cli('issue', 'create', '--project', original['project_id'], '--status', 'backlog',
-                          '--assignee-id', original['assignee_id'], '--title', entry['title'],
+            created = cli('issue', 'create', '--project', project, '--status', 'backlog', '--allow-duplicate',
+                          '--assignee-id', assignee, '--title', entry['title'],
                           '--description-stdin', input=entry['description'])
             stage[role] = created['id']
             context['save_state']()
         issue = pair[role] = cli('issue', 'get', stage[role])
-        expected = {k: original[k] for k in ('assignee_type', 'assignee_id', 'project_id', 'workspace_id')}
-        for field, value in (expected | entry).items():
-            if issue.get(field) != value:
-                raise ValueError(f"Successor {issue['id']} has unexpected {field}.")
-        if issue.get('parent_issue_id') or issue.get('duplicate_of') or issue['status'] in ('cancelled', 'done'):
-            raise ValueError(f"Successor {issue['id']} must be an open independent issue.")
+        if issue['project_id'] != project or issue['assignee_id'] != assignee or issue['status'] in ('cancelled', 'done'):
+            raise ValueError(f"Check the saved successor {issue['id']}.")
     installer, main = pair['install'], pair['main']
     ref = dict(context['reference'], issue_id=installer['id'])
-    if not any(row['filename'] == ref['filename'] for row in installer.get('attachments', [])):
-        write_config(context, ref, draft['settings'], 'Confirmed stage settings.')
-    link_config(installer['id'], ref)
-    cli('issue', 'subscriber', 'add', main['id'], '--user', 'CEO')
-    key = 'sop.' + context['skill']
-    retained = dict(status='finished', workdir=str(context['repo']), main_issue_id=main['id'], history=history,
-                    runtime=['multica', 'sop', 'run', context['skill']])
-    link_config(installer['id'], retained, key)
-    installer = cli('issue', 'get', installer['id'])
-    config = read_config(ref)
-    if config_ref(installer) != ref or config_ref(installer, key) != retained:
-        raise ValueError('Check the successor Install settings and MAIN binding.')
-    if config != draft['settings'] | {k: v for k, v in ref.items() if k.startswith('installed_')}:
-        raise ValueError('The new Install attachment does not match the confirmed settings.')
+    if 'attachment_id' not in stage:
+        comment = write_config(context, ref, config, 'Confirmed stage settings.')
+        stage['attachment_id'] = comment['attachments'][0]['id']
+    context['binding'] = dict(ref, attachment_id=stage['attachment_id'], **roles)
     return config, installer, main
 
 
 def retire(history, pair):
     """Move earlier marks too. Multica accepts only one level of duplicates."""
-    for role in ('main', 'install'):
-        for previous in history:
-            old = cli('issue', 'get', previous[role])
-            target = (old.get('duplicate_of') or {}).get('id')
-            if target == pair[role]:
-                continue
-            if target != (None if previous == history[-1] else history[-1][role]):
-                raise ValueError('Unexpected duplicate target on ' + old['id'])
-            cli('issue', 'update', old['id'], '--duplicate-of', pair[role], '--no-start')
-            if (cli('issue', 'get', old['id']).get('duplicate_of') or {}).get('id') != pair[role]:
-                raise ValueError('Duplicate mark was not recorded on ' + old['id'])
+    for previous in history:
+        for role in ('main', 'install'):
+            if old := previous.get(role):
+                cli('issue', 'update', old, '--duplicate-of', pair[role], '--no-start')
 
 
 def advance(args, context):
     """```dot
-    digraph advance { upgrade -> successors -> install -> verify -> retire;
-        upgrade -> repair; successors -> repair; install -> repair; verify -> repair; retire -> repair; }
+    digraph advance { sync -> successors -> install -> verify -> retire;
+        sync -> repair; successors -> repair; install -> repair; verify -> repair; retire -> repair; }
     ```"""
     state = context['state']
     stage = state['stage']
-    history = [*state.get('history', []), dict(install=context['issue_id'], main=state['main_issue_id'])]
+    history = [*state.get('history', []), dict(install=context['issue_id'], main=stage['previous'])]
     try:
         if not stage.get('activated'):
-            upgrade(args, context, lambda: successors(context, history))
+            ref = config_ref(context['issue']) or {}
+            context['previous'] = available_settings(context['issue'], ref) if ref.get('attachment_id') else {}
+            with sync(context, lambda: successors(context)) as (issue, main, undo):
+                activate(context, issue, main)
+                undo.callback(bind, context, context['issue'], stage['previous'])
+                retained = dict(status='finished', workdir=str(context['repo']), main_issue_id=main['id'],
+                                history=history, runtime=['multica', 'sop', 'run', context['skill']])
+                link_config(issue['id'], retained, 'sop.' + INSTALLER)
+                result = json.loads(run('multica', 'sop', 'run', INSTALLER, '--issue', issue['id'], cwd=context['repo']))
+                if result['status'] != 'finished':
+                    raise ValueError('The new Install did not load its retained workflow.')
             stage['activated'] = True
             context['save_state']()
             Path(stage['draft']).unlink(missing_ok=True)

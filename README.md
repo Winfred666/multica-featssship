@@ -5,11 +5,11 @@ MAIN delegates; Developer implements and tests; Reviewer reviews and ships.
 ## Install
 
 Requires Python 3.11+, Git and authenticated `multica` with `sop run` support.
-Assign an installation issue in the target project with the target repository,
-directions and known role/runtime choices. Review the saved JSON in the native
-questionnaire: `confirm` installs; `request_edit` returns to drafting.
-Confirmation creates/reuses the MAIN issue, sets up roles/local skills and subscribes CEO.
-MAIN and Developer may reuse the same agent; Reviewer must be distinct from both.
+Assign an Install issue in the target project. Give the installer the target
+repository, directions and known role IDs. Review `featssship-config.json` and
+choose `confirm` or `request_edit`. Confirmation checks the checkout and live
+agents, creates MAIN, subscribes CEO and installs local skills. MAIN and
+Developer may share an agent. Reviewer must be distinct from both.
 
 ### Role tools
 
@@ -31,10 +31,9 @@ workspace MCP library changes.
 - Reviewer: Playwright with vision, screenshots and PDF export. Uses local
   Chrome or Chromium, downloading Chromium if absent.
 
-Reusing an agent preserves instructions and existing bindings. Confirmation adds
+Reusing an agent preserves instructions and existing tools. Confirmation adds
 only missing defaults to readable configurations. Redacted configurations stay
 untouched: verify server names with a member and check the agent's live tools.
-`update`, `upgrade` and renewal reuse the installed agents and tools.
 
 ### Installer agent
 
@@ -53,15 +52,14 @@ multica sop run multica-featssship-installation
 
 On comments add `--thread <trigger UUID>`. Callbacks need the saved `workdir`
 and local `.agents/skills/` on every runtime. Shell-only paths do not persist.
+When running directly from `installation/`, the source Git checkout serves as
+the upstream. Sync uses a private clone under `.multica/featssship/`.
 
-### Existing installations
-
-Pause new MAIN dispatches and experiment publications. Let all MAIN runs and
-local commands finish before [rebuilding the installer](#installer-agent).
-Keep MAIN idle. If the installer offers only `bootstrap`, run
-`multica sop run multica-featssship-installation bootstrap` from the target
-root on the saved Install issue. This rebuilds the workflows with the project
-lock and keeps both issue IDs. Resume MAIN work when `next_stage` appears.
+Until MAIN is created, use `request_edit` to revise any setting, including after
+a failed attempt. In `edit`, the installer sends the draft for human confirmation
+with `publish --patch '{"delegator":{"id":"AGENT_UUID"}}'`. Use the target origin
+for `repository` and the complete `directions` list. Replace archived IDs or use
+`null` to clear an ID and supply the new agent's settings.
 
 ### Project customization
 
@@ -76,7 +74,7 @@ or extra prompts. Keep the explained diff table only in the Developer report.
 Set `project_extension` to a persistent script or keep `project.py` beside the
 installed `install.py`. Add repository links or hooks in `install(repo, config)`.
 Every deployment passes `install_issue_id` and `main_issue_id`. Make setup safe to repeat with
-new or previous IDs. Initial install and local update can use an optional
+new or previous IDs. Initial install can use an optional
 `main_description(description, config)` unless `preserve_main_content` is true.
 
 Use small project scripts only to prepare or release issue-owned resources.
@@ -84,42 +82,32 @@ Before setup or recycling, verify the repository’s `origin` and remote parent 
 Use `git worktree list --porcelain` to match the assigned branch to
 `<git-common-dir>/featsship/<issue-id>`. Stop on mismatch. Preserve shared resources.
 
-### Update
+### Existing installations
 
-From the shared target root on the active Install issue, run
-`multica sop run multica-featssship-installation upgrade` to merge the latest
-featssship `upstream/main` (or `origin/main`) and rerun the installer with the
-same pair. Keep source changes in Git and resource setup in the project script.
-The installer rebuilds generated code and preserves local `config.json` files.
-Use `update` for a local refresh without fetching upstream.
+Run one of two actions from the shared target root on the active Install issue.
 
-### Next stage
+#### Update
 
-Ask the installer on the active Install issue to carry the project into a named
-stage. From the persistent target MAIN checkout, the installer runs
+`multica sop run multica-featssship-installation update` merges featssship
+`upstream/main` (or `origin/main`) and applies the current `featssship-config.json`
+immediately. Append `--patch '{"manual":false}'` to change a setting. MAIN, role
+IDs, child worktrees and local `config.json` files stay in place. An unusable
+MAIN or incompatible edit returns you to the menu for [next_stage](#next-stage).
+
+#### Next stage
 
 ```bash
 multica sop run multica-featssship-installation next_stage --stage 'Release 2 / 客户验收' --thread REQUEST_UUID
 ```
 
-The installer edits the local draft shown in `stage_edit`. It contains the current
-`install` and `main` titles and descriptions, the free-form `stage` and resolved
-`settings`. Tailor both issues to the new work. Carry forward role IDs, directions,
-E2E commands, resource setup and local instructions. Run `publish --patch '{}'`
-after editing, or pass a JSON merge patch. Publishing reopens a completed Install
-for the native human questionnaire. `request_edit` returns the same draft.
+To replace or recover MAIN, edit both issues and their `settings` in `stage_edit`.
+Change the repository, roles or directions as needed. Match the checkout to the
+new origin and branch. Run `publish --patch '{}'` for review. One human `confirm`
+syncs upstream, deploys a new Install and MAIN, then retires the originals.
 
-One `confirm` runs the same `upgrade` with the new pair and settings. Both
-successors use the existing MAIN checkout. Its branch, working files and child
-worktrees stay in place. The installer verifies both issues and installed
-workflows before marking each original duplicate of its successor. The new
-Install owns the fresh settings attachment. Existing children keep their references.
-
-On conflict, resolve the reported Git paths in the indicated worktree and
-stage them with `git add`. For renewal, run
-`multica sop run multica-featssship-installation resume` from the target root.
-This reuses the approved draft and saved issue IDs. For a standalone upgrade,
-repeat `upgrade`. Never reset either checkout.
+On a merge conflict, resolve the reported files in the indicated worktree and
+stage them with `git add`. From the target root, repeat `update` or use `resume`
+in stage repair to reuse the confirmed draft and saved issue IDs.
 
 ## Shipping overview
 
@@ -137,9 +125,10 @@ for development and protocol documentation.
 
 ## Configuration
 
-The installer owns `featssship-config.json`: repository, parent branch, roles,
-directions, manual default and optional sandbox settings. Batch items contain
-request-specific overrides; universal defaults still come from the installer.
+Each batch keeps its `featssship-config.json` attachment and role IDs from the
+first draft through review, dispatch and child execution. `update` applies to new
+batches. Existing children keep their settings when `next_stage` replaces MAIN.
+
 For dev children, `manual` sets the initial `manual` label. An item boolean
 overrides the installation default of `true`. You can add or remove the label
 on the child even after submission. When Reviewer approves, a labelled child
@@ -167,13 +156,8 @@ Set `directions[].developer_id` to an existing agent UUID in the installer confi
 }]}
 ```
 
-Precedence: delegation-item `developer_id` > selected direction `developer_id` >
-installation-wide Developer. Submit with `publish --patch '<JSON>'`; outer still
-confirms installation. The directions array replaces the whole list, so retain
-existing directions, scopes and questions.
-
-Draft publication writes config revisions; confirmation checkpoints role IDs in
-metadata without publishing config. Use the latest draft and serialize edits.
+The batch item's `developer_id` takes precedence over the direction's
+`developer_id`, which takes precedence over the installation-wide Developer.
 
 ### Split experiments
 

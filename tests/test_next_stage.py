@@ -1,13 +1,14 @@
 """Installed CLI, isolated issue handoff and local target and featssship repositories."""
 import json
+import os
 from pathlib import Path
+import shlex
 import shutil
 import sys
-import unittest
+from unittest.mock import patch
 
-import test_workflow
-from test_workflow import MULTICA, ROOT, config_ref
-from featssship import active_pair, lock_installation
+from test_workflow import MULTICA, ROOT, WorkflowFixture, config_ref
+from featssship import CONFIG_KEY, DELEGATION_KEY, ROLE_IDS, active_pair, feature_config, lock_installation, read_config, request_config
 
 INSTALL = 'multica-featssship-installation'
 DEV = 'multica-featssship-develop-review'
@@ -16,109 +17,233 @@ STAGE = 'Release 2 / 客户验收 + QA'
 GUIDE = Path('installation/SKILL.md')
 
 
-class NextStageTests(unittest.TestCase):
+class NextStageTests(WorkflowFixture):
     def git(self, repo, *args):
-        return self.site.call('git', *args, cwd=repo).stdout.strip()
+        return self.call('git', *args, cwd=repo).stdout.strip()
 
     def setUp(self):
-        site = self.site = test_workflow.WorkflowFixture()
-        self.addCleanup(site.doCleanups)
-        site.setUp()
-        self.binding = active_pair(site.repo, site.ids['project'])
-        self.source, self.upstream = site.base / 'source', site.base / 'published'
-        self.skills = site.repo / '.agents/skills'
-        site.installer_package = self.skills / INSTALL
-        self.git(site.base, 'init', '-b', 'main', str(self.upstream))
+        super().setUp()
+        self.binding = active_pair(self.repo, self.ids['project'])
+        self.source, self.upstream = self.base / 'source', self.base / 'published'
+        self.skills = self.repo / '.agents/skills'
+        self.installer_package = self.skills / INSTALL
+        self.git(self.base, 'init', '-b', 'main', str(self.upstream))
         for folder in ('installation', 'delegation', '.githooks'):
             shutil.copytree(ROOT / folder, self.upstream / folder, ignore=shutil.ignore_patterns('__pycache__'))
         self.git(self.upstream, 'add', '.')
         self.git(self.upstream, 'commit', '-m', 'Published installer')
-        self.git(site.base, 'clone', str(self.upstream), str(self.source))
-        self.build(site.installer_package)
+        self.git(self.base, 'clone', str(self.upstream), str(self.source))
+        self.build(self.installer_package)
         with (self.upstream / 'delegation/normal/dev-rev/controller.py').open('a') as script:
             script.write("\nworkflow.states['develop'].description += ' Use the upstream release check.'\n")
         self.git(self.upstream, 'commit', '-am', 'New release')
 
     def build(self, destination, **kwargs):
-        return self.site.call(sys.executable, '-c', "from packages import build; import sys; build('installation', sys.argv[1])",
-                              str(destination), cwd=self.source / 'installation', **kwargs)
+        return self.call(sys.executable, '-c', "from packages import build; import sys; build('installation', sys.argv[1])",
+                         str(destination), cwd=self.source / 'installation', **kwargs)
 
-    def propose(self, revise=False):
-        run = self.site.installer
-        self.assertEqual(run('next_stage', '--stage', STAGE)['status'], 'stage_edit')
+    def propose(self, revise=False, **settings):
+        self.assertEqual(self.installer('next_stage', '--stage', STAGE)['status'], 'stage_edit')
         draft = {'install': {'title': 'Install ' + STAGE, 'description': 'Carry resources into ' + STAGE},
                  'main': {'title': 'MAIN ' + STAGE, 'description': 'Delegate E2E for ' + STAGE},
-                 'settings': {'milestone': STAGE}}
-        self.assertEqual(run('publish', '--patch', json.dumps(draft))['status'], 'outer_decide')
+                 'settings': {'milestone': STAGE, **settings}}
+        self.assertEqual(self.installer('publish', '--patch', json.dumps(draft))['status'], 'outer_decide')
         if revise:
-            self.assertEqual(run('request_edit', '--change-request', 'Include mobile')['status'], 'stage_edit')
+            self.assertEqual(self.installer('request_edit', '--change-request', 'Include mobile')['status'], 'stage_edit')
             draft['main']['description'] += ' including mobile'
-            run('publish', '--patch', json.dumps({'main': draft['main']}))
+            self.installer('publish', '--patch', json.dumps({'main': draft['main']}))
         return draft
 
     def test_distinct_checkouts_required_before_build_or_fetch(self):
-        site = self.site
-        site.install()
-        alias = site.base / 'alias'
-        alias.symlink_to(site.repo)
-        (site.installer_package / 'source.json').write_text(json.dumps({'path': str(alias)}))
+        self.install()
+        alias = self.base / 'alias'
+        alias.symlink_to(self.repo)
+        (self.installer_package / 'source.json').write_text(json.dumps({'path': str(alias)}))
         previous = self.binding.read_bytes()
-        fetched = site.repo / '.git/FETCH_HEAD'
+        fetched = self.repo / '.git/FETCH_HEAD'
         fetched.write_text('untouched')
-        for action in [('upgrade',), ('next_stage', '--stage', STAGE)]:
-            self.assertIn('separate', site.installer(*action, ok=False)['error']['message'])
+        self.stopped()
+        self.assertIn('separate', self.installer('next_stage', '--stage', STAGE, ok=False)['error']['message'])
         self.assertEqual(fetched.read_text(), 'untouched')
         self.assertEqual(self.binding.read_bytes(), previous)
         destination = self.source / '.agents/skills' / INSTALL
         self.assertIn('separate', self.build(destination, ok=False).stderr)
         self.assertFalse(destination.exists())
 
-    def bootstrap_with_pending_batch(self):
-        site = self.site
-        (site.installer_package / 'source.json').rename(site.base / 'source.json')
-        with (site.installer_package / 'delegation/common/batch.py').open('a') as batch:
-            batch.write('\ndef check_main(context, main): pass\n')
-        site.install()
-        with lock_installation(site.repo, site.ids['project'], switching=True):
-            main, _, name, env, draft = site.start_batch([{'name': 'pending', 'request': 'Preview'}])
-        self.build(site.installer_package)
-        options = site.installer()['next_step']
-        self.assertEqual([step['command'].split()[-1] for step in options], ['bootstrap'])
-        refused = site.installer('next_stage', '--stage', STAGE, ok=False)
-        self.assertEqual(refused['error']['code'], 'invalid_transition')
-        db = site.db()
-        db['active_runs'] = {main['id']: [{'status': 'running'}]}
-        site.db_path.write_text(json.dumps(db))
-        self.assertIn('MAIN', site.installer('bootstrap', ok=False)['error']['message'])
-        self.assertFalse(self.binding.exists())
-        site.db_path.write_text(json.dumps(dict(site.db(), active_runs={})))
-        self.assertEqual(site.installer('bootstrap')['status'], 'finished')
-        self.assertEqual(json.loads(self.binding.read_text())['main'], main['id'])
-        self.assertEqual(len(site.db()['issues']), 2)
-        return main, name, env, draft
+    def menu(self, result):
+        self.assertEqual(result['status'], 'finished', result)
+        self.assertEqual([step['command'].split()[4] for step in result['next_step']], ['update', 'next_stage'])
 
-    def test_standalone_upgrade(self):
-        site = self.site
-        site.env['MULTICA_TASK_WORKSPACES_ROOT'] = str(site.base)
-        self.assertIn('shared MAIN', site.installer(ok=False)['error']['message'])
-        site.env['MULTICA_TASK_WORKSPACES_ROOT'] = str(site.base / 'tasks')
-        site.install()
-        previous = self.binding.read_bytes()
-        self.assertEqual(site.installer('upgrade')['status'], 'finished')
-        self.assertEqual(self.binding.read_bytes(), previous)
+    def stopped(self, *args):
+        result = self.installer('update', *args)
+        self.menu(result)
+        self.assertRegex(result['instruction'], r'(?s)Update stopped.*next_stage')
+
+    def test_failed_creation_and_archived_delegator(self):
+        db = self.db()
+        db['agents']['old'] = dict(db['agents'][self.ids['main']], id='old')
+        self.db_path.write_text(json.dumps(db))
+        self.installer()
+        self.installer('publish', '--patch', '{"delegator":{"id":"old"}}')
+        shim = self.base / 'bin/multica'
+        shim.rename(shim.with_suffix('.py'))
+        shim.write_text('#!/bin/sh\nif [ "$1 $2" = "issue create" ]; then echo denied >&2; exit 1; fi\nexec "$0.py" "$@"\n')
+        shim.chmod(0o755)
+        self.assertIn('denied', self.installer('confirm', ok=False)['error']['message'])
+        shim.with_suffix('.py').replace(shim)
+        db = self.db()
+        issue, = db['issues'].values()
+        self.assertFalse(set(ROLE_IDS.values()).intersection(config_ref(issue) or {}))
+        db['agents']['old']['archived_at'] = '2026-12-18'
+        issue['metadata'][CONFIG_KEY] = json.dumps(dict(config_ref(issue), installed_delegator_id='old'))
+        self.db_path.write_text(json.dumps(db))
+        self.assertIn('archived', self.installer('confirm', ok=False)['error']['message'])
+        self.installer('request_edit', '--change-request', 'Use the active worker.')
+        self.installer('publish', '--patch', json.dumps({'delegator': {'id': self.ids['main']}}))
+        self.assertEqual(self.installer('confirm')['status'], 'finished')
+        install, main = self.db()['issues'].values()
+        self.assertEqual(main['assignee_id'], self.ids['main'])
+        self.assertEqual(config_ref(main), config_ref(install))
+        self.assertTrue(set(ROLE_IDS.values()) <= config_ref(main).keys())
+
+    def test_update_keeps_main_and_syncs_source_and_settings(self):
+        self.env['MULTICA_TASK_WORKSPACES_ROOT'] = str(self.base)
+        self.assertIn('shared MAIN', self.installer(ok=False)['error']['message'])
+        self.env['MULTICA_TASK_WORKSPACES_ROOT'] = str(self.base / 'tasks')
+        guide = self.source / GUIDE
+        guide.write_text(guide.read_text().replace('description: ', 'description: DIY '))
+        self.git(self.source, 'commit', '-am', 'Local installer rules')
+        self.install()
+        self.menu(self.installer())
+        for command in [('upgrade',), ('publish', '--patch', '{}')]:
+            self.assertEqual(self.installer(*command, ok=False)['error']['code'], 'invalid_transition')
+        before = self.binding.read_bytes()
+        main = json.loads(before)['main']
+        old = config_ref(self.db()['issues'][main])
+        self.git(self.source, 'remote', 'set-url', 'origin', str(self.base / 'offline'))
+        self.stopped('--patch', '{"manual":false}')
+        self.assertEqual(config_ref(self.db()['issues'][main]), old)
+        self.assertNotIn('manual', self.read_answers())
+        self.git(self.source, 'remote', 'set-url', 'origin', str(self.upstream))
+        settings = self.read_answers()
+        settings['directions'][0]['test_command'] = 'make check'
+        self.write_answers(settings)
+        self.menu(self.installer('update'))
         self.assertIn('upstream release check', (self.skills / DEV / 'controller.py').read_text())
-        self.assertEqual(len(site.db()['issues']), 2)
+        self.assertIn('description: DIY ', (self.installer_package / 'SKILL.md').read_text())
+        latest = self.db()['issues'][self.ids['installer']]['attachments'][-1]['id']
+        self.assertEqual(config_ref(self.db()['issues'][main]), dict(old, attachment_id=latest))
+        self.menu(self.installer('update', '--patch', '{"manual":false}'))
+        self.assertEqual(self.binding.read_bytes(), before)
+        issues = self.db()['issues']
+        self.assertEqual(len(issues), 2)
+        new = config_ref(issues[main])
+        self.assertEqual(new, dict(old, attachment_id=new['attachment_id']))
+        self.assertEqual(config_ref(issues[self.ids['installer']]), new)
+        with patch.dict(os.environ, self.env, clear=True):
+            self.assertNotEqual(read_config(old)['directions'], settings['directions'])
+            self.assertEqual(read_config(new)['directions'], settings['directions'])
+            self.assertFalse(read_config(new)['manual'])
 
-    def test_bootstrap_blocks_dispatch_through_renewal_and_rollback(self):
-        site = self.site
-        hook = site.installer_package / 'project.py'
+    def test_first_refresh_after_update_keeps_the_draft_source(self):
+        self.install()
+        main, _, name, env, draft = self.start_batch([{'name': 'draft', 'request': 'Edit message.'}])
+        original = json.loads(draft.read_text())
+        self.menu(self.installer('update', '--patch', '{"manual":false}'))
+        self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', draft, env=env)
+        current = self.db()['issues'][main['id']]
+        self.assertNotEqual(config_ref(current), original['source'])
+        self.assertEqual(self.document(current, DELEGATION_KEY), original)
+
+    def test_published_batch_keeps_its_settings_across_update(self):
+        self.install()
+        main, _, name, env, draft = self.start_batch([{'name': 'pending', 'request': 'Edit message.'}])
+        self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', draft, env=env)
+        reviewed, = self.document(self.db()['issues'][main['id']], DELEGATION_KEY)['resolved']
+        direction = dict(self.read_answers()['directions'][0], branch_prefix='feat/new', test_command='make new')
+        self.menu(self.installer('update', '--patch', json.dumps({'directions': [direction], 'manual': False})))
+        self.confirm(name, env)
+        child, = [i for i in self.db()['issues'].values() if i.get('parent_issue_id') == main['id']]
+        with patch.dict(os.environ, self.env, clear=True):
+            self.assertEqual(feature_config(child), reviewed)
+        tree = self.repo / '.git/featsship' / child['id']
+        self.assertEqual(self.git(tree, 'branch', '--show-current'), reviewed['branch'])
+        self.assertIn(f"Test: `{reviewed['test_command']}`", child['description'])
+        self.assertIn('manual', {label['name'] for label in child['labels']})
+        *_, draft = self.start_batch([{'name': 'later', 'request': 'Edit again.'}])
+        later, = json.loads(draft.read_text())['resolved']
+        self.assertEqual((later['branch'], later['test_command'], later['manual']), ('feat/new/later', 'make new', False))
+
+    def test_broken_main_returns_to_menu_then_next_stage_recovers(self):
+        self.install()
+        pair = json.loads(self.binding.read_text())
+        self.stopped('--patch', json.dumps({'delegator': {'id': self.ids['main']}}))
+        db = self.db()
+        main = db['issues'][pair['main']]
+        for status, archived in [('failed', None), ('backlog', 'yesterday'), (None, None)]:
+            main['status'] = status
+            db['agents'][main['assignee_id']]['archived_at'] = archived
+            if not status:
+                del db['issues'][pair['main']]
+            self.db_path.write_text(json.dumps(db))
+            self.stopped()
+            self.assertEqual(self.db()['issues'].keys(), db['issues'].keys())
+            self.assertEqual(self.db()['agents'], db['agents'])
+            self.assertEqual(self.db()['issues'].get(pair['main']), db['issues'].get(pair['main']))
+            self.assertEqual(json.loads(self.binding.read_text()), pair)
+        self.propose(delegator={'id': self.ids['main']})
+        self.assertEqual(self.installer('confirm')['status'], 'retired')
+        main = self.db()['issues'][json.loads(self.binding.read_text())['main']]
+        self.assertNotEqual(main['id'], pair['main'])
+        self.assertEqual(main['assignee_id'], self.ids['main'])
+
+    def test_retarget_through_next_stage_keeps_dispatched_settings(self):
+        self.env.update(GIT_SSH_COMMAND=shlex.join(['sh', '-c', shlex.join(['git', 'upload-pack', str(self.remote)])]),
+                        GIT_SSH_VARIANT='ssh', GIT_ALLOW_PROTOCOL='file:ssh')
+        for folder in (self.installer_package, self.source / 'installation'):
+            with (folder / 'guardrails.py').open('a') as script:
+                script.write('\ndef equip(repo, config): pass\n')
+        ssh = 'git@github.com:Winfred666/cadrep.git'
+        https = 'https://github.com/Winfred666/cad-hycon.git'
+        dev = dict(name='dev', type='dev', scope='.', branch_prefix='feat/dev', test_command='make dev', questions=['Works?'])
+        exp = dict(dev, name='exp', type='exp', branch_prefix='exp', test_command='evaluate.py')
+        self.git(self.repo, 'remote', 'set-url', 'origin', ssh)
+        self.write_answers(dict(self.read_answers(), repository=ssh, directions=[dev, exp]))
+        self.install()
+        old, _, name, env, _ = self.start_batch([{'name': 'fix-dev', 'direction': 'dev', 'request': 'Fix dev.'}])
+        self.call(MULTICA, 'sop', 'run', name, 'hotpatch', env=env)
+        child, = [i for i in self.db()['issues'].values() if i.get('parent_issue_id') == old['id']]
+        directions = [dict(dev, name=d, scope=d + '/', branch_prefix='feat/' + d, test_command='make ' + d)
+                      for d in ('bench', 'docs')] + [exp]
+        self.git(self.repo, 'remote', 'set-url', 'origin', https)
+        self.stopped('--patch', json.dumps({'repository': https}))
+        self.propose(revise=True, repository=https, directions=directions)
+        self.assertEqual(len(self.db()['issues']), 3)
+        self.assertEqual(self.installer('confirm')['status'], 'retired')
+        issues = self.db()['issues']
+        new = issues[json.loads(self.binding.read_text())['main']]
+        self.assertEqual(issues[old['id']]['status'], 'cancelled')
+        self.assertNotEqual(old['id'], new['id'])
+        new_batch = {'source': config_ref(new), 'issues': [{'direction': d['name']} for d in directions]}
+        with patch.dict(os.environ, self.env, clear=True):
+            prior = feature_config(issues[child['id']])
+            self.assertEqual((prior['repository'], prior['direction'], prior['test_command']), (ssh, 'dev', 'make dev'))
+            for index, direction in enumerate(directions):
+                item = request_config(new_batch, index=index)
+                self.assertEqual(item['repository'], https)
+                for key in ('type', 'scope', 'test_command'):
+                    self.assertEqual(item[key], direction[key])
+
+    def test_dispatch_blocked_through_renewal_and_rollback(self):
+        hook = self.installer_package / 'project.py'
         hook.write_text("def install(repo, config):\n    (repo / 'pool').write_text(config['main_issue_id'])\n")
-        main, name, env, draft = self.bootstrap_with_pending_batch()
+        self.install()
+        main, _, name, env, draft = self.start_batch([{'name': 'pending', 'request': 'Preview'}])
         command = [MULTICA, 'sop', 'run', name]
-        with lock_installation(site.repo, site.ids['project'], switching=True):
-            blocked = site.call(*command, env=env, ok=False)
+        with lock_installation(self.repo, self.ids['project'], switching=True):
+            blocked = self.call(*command, env=env, ok=False)
             self.assertIn('Stage activation in progress', blocked.stdout)
-        site.call(*command, 'refresh', '--config-file', draft, env=env)
+        self.call(*command, 'refresh', '--config-file', draft, env=env)
         callback = {key: env[key] for key in ('MULTICA_ISSUE_ID', 'MULTICA_AGENT_ID', 'MULTICA_COMMENT_ID')}
         with hook.open('a') as script:
             script.write("    import os, subprocess\n"
@@ -128,92 +253,76 @@ class NextStageTests(unittest.TestCase):
                          "    if config.get('milestone') and not (repo / 'online').exists(): raise RuntimeError('Pool offline')\n")
         self.propose()
         before = self.git(self.source, 'rev-parse', 'HEAD')
-        self.assertIn('Pool offline', site.installer('confirm')['instruction'])
+        self.assertIn('Pool offline', self.installer('confirm')['instruction'])
         self.assertEqual(self.git(self.source, 'rev-parse', 'HEAD'), before)
-        self.assertEqual((site.repo / 'pool').read_text(), main['id'])
-        self.assertEqual(json.loads(site.call(*command, env=env).stdout)['status'], 'outer_decide')
-        candidates = site.db()['issues']
+        self.assertEqual((self.repo / 'pool').read_text(), main['id'])
+        self.assertEqual(json.loads(self.call(*command, env=env).stdout)['status'], 'outer_decide')
+        candidates = self.db()['issues']
         self.assertEqual(len(candidates), 4)
         self.assertFalse(any(row.get('duplicate_of') for row in candidates.values()))
-        (site.repo / 'online').touch()
-        self.assertEqual(site.installer('resume')['status'], 'retired')
-        self.assertEqual(candidates.keys(), site.db()['issues'].keys())
-        self.assertEqual((site.repo / 'attempts').read_text().count('Stage activation in progress'), 3)
-
-    def test_stock(self):
-        self.renew()
-
-    def test_diy_update(self):
-        self.renew(diy=True)
+        (self.repo / 'online').touch()
+        self.assertEqual(self.installer('resume')['status'], 'retired')
+        self.assertEqual(candidates.keys(), self.db()['issues'].keys())
+        self.assertEqual((self.repo / 'attempts').read_text().count('Stage activation in progress'), 3)
 
     def test_diy_conflict_and_resume(self):
-        self.renew(diy=True, conflict=True)
-
-    def renew(self, diy=False, conflict=False):
-        site = self.site
-        config = site.read_answers()
+        config = self.read_answers()
         guide = (self.source / GUIDE).read_text()
-        if diy:
-            config.update(delegation_sop='custom-dispatch', resource='preview-db')
-            config['directions'][0].update(test_command='make e2e', questions=['Does preview pass E2E?'])
-            site.write_answers(config)
-            (site.installer_package / 'project.py').write_text(
-                "def install(repo, config): (repo / 'preview').write_text(config['resource'] + config['main_issue_id'])\n")
-            (self.source / GUIDE).write_text(guide.replace('description: ', 'description: DIY '))
-            self.git(self.source, 'commit', '-am', 'Local installer rules')
-            (site.repo / 'message.txt').write_text('Uncommitted project edit')
-        site.install()
-        before = site.db()
+        config.update(delegation_sop='custom-dispatch', resource='preview-db')
+        config['directions'][0].update(test_command='make e2e', questions=['Does preview pass E2E?'])
+        self.write_answers(config)
+        (self.installer_package / 'project.py').write_text(
+            "def install(repo, config): (repo / 'preview').write_text(config['resource'] + config['main_issue_id'])\n")
+        (self.source / GUIDE).write_text(guide.replace('description: ', 'description: DIY '))
+        self.git(self.source, 'commit', '-am', 'Local installer rules')
+        (self.repo / 'message.txt').write_text('Uncommitted project edit')
+        self.install()
+        before = self.db()
         previous = json.loads(self.binding.read_text())
-        head = self.git(site.repo, 'rev-parse', 'HEAD')
-        if diy:
-            (self.skills / DEV / 'config.json').write_text('{"DEBUG": false, "local": true}')
-        if conflict:
-            (self.upstream / GUIDE).write_text(guide.replace('description: ', 'description: Published '))
-            self.git(self.upstream, 'commit', '-am', 'Update guidance')
-        draft = self.propose(revise=not diy)
-        self.assertEqual(site.read_answers(), config)
-        self.assertEqual(len(site.db()['issues']), 2)
-        result = site.installer('confirm')
-        if conflict:
-            self.assertEqual(result['status'], 'repair')
-            self.assertIn(str(GUIDE), next(iter(site.db()['wakeups'].values()))['instruction'])
-            self.assertEqual(json.loads(self.binding.read_text()), previous)
-            self.assertEqual(len(site.db()['issues']), 2)
-            self.assertIn('description: DIY ', (self.source / GUIDE).read_text())
-            self.assertNotIn('upstream release check', (self.skills / DEV / 'controller.py').read_text())
-            merge = self.binding.with_suffix('.merge')
-            (merge / GUIDE).write_text(guide.replace('description: ', 'description: DIY Published '))
-            self.git(merge, 'add', str(GUIDE))
-            with lock_installation(site.repo, site.ids['project']):
-                self.assertIn('installation is busy', site.installer('resume')['instruction'])
-                self.git(site.repo, 'commit', '--allow-empty', '-m', 'Publish approved experiment')
-                self.git(site.repo, 'push', 'origin', 'main')
-                head = self.git(site.repo, 'rev-parse', 'HEAD')
-            result = site.installer('resume')
-        self.assertEqual(result['status'], 'retired', result)
+        (self.skills / DEV / 'config.json').write_text('{"DEBUG": false, "local": true}')
+        (self.upstream / GUIDE).write_text(guide.replace('description: ', 'description: Published '))
+        self.git(self.upstream, 'commit', '-am', 'Update guidance')
+        draft = self.propose()
+        self.assertEqual(self.read_answers(), config)
+        self.assertEqual(len(self.db()['issues']), 2)
+        self.assertEqual(self.installer('confirm')['status'], 'repair')
+        self.assertIn(str(GUIDE), next(iter(self.db()['wakeups'].values()))['instruction'])
+        self.assertEqual(json.loads(self.binding.read_text()), previous)
+        self.assertEqual(len(self.db()['issues']), 2)
+        self.assertIn('description: DIY ', (self.source / GUIDE).read_text())
+        self.assertNotIn('upstream release check', (self.skills / DEV / 'controller.py').read_text())
+        merge = self.binding.with_suffix('.merge')
+        (merge / GUIDE).write_text(guide.replace('description: ', 'description: DIY Published '))
+        self.git(merge, 'add', str(GUIDE))
+        with lock_installation(self.repo, self.ids['project']):
+            self.assertIn('installation is busy', self.installer('resume')['instruction'])
+            self.git(self.repo, 'commit', '--allow-empty', '-m', 'Publish approved experiment')
+            self.git(self.repo, 'push', 'origin', 'main')
+            head = self.git(self.repo, 'rev-parse', 'HEAD')
+        self.assertEqual(self.installer('resume')['status'], 'retired')
         pair = json.loads(self.binding.read_text())
-        self.assertEqual(pair, json.loads(active_pair(self.source, site.ids['project']).read_text()))
-        self.assertEqual(self.git(site.repo, 'rev-parse', 'HEAD'), head)
-        issues = site.db()['issues']
+        self.assertEqual(pair, json.loads(active_pair(self.source, self.ids['project']).read_text()))
+        self.assertEqual(self.git(self.repo, 'rev-parse', 'HEAD'), head)
+        issues = self.db()['issues']
         self.assertEqual(len(issues), 4)
+        attachment, = issues[pair['install']]['attachments']
         for role in ('install', 'main'):
             old, new = issues[previous[role]], issues[pair[role]]
             self.assertEqual(old['duplicate_of']['id'], new['id'])
-            self.assertEqual(config_ref(new), dict(config_ref(old), issue_id=pair['install']))
+            self.assertNotEqual(config_ref(old)['attachment_id'], attachment['id'])
+            self.assertEqual(config_ref(new), dict(config_ref(old), issue_id=pair['install'], attachment_id=attachment['id']))
             self.assertEqual(new['assignee_id'], old['assignee_id'])
             for field, expected in draft[role].items():
                 self.assertEqual(new[field], expected)
                 self.assertEqual(old[field], before['issues'][old['id']][field])
-        self.assertEqual(site.installer()['next_step'], [])
-        site.ids['installer'] = pair['install']
-        self.assertEqual(site.installer()['status'], 'finished')
-        self.assertEqual(config_ref(issues[pair['install']], KEY)['workdir'], str(site.repo))
-        self.assertEqual(site.read_answers()['milestone'], STAGE)
-        self.assertEqual(site.read_answers()['directions'], config['directions'])
+        self.assertEqual(self.installer()['next_step'], [])
+        self.ids['installer'] = pair['install']
+        self.menu(self.installer())
+        self.assertEqual(config_ref(issues[pair['install']], KEY)['workdir'], str(self.repo))
+        self.assertEqual(self.read_answers()['milestone'], STAGE)
+        self.assertEqual(self.read_answers()['directions'], config['directions'])
         self.assertIn('upstream release check', (self.skills / DEV / 'controller.py').read_text())
-        if diy:
-            self.assertIn('DIY Published ' if conflict else 'DIY ', (site.installer_package / 'SKILL.md').read_text())
-            self.assertEqual((site.repo / 'preview').read_text(), 'preview-db' + pair['main'])
-            self.assertEqual((site.repo / 'message.txt').read_text(), 'Uncommitted project edit')
-            self.assertTrue(json.loads((self.skills / DEV / 'config.json').read_text())['local'])
+        self.assertIn('DIY Published ', (self.installer_package / 'SKILL.md').read_text())
+        self.assertEqual((self.repo / 'preview').read_text(), 'preview-db' + pair['main'])
+        self.assertEqual((self.repo / 'message.txt').read_text(), 'Uncommitted project edit')
+        self.assertTrue(json.loads((self.skills / DEV / 'config.json').read_text())['local'])
