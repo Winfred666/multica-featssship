@@ -7,8 +7,7 @@ from sop import Option, Parameter, State, Workflow
 
 CACHE_VIEW = False
 
-from install import ROLE_DEFAULTS, activate, create_main, defaults, deploy, installed_main, managed_servers
-from role_tools import runtime_path
+from install import activate, create_main, defaults, deploy, installed_main, provisioning_path
 import stage
 import uninstall
 from upgrade import checkouts, sync
@@ -61,15 +60,16 @@ def outer_owner(context):
 
 def publish(args, context):
     patch = json.loads(args.patch)
+    previous = {}
     if 'stage' in context['state']:
         config = stage.publish(context, patch)
+        previous = stage.previous_settings(context['issue'])
     else:
         ref = context['reference']
         config = merge_patch(read_config(ref, context['issue']), patch)
         write_config(context, ref, config, context['state'].get('change_request', 'Installation settings.'))
         link_config(context['issue_id'], ref)
-    managed = any(managed_servers(role, config.get(role, {})) for role in ROLE_DEFAULTS)
-    context['state']['runtime_path'] = runtime_path() if managed else None
+    context['state']['runtime_path'] = provisioning_path(context['issue'], config, previous)
     if context['issue']['status'] == 'done':
         cli('issue', 'status', context['issue_id'], 'in_progress', '--no-start')
     return {'this_round_reply_guidance': 'End this turn silently.'}

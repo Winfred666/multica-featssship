@@ -15,6 +15,11 @@ def available_settings(issue, reference):
         return {}
 
 
+def previous_settings(issue):
+    ref = config_ref(issue) or {}
+    return available_settings(issue, ref) if ref.get('attachment_id') else {}
+
+
 def start(args, context):
     """```dot
     digraph next_stage { originals -> draft [label="Copy issue text and effective settings"]; }
@@ -130,8 +135,7 @@ def advance(args, context):
     history = [*state.get('history', []), dict(install=context['issue_id'], main=stage['previous'])]
     try:
         if not stage.get('activated'):
-            ref = config_ref(context['issue']) or {}
-            context['previous'] = available_settings(context['issue'], ref) if ref.get('attachment_id') else {}
+            context['previous'] = previous_settings(context['issue'])
             with sync(context, lambda: successors(context)) as (issue, main, undo):
                 activate(context, issue, main)
                 undo.callback(bind, context, context['issue'], stage['previous'])

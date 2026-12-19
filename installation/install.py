@@ -10,7 +10,7 @@ from featssship import (ROLE_IDS, active_pair, attachment, check_active, check_r
                         feature_branch, git, link_config, read_config, repo_root)
 from guardrails import equip
 from packages import build, skill_name
-from role_tools import provision
+from role_tools import provision, runtime_path
 
 DUTIES = {'delegator': 'Draft and delegate features with the repository-local featssship skill and receive results. For human-approved experiments, run the MAIN integration handoff on the existing pair.',
           'developer': 'Own only development: implement, test, correct and submit via the selected repository-local workflow. In experiments, answer the addressed development questionnaire when finished; do not run the Reviewer SoP.',
@@ -87,34 +87,32 @@ def validate(config):
 
 
 def managed_servers(role, settings):
-    defaults = ROLE_DEFAULTS[role]['mcp_config']['mcpServers']
-    servers = settings.get('mcp_config', ROLE_DEFAULTS[role]['mcp_config']).get('mcpServers', {})
-    return {k: v for k, v in defaults.items() if servers.get(k) == v}
+    defaults = ROLE_DEFAULTS.get(role, {}).get('mcp_config', {})
+    requested = settings.get('mcp_config', defaults).get('mcpServers', {})
+    return {k: v for k, v in defaults.get('mcpServers', {}).items() if requested.get(k) == v}
+
+
+def missing_servers(role, settings, existing):
+    servers = managed_servers(role, settings)
+    if not servers or not existing:
+        return servers
+    if existing.get('mcp_config_redacted'):
+        return {}
+    saved = (existing.get('mcp_config') or {}).get('mcpServers', {})
+    assigned = {s['name'] for s in cli('agent', 'mcp', 'list', existing['id'])}
+    return {name: spec for name, spec in servers.items() if name not in saved and name not in assigned}
 
 
 def role_tools(role, settings, issue, existing=None):
-    requested = settings.get('mcp_config', ROLE_DEFAULTS[role]['mcp_config'])
-    servers = requested.get('mcpServers', {})
-    managed = managed_servers(role, settings)
-    if not managed:
-        return requested
-    if existing:
-        assigned = {s['name'] for s in cli('agent', 'mcp', 'list', existing['id'])}
-        saved = existing.get('mcp_config') or {}
-        servers = saved.get('mcpServers', {})
-        managed = {k: v for k, v in managed.items() if k == 'codegraph' or (k not in assigned and servers.get(k, v) == v)}
+    missing = missing_servers(role, settings, existing)
+    if not missing:
+        return None if existing else settings.get('mcp_config')
     runtime = (existing or settings)['runtime_id']
-    if managed and runtime != cli('agent', 'get', issue['assignee_id'])['runtime_id']:
+    if runtime != cli('agent', 'get', issue['assignee_id'])['runtime_id']:
         raise ValueError(f'{role}: cannot provision remote runtime {runtime} from the installer. Run on that runtime or supply an explicit MCP configuration.')
-    resolved = provision(repo_root(), managed, issue.get('runtime_path'))
-    if not existing:
-        return {**requested, 'mcpServers': servers | resolved}
-    if existing.get('mcp_config_redacted'):
-        return
-    resolved = {k: v for k, v in resolved.items() if k not in assigned and k not in servers}
-    if resolved:
-        payload = {**saved, 'mcpServers': resolved | servers}
-        cli('agent', 'update', existing['id'], '--mcp-config-stdin', input=json.dumps(payload))
+    resolved = provision(repo_root(), missing, issue.get('runtime_path'))
+    config = (existing or settings).get('mcp_config') or {}
+    return {**config, 'mcpServers': config.get('mcpServers', {}) | resolved}
 
 
 def live_agent(selected, issue, *, required=True):
@@ -127,23 +125,44 @@ def live_agent(selected, issue, *, required=True):
 
 
 def agent(role, settings, issue, existing):
-    if existing:
-        if role in ROLE_DEFAULTS:
-            role_tools(role, settings, issue, existing)
-        return existing['id']
     settings = ROLE_DEFAULTS.get(role, {}) | settings
-    words = ['agent', 'create', '--name', settings['name'], '--runtime-id', settings['runtime_id'],
-             '--model', settings['model'], '--instructions', settings.get('instructions', DUTIES[role])]
+    fields = {'model': settings.get('model'), 'instructions': settings.get('instructions', DUTIES[role])}
     if role in ROLE_DEFAULTS:
-        words += ['--description', DUTIES[role]]
-    payload = None
-    if 'mcp_config' in settings:
-        words.append('--mcp-config-stdin')
-        payload = json.dumps(role_tools(role, settings, issue) if role in ROLE_DEFAULTS else settings['mcp_config'])
+        fields['description'] = DUTIES[role]
     if settings.get('thinking_level'):
-        words += ['--thinking-level', settings['thinking_level']]
-    created = cli(*words, input=payload)
-    return live_agent(created['id'], issue)['id']
+        fields['thinking_level'] = settings['thinking_level']
+    tools = role_tools(role, settings, issue, existing)
+    if existing:
+        fields = {key: value for key, value in fields.items() if value and key in existing and not existing[key]}
+        if not fields and tools is None:
+            return existing['id']
+        words = ['agent', 'update', existing['id']]
+    else:
+        words = ['agent', 'create', '--name', settings['name'], '--runtime-id', settings['runtime_id']]
+    for key, value in fields.items():
+        words += ['--' + key.replace('_', '-'), value]
+    if tools is not None:
+        words.append('--mcp-config-stdin')
+    result = cli(*words, input=json.dumps(tools) if tools is not None else None)
+    return existing['id'] if existing else live_agent(result['id'], issue)['id']
+
+
+def existing_agents(issue, config, previous, *, overrides=frozenset(), keep=None):
+    selected = {role: config[role].get('id') for role in ROLE_IDS if role in config}
+    live = {uid: live_agent(uid, issue) for uid in overrides | set(selected.values()) if uid}
+    existing = {role: live.get(uid) for role, uid in selected.items()}
+    for role in selected:
+        key = ROLE_IDS[role]
+        if not existing[role] and previous.get(key) and config[role] == previous[role]:
+            existing[role] = live_agent(previous[key], issue, required=bool(keep))
+    return existing
+
+
+def provisioning_path(issue, config, previous):
+    roles = {role: config.get(role, {}) for role in ROLE_DEFAULTS}
+    existing = existing_agents(issue, roles, previous)
+    if any(missing_servers(role, settings, existing[role]) for role, settings in roles.items()):
+        return runtime_path()
 
 
 def resolve_roles(context, config, previous, *, keep=None):
@@ -152,12 +171,7 @@ def resolve_roles(context, config, previous, *, keep=None):
     check_repo(repo, config, parent=True)
     issue['runtime_path'] = context['state'].get('runtime_path')
     overrides = {d['developer_id'] for d in config['directions'] if 'developer_id' in d}
-    selected = {role: config[role].get('id') for role in ROLE_IDS}
-    live = {uid: live_agent(uid, issue) for uid in overrides | set(selected.values()) if uid}
-    existing = {role: live.get(uid) for role, uid in selected.items()}
-    for role, key in ROLE_IDS.items():
-        if not existing[role] and previous.get(key) and config[role] == previous[role]:
-            existing[role] = live_agent(previous[key], issue, required=bool(keep))
+    existing = existing_agents(issue, config, previous, overrides=overrides, keep=keep)
     main, developer, reviewer = ((existing[role] or {}).get('id') for role in ROLE_IDS)
     if reviewer and reviewer in overrides | {main, developer}:
         raise ValueError('Select distinct MAIN and Reviewer agents, and distinct Developer and Reviewer agents.')
@@ -165,7 +179,10 @@ def resolve_roles(context, config, previous, *, keep=None):
         if any(not existing[role] or existing[role]['id'] != keep[key] for role, key in ROLE_IDS.items()):
             raise ValueError('The configuration changes the installed roles.')
         return keep
-    roles = {key: agent(role, config[role], issue, existing[role]) for role, key in ROLE_IDS.items()}
+    roles = {ROLE_IDS['delegator']: main} if main and main == developer else {}
+    for role, key in ROLE_IDS.items():
+        if key not in roles:
+            roles[key] = agent(role, config[role], issue, existing[role])
     if 'codegraph' not in managed_servers('developer', config['developer']) and git(
             repo, 'config', '--local', '--default', '', '--get', 'featssship.codegraph'):
         git(repo, 'config', '--local', '--unset', 'featssship.codegraph')
