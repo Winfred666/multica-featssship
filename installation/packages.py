@@ -45,7 +45,7 @@ def build(role, destination, *, name=None):
         shutil.copyfile(SOURCE, destination / POLICY)
         versions = [policy_revision(), *published_blobs()]
         (destination / POLICY).with_suffix('.rev').write_text('\n'.join(versions) + '\n')
-        for filename in ('install.py', 'packages.py', 'role_tools.py', 'guardrails.py', 'stage.py', 'upgrade.py', 'uninstall.py'):
+        for filename in ('install.py', 'packages.py', 'role_tools.py', 'guardrails.py', 'stage.py', 'upgrade.py', 'uninstall.py', 'public_score.py'):
             shutil.copyfile(source / filename, destination / filename)
         if (ROOT.parent / '.git').exists():
             (destination / 'source.json').write_text(json.dumps({'path': str(ROOT.parent)}))
@@ -59,6 +59,9 @@ def build(role, destination, *, name=None):
     elif role == 'feature':
         shutil.copyfile(source / 'integration.py', destination / 'integration.py')
     elif role == 'split-feature':
+        shutil.copyfile(ROOT / 'public_score.py', destination / 'public_score.py')
+        with (destination / 'controller.py').open('a') as controller:
+            controller.write('\nfrom public_score import evaluate\n')
         for filename in ('score.py', 'adoption.py'):
             shutil.copyfile(source / filename, destination / filename)
     for filename in (*ENGINE_FILES, 'DEBUG.md', 'entry.py', 'commit_report.py', 'installation.json'):

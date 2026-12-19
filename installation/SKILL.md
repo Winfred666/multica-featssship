@@ -9,7 +9,7 @@ from the shared MAIN checkout outside Multica task workspaces. Add `--thread <UU
 on comments. Keep the featssship source in a separate persistent Git checkout.
 
 In `edit`, use `publish --patch '<JSON>'` to propose changes to
-`featssship-config.json`. Set the repository, live role IDs or creation settings
+`featssship-config.json` attachment. Set the repository, live role IDs or creation settings
 and full directions list with scope, checks and review questions. Exclude secrets
 and hidden data. Only a human confirms MAIN creation or requests edits.
 

@@ -5,11 +5,11 @@ MAIN delegates; Developer implements and tests; Reviewer reviews and ships.
 ## Install
 
 Requires Python 3.11+, Git and authenticated `multica` with `sop run` support.
-Assign an Install issue in the target project. Give the installer the target
-repository, directions and known role IDs. Review `featssship-config.json` and
-choose `confirm` or `request_edit`. Confirmation checks the checkout and live
-agents, creates MAIN, subscribes CEO and installs local skills. MAIN and
-Developer may share an agent. Reviewer must be distinct from both.
+Assign an Install issue with the target repository, directions and known role IDs.
+Review its `featssship-config.json` attachment and choose `confirm` or `request_edit`.
+Confirmation installs local skills, creates MAIN and subscribes CEO. Install and
+MAIN share the attachment by ID. MAIN and Developer may share an agent.
+Reviewer must be distinct from both.
 
 ### Role tools
 
@@ -40,7 +40,8 @@ untouched: verify server names with a member and check the agent's live tools.
 Use two separate persistent Git checkouts outside Multica task workspaces,
 one for featssship source and one for target MAIN. This also applies when
 installing featssship for itself. Keep MAIN on its configured parent branch.
-Give both runtimes access to the same paths across issues.
+Keep both paths accessible. GitHub projects need `python3.11` on PATH so the
+shared source checkout can check installed workflows locally before each push.
 
 ```bash
 cd /persistent/source/installation
@@ -90,10 +91,10 @@ from the active shared target root.
 #### Update
 
 `multica sop run multica-featssship-installation update` merges featssship
-`upstream/main` (or `origin/main`) and applies the current `featssship-config.json`
-immediately. Append `--patch '{"manual":false}'` to change a setting. MAIN, role
-IDs, child worktrees and local `config.json` files stay in place. An unusable
-MAIN or incompatible edit returns you to the menu for [next_stage](#next-stage).
+`upstream/main` (or `origin/main`) and applies Install’s latest settings attachment.
+Append `--patch '{"manual":false}'` to revise settings. MAIN, role IDs, child
+worktrees and local `config.json` files stay in place. Use [next_stage](#next-stage)
+if MAIN is unusable or the edit is incompatible.
 
 #### Next stage
 
@@ -203,9 +204,8 @@ The batch item's `developer_id` takes precedence over the direction's
 ### Split experiments
 
 Set `directions[].type` to `exp` for experiments or `dev` for shipping (the default).
-Both types can share one installation and batch. Direction names, scopes and review
-questions still apply. For exp directions, `test_command: "evaluate.py"` names the canonical private
-score script rather than a public shell test.
+For EXP, set `test_command` to `evaluate.py` for [private evaluation](docs/workflow.md#private-evaluation-boundary)
+or a scorer such as `make grid` for trusted public code only.
 
 MAIN creates one Reviewer `exp` issue per named variant. Reviewer prepares a
 Developer child. Developer commits on the prepared branch and answers the native
@@ -225,10 +225,6 @@ main before closing both issues. **Rework** sends the same pair back for a
 revision and fresh approval. **Cancel** closes both without publication.
 Only MAIN integrates. [Retry a failed publication](docs/workflow.md#split-experiment-flow)
 without repeating measurement or creating a DEV issue.
-
-Real evaluation code/data and a dedicated Unix-account boundary must be supplied
-before scoring. Different agent IDs or folders are not isolation. See the
-[private evaluation contract](docs/workflow.md#private-evaluation-boundary).
 
 感谢 [LINUX DO](https://linux.do/) 社区的支持。
 

@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 import shlex
+import subprocess
 import sys
 
 from featssship import (ROLE_IDS, active_pair, attachment, check_active, check_repo, cli, config_ref, exclude_local,
@@ -57,6 +58,8 @@ def validate(config):
         if not isinstance(data.get(key), str) or not data[key].strip():
             raise ValueError(key + ' is required; fill the installation config before confirming.')
     required(config, 'repository')
+    if 'verify_command' in config:
+        required(config, 'verify_command')
     if not isinstance(config.get('directions'), list) or not config['directions']:
         raise ValueError('Configure at least one direction.')
     names = set()
@@ -246,7 +249,8 @@ def bundles(project_id, config):
 
 
 def deploy(config, issue, root, *, installer=None):
-    hooks = project_hooks(config, installer or Path(__file__).parent)
+    installation = installer or Path(__file__).parent
+    hooks = project_hooks(config, installation)
     repo = repo_root()
     check_repo(repo, config, parent=True)
     project = cli('project', 'get', issue['project_id'])
@@ -255,13 +259,19 @@ def deploy(config, issue, root, *, installer=None):
     if root.get('assignee_type') != 'agent':
         raise ValueError('The MAIN root must be assigned to a MAIN agent.')
     exclude_local(repo)
-    equip(repo, config)
     workflows = bundles(issue['project_id'], config)
     command_name = workflows['delegation'][1]
+    skills = [installation]
     for role, (folder, name) in workflows.items():
-        build(role, repo / '.agents/skills' / folder, name=name if role == 'delegation' else None)
+        skills.append(build(role, repo / '.agents/skills' / folder, name=name if role == 'delegation' else None))
+    settings = dict(config, install_issue_id=issue.get('id'), main_issue_id=root['id'])
+    if command := config.get('verify_command'):
+        result = subprocess.run(shlex.split(command), cwd=repo, input=json.dumps(settings), text=True, capture_output=True)
+        if result.returncode:
+            raise ValueError(f'Project verification failed (exit {result.returncode}). No guardrails published.')
+    equip(repo, dict(config, skills=skills))
     if hooks:
-        hooks.install(repo, dict(config, install_issue_id=issue.get('id'), main_issue_id=root['id']))
+        hooks.install(repo, settings)
         if not installer and not config.get('preserve_main_content') and hasattr(hooks, 'main_description'):
             cli('issue', 'update', root['id'], '--description-stdin', '--no-start',
                 input=hooks.main_description(root.get('description'), config))

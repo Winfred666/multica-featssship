@@ -1,6 +1,7 @@
 """Install the shared staged policy and publish only repository guardrails."""
 from hashlib import sha256
 from importlib.util import find_spec
+import json
 import os
 from pathlib import Path
 import re
@@ -27,6 +28,8 @@ MAKE_PIN = b' || { echo "See https://github.com/Winfred666/multica-featssship/bl
 
 
 def published_base():
+    if not (ROOT.parent / '.git').exists():
+        return ''
     remote = 'upstream' if 'upstream' in git(ROOT.parent, 'remote').splitlines() else 'origin'
     base = run(['git', 'merge-base', 'HEAD', f'refs/remotes/{remote}/main'], cwd=ROOT.parent, capture_output=True, text=True)
     return base.stdout.strip() if not base.returncode else ''
@@ -117,7 +120,28 @@ def policy_python():
     return python
 
 
-def activate(repo, managed, active, project):
+def public_templates(ignore):
+    return re.findall(rb'(?m)^!((?:[^\r\n]*/)?\.env\.[\w.-]+)\r?$', ignore)
+
+
+def project_policy(repo):
+    policy = SOURCE.read_bytes()
+    ignore = repo / '.gitignore'
+    paths = []
+    for template in public_templates(ignore.read_bytes() if ignore.is_file() else b''):
+        pattern = template.decode()
+        prefix = '(.*/)?' if '/' not in pattern or pattern.startswith('**/') else ''
+        paths.append(prefix + re.escape(pattern.removeprefix('**/').removeprefix('/')))
+    if not paths:
+        return policy
+    condition = b'PRIVATE_FILE.fullmatch(path.name)'
+    if policy.count(condition) != 1:
+        raise ValueError('Cannot apply project public templates to the staged policy.')
+    allowed = repr('|'.join(paths)).encode()
+    return policy.replace(condition, b'(' + condition + b' and not re.fullmatch(' + allowed + b', str(path)))')
+
+
+def activate(repo, managed, active, project, skills=()):
     entries = git(repo, 'worktree', 'list', '--porcelain', '-z').split('\0')
     paths = (Path(entry[9:]) for entry in entries if entry.startswith('worktree '))
     trees = [path for path in paths if path.is_dir()]
@@ -127,12 +151,20 @@ def activate(repo, managed, active, project):
         if path != str(managed) and (scope == 'worktree' or path != active):
             raise ValueError('A checkout has a separate core.hooksPath. Reconcile its hooks before installing guardrails.')
     python = policy_python()
-    write(managed / 'policy.py', SOURCE.read_bytes())
+    write(managed / 'policy.py', project_policy(repo))
     forward = f'#!/bin/sh\nhook={shlex.quote(active)}/"${{0##*/}}"\n'
+    delegate = 'if test -x "$hook"; then exec "$hook" "$@"; fi\n'
     if project.exists():
         for path in project.iterdir():
             if path.name != 'pre-commit' and path.is_file() and os.access(path, os.X_OK) and not path.name.endswith('.sample'):
-                write(managed / path.name, (forward + 'if test -x "$hook"; then exec "$hook" "$@"; fi\n').encode(), True)
+                write(managed / path.name, (forward + delegate).encode(), True)
+    if (repo / 'installation/release.py').is_file() and (repo / 'delegation/normal/dev-rev/controller.py').is_file():
+        write(managed / 'pre-push', (forward + 'exec python3 installation/release.py --pre-push "$hook" "$@"\n').encode(), True)
+    elif skills:
+        origin = skills[0] / 'source.json'
+        source = Path(json.loads(origin.read_text())['path']) / 'installation' if origin.is_file() else skills[0]
+        check = shlex.join(['python3', str(source / 'release.py'), '--installed', *map(str, skills)])
+        write(managed / 'pre-push', (forward + check + ' </dev/null || exit 1\n' + delegate).encode(), True)
     check = '"$python" -I "$policy"'
     command = forward + f'''python={shlex.quote(str(python))}
 policy={shlex.quote(str(managed / 'policy.py'))}
@@ -161,13 +193,18 @@ exec {check}
 def additions(repo):
     ignore = repo / '.gitignore'
     existing = ignore.read_bytes() if ignore.exists() else b''
+    original = existing
+    if public_templates(existing):
+        existing = b'.env.*\n' + re.sub(rb'(?m)^\.env\.\*\r?(?:\n|$)', b'', existing)
     patterns = set(existing.splitlines())
     missing = [rule for rule in IGNORES if rule.encode() not in patterns]
     changes = {}
     if missing:
         if existing and not existing.endswith(b'\n'):
             existing += b'\n'
-        changes['.gitignore'] = existing + ('\n'.join(missing) + '\n').encode()
+        existing += ('\n'.join(missing) + '\n').encode()
+    if original != existing:
+        changes['.gitignore'] = existing
     make = repo / 'Makefile'
     current = make.read_bytes() if make.is_file() else b''
     target = repo / POLICY
@@ -225,7 +262,7 @@ def equip(repo, config):
     pending = git(repo, 'config', '--local', '--default', '', '--get', 'featssship.pendingGuardrails')
     if base != head and (changes or head != pending or git(repo, 'rev-parse', 'HEAD^') != base):
         raise ValueError('Synchronize the parent checkout with the configured remote before installation.')
-    activate(repo, managed, active, project)
+    activate(repo, managed, active, project, config.get('skills', ()))
     if changes:
         for name, content in changes.items():
             write(repo / name, content)

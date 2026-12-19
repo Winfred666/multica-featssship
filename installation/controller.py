@@ -13,8 +13,10 @@ import stage
 import uninstall
 from upgrade import checkouts, sync
 
-PROMPT = ('Edit featssship-config.json with publish --patch. Objects merge, arrays replace and null removes a field. '
-          'Use the target Git URL and supply each direction’s scope, questions and test_command (evaluate.py for exp). '
+PROMPT = ('Revise the shared featssship-config.json attachment with publish --patch. Objects merge, arrays replace and null removes a field. '
+          'Supply the Git URL and each direction’s scope, questions and test_command. For exp use evaluate.py '
+          'for private evaluation or a trusted public scorer that ends stdout with a JSON object containing only a numeric score field. '
+          'Optional verify_command reads settings as JSON on stdin and must pass before guardrails are published. '
           'Set role.id to reuse a live agent or remove it to create one. Reviewer must be distinct from MAIN and Developer. '
           'Use mcp_config: {} to opt out of default tools. Keep secrets and private experiments out of this attachment. '
           'Confirmation installs tools and workflows, pushes changed GitHub lint rules and creates MAIN.')
