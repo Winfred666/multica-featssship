@@ -37,10 +37,13 @@ ROLE_DEFAULTS = {
 def defaults(issue):
     source = cli('agent', 'get', issue['assignee_id'])
     settings = {key: source.get(key, '') for key in ('runtime_id', 'model', 'thinking_level')}
+    minimal = ('Every addition necessary for the request? Reject obsolete code/stale tests, '
+               'unnecessary hard-coded tests, deleted-behavior tests, unrequested documentation, '
+               'active-development legacy paths/compatibility fallbacks/safety backups/migrations.')
     return {'repository': '', 'parent_branch': 'main', 'manual': True,
             'review_question_profiles': {
-                'minimal': 'What can be removed while still meeting the request and preserving existing behavior?',
-                'simplify': 'Which paths or concepts became simpler, and what evidence shows behavior is unchanged?'},
+                'minimal': minimal,
+                'simplify': minimal + ' Require full-diff line counts (deletions>additions). Reject unrelated churn.'},
             **{role: {'name': 'Featssship ' + label, **settings, **ROLE_DEFAULTS.get(role, {})}
                for role, label in (('delegator', 'Delegator'), ('developer', 'Developer'), ('reviewer', 'Reviewer'))},
             'directions': [{'name': 'main', 'type': 'dev', 'scope': '.', 'questions': [],
