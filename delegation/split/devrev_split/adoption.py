@@ -1,5 +1,5 @@
 """MAIN publishes the measured change. Both outcomes reuse dev-rev's owned worktree cleanup."""
-from contextlib import chdir
+import os
 from pathlib import Path
 import sys
 
@@ -53,25 +53,25 @@ def finish(args, context):
     ```"""
     import shipping
 
-    state = context['state']
+    state, cwd = context['state'], Path.cwd()
     child = cli('issue', 'get', state['developer_issue_id'])
     status = 'done' if args.event == 'integrate' else 'cancelled'
     if state.get('closing') == status and not Path(state['worktree']).exists():
         cli('issue', 'status', child['id'], status)
         return {'this_round_reply_guidance': 'End this turn silently.'}
     delivery = {**context, 'issue_id': child['id'], 'issue': child}
-    with chdir(Path.cwd()):
+    try:
         tree = shipping.shared_repo(delivery)
         if str(tree) != state['worktree'] or git(tree, 'rev-parse', 'HEAD') != state['commit']:
             raise ValueError('Preserve the worktree and restore the exact measured candidate.')
-    if args.event == 'integrate':
-        commit = publish(context)
-    else:
-        commit = None
-        delivery['state'] = dict(state, cancel_reason='Human cancelled the experiment.')
-    cli('issue', 'update', context['issue_id'], '--status', status, '--no-start')
-    state['closing'] = status
-    context['save_state']()
-    with chdir(Path.cwd()):
+        os.chdir(cwd)
+        commit = publish(context) if status == 'done' else None
+        if status == 'cancelled':
+            delivery['state'] = dict(state, cancel_reason='Human cancelled the experiment.')
+        cli('issue', 'update', context['issue_id'], '--status', status, '--no-start')
+        state['closing'] = status
+        context['save_state']()
         shipping.finish(delivery, integrated=commit, published=True)
+    finally:
+        os.chdir(cwd)
     return {'this_round_reply_guidance': 'End this turn silently.'}
