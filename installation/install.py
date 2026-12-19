@@ -206,16 +206,14 @@ def create_main(context, config):
 
 def bind(context, issue, main_id):
     repo, source = context['repo'], context['source']
-    if not source:
-        return
     path = active_pair(repo, issue['project_id'])
     path.parent.mkdir(parents=True, exist_ok=True)
-    link = active_pair(source, issue['project_id'])
-    if link.resolve() != path:
+    link = active_pair(source, issue['project_id']) if source else None
+    if link and link.resolve() != path:
         link.parent.mkdir(parents=True, exist_ok=True)
         link.symlink_to(path)
     temporary = path.with_suffix('.tmp')
-    temporary.write_text(json.dumps(dict(install=issue['id'], main=main_id, target=str(repo), source=str(source))))
+    temporary.write_text(json.dumps(dict(install=issue['id'], main=main_id, target=str(repo), source=str(source) if source else None)))
     temporary.replace(path)
 
 

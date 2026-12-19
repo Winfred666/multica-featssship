@@ -72,7 +72,7 @@ class NextStageTests(WorkflowFixture):
 
     def menu(self, result):
         self.assertEqual(result['status'], 'finished', result)
-        self.assertEqual([step['command'].split()[4] for step in result['next_step']], ['update', 'next_stage'])
+        self.assertEqual([step['command'].split()[4] for step in result['next_step']], ['update', 'next_stage', 'uninstall'])
 
     def stopped(self, *args):
         result = self.installer('update', *args)
@@ -315,7 +315,7 @@ class NextStageTests(WorkflowFixture):
             for field, expected in draft[role].items():
                 self.assertEqual(new[field], expected)
                 self.assertEqual(old[field], before['issues'][old['id']][field])
-        self.assertEqual(self.installer()['next_step'], [])
+        self.assertEqual([step['command'].split()[4] for step in self.installer()['next_step']], ['uninstall'])
         self.ids['installer'] = pair['install']
         self.menu(self.installer())
         self.assertEqual(config_ref(issues[pair['install']], KEY)['workdir'], str(self.repo))

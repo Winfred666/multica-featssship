@@ -3,13 +3,14 @@ import json
 
 from featssship import attachment, check_active, cli, link_config, merge_patch, read_config
 from thread import deliver_handoff as artifacts, handoff_on_save, reply_parent, write_config
-from sop import Completed, Option, Parameter, State, Workflow
+from sop import Option, Parameter, State, Workflow
 
 CACHE_VIEW = False
 
 from install import ROLE_DEFAULTS, activate, create_main, defaults, deploy, installed_main, managed_servers
 from role_tools import runtime_path
 import stage
+import uninstall
 from upgrade import checkouts, sync
 
 PROMPT = ('Edit featssship-config.json with publish --patch. Objects merge, arrays replace and null removes a field. '
@@ -21,10 +22,18 @@ PROMPT = ('Edit featssship-config.json with publish --patch. Objects merge, arra
 
 def observed(context):
     issue = cli('issue', 'get', context['issue_id'])
-    if issue.get('duplicate_of') or issue['status'] == 'cancelled' or issue.get('status_category') == 'closed':
-        raise Completed(RETIRED, target='retired')
+    state = context['state']
+    if 'workdir' in state:
+        state.setdefault('target', state['workdir'])
     if issue['workspace_id'] != context['workspace_id'] or issue.get('assignee_id') != context['agent_id']:
         raise context['error']('wrong_agent', 'Use the assigned installation issue and installer identity.')
+    context['issue'] = issue
+    if context['phase'] == 'uninstall':
+        return
+    context['retire_only'] = uninstall.inactive(issue, state)
+    if context['retire_only']:
+        state.setdefault('target', None)
+        return
     if context['phase'] != 'finished':
         checkouts(context)
     if issue.get('project_id') and not context['state'].get('stage', {}).get('activated'):
@@ -42,6 +51,8 @@ def view(context):
 
 
 def outer_owner(context):
+    if context.get('retire_only'):
+        return None
     return {'issue_id': context['issue_id'], 'thread': reply_parent(context),
             'id': None, 'content': '/note'}
 
@@ -86,7 +97,8 @@ def confirm(args, context):
     return {'phase': 'finished', 'this_round_reply_guidance': 'End this turn silently.'}
 
 
-MENU = 'Use update to sync upstream and apply compatible settings in place. Use next_stage to replace or recover MAIN.'
+MENU = ('Use update to sync upstream and apply compatible settings in place. Use next_stage to replace or recover MAIN. '
+        'Use uninstall to retire the installation.')
 
 
 def menu(context):
@@ -114,30 +126,46 @@ def update(args, context):
         context['notice'] = f'Update stopped. {error} Use next_stage to recover or replace MAIN.'
 
 
-RETIRED = 'This installation is closed. End this turn silently.'
+RETIRED = 'This installation is inactive. Use uninstall to check and retire its local resources and issues.'
+
+
+def choices(context):
+    if context.get('retire_only'):
+        return ['uninstall']
+    phase = context['phase']
+    return [name for name in workflow.adjacency[phase] if name != 'uninstall' or phase == 'finished']
+
+
+def active(render):
+    return lambda context: {'instruction': RETIRED} if context.get('retire_only') else render(context)
 
 
 workflow = Workflow(
-    State('edit', PROMPT, initial=True, precheck=observed, view=view,
+    State('edit', PROMPT, initial=True, precheck=observed, view=active(view), options=choices,
           preview='Draft {reference}; requested changes: {change_request}.'),
     Option('publish', 'Publish the draft for outer confirmation.', publish,
            params=(Parameter('--patch', 'JSON merge patch for the settings to change'),)),
-    State('outer_decide', 'Confirm configuration.', view=stage.review, preview='Confirm the published draft.',
+    State('outer_decide', 'Confirm configuration.', view=active(stage.review), options=choices, preview='Confirm the published draft.',
           precheck=observed, owner=outer_owner),
     Option('confirm', 'confirm', confirm),
     Option('request_edit', 'edit', request_edit,
            params=(Parameter('--change-request', 'Changes to make to the configuration'),)),
-    State('finished', MENU, precheck=observed, view=menu, preview=MENU),
+    State('finished', MENU, precheck=observed, view=active(menu), options=choices, preview=MENU),
     Option('update', 'Sync upstream and apply settings to the current MAIN.', update,
            params=(Parameter('--patch', 'Optional JSON merge patch', required=False),)),
     Option('next_stage', 'Draft the next Install and MAIN pair from the current installation.', stage.start,
            params=(Parameter('--stage', 'Free-form stage name'),)),
-    State('stage_edit', 'Draft the successor pair.', precheck=observed, view=stage.view,
+    State('stage_edit', 'Draft the successor pair.', precheck=observed, view=active(stage.view), options=choices,
           preview='Tailor both titles, descriptions and settings from the current pair.'),
-    State('repair', 'Repair the confirmed stage.', precheck=observed, view=stage.repair,
+    State('repair', 'Repair the confirmed stage.', precheck=observed, view=active(stage.repair), options=choices,
           preview='Resolve the reported error and resume the confirmed stage.'),
     Option('resume', 'Resume the confirmed stage after repair.', stage.advance),
-    State('retired', RETIRED),
+    State('retired', RETIRED, precheck=observed),
+    State('uninstall', 'Retire this Install and its MAIN.', precheck=observed, view=uninstall.view,
+          preview='Check the saved checkout and issue IDs before removing the installation.'),
+    Option('remove', 'Delete the owned checkout and mark the saved issues done.', uninstall.remove,
+           params=(Parameter('--state', 'Only for a legacy pair without saved installer state: JSON with workdir and main_issue_id.', required=False),)),
+    State('uninstalled', 'This installation has been removed.'),
     edges=(
         ('edit', 'publish'), ('publish', 'outer_decide'),
         ('outer_decide', 'confirm'), ('confirm', 'finished'), ('confirm', 'repair'), ('confirm', 'retired'),
@@ -145,6 +173,8 @@ workflow = Workflow(
         ('finished', 'update'), ('update', 'finished'),
         ('finished', 'next_stage'), ('next_stage', 'stage_edit'), ('stage_edit', 'publish'),
         ('repair', 'resume'), ('resume', 'repair'), ('resume', 'retired'),
+        ('finished', 'uninstall'), ('retired', 'uninstall'), ('edit', 'uninstall'), ('outer_decide', 'uninstall'),
+        ('stage_edit', 'uninstall'), ('repair', 'uninstall'), ('uninstall', 'remove'), ('remove', 'uninstalled'),
     ),
     params=(Parameter('--thread', 'Native trigger comment (optional)', required=False),),
 )

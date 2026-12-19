@@ -84,7 +84,8 @@ Use `git worktree list --porcelain` to match the assigned branch to
 
 ### Existing installations
 
-Run one of two actions from the shared target root on the active Install issue.
+On Install, choose `update`, `next_stage` or `uninstall`. Run the first two
+from the active shared target root.
 
 #### Update
 
@@ -108,6 +109,46 @@ syncs upstream, deploys a new Install and MAIN, then retires the originals.
 On a merge conflict, resolve the reported files in the indicated worktree and
 stage them with `git add`. From the target root, repeat `update` or use `resume`
 in stage repair to reuse the confirmed draft and saved issue IDs.
+
+#### Uninstall
+
+Run on the original installer host as the assigned installer. Use the **old
+Install ID**, including for unbound OKF-brain, superseded Pop!_OS RSI or
+cancelled Ding_FI. The separate featssship source can run the installer even
+when the target bundle is outdated or already gone:
+
+```bash
+cd /persistent/source
+export MULTICA_SOP_SKILL_ROOTS="$PWD"
+multica sop run multica-featssship-installation uninstall --issue INSTALL_ID
+```
+
+Check the saved target and MAIN ID. Back up anything you need, including
+uncommitted changes. **`remove` deletes the entire managed local checkout**,
+including its Git hooks and `.git/featsship/` worktrees.
+
+```bash
+multica sop run multica-featssship-installation remove --issue INSTALL_ID
+```
+
+For a legacy cancelled pair without installer metadata, first run the bare
+command with `--issue INSTALL_ID` to initialize it. Enter `uninstall`, then add
+`--state '{"workdir":"/original/target","main_issue_id":"MAIN_ID"}'` to `remove`.
+MAIN must link back to Install. The local pair record or legacy delegation
+`installation.json` must identify both issues. An installed skill alone does
+not prove ownership. A cancelled draft that never created MAIN can retire
+Install alone if a replacement owns the checkout. If ownership is unclear,
+stop and preserve the checkout. No project lookup or settings download is required.
+
+Removal checks Git ownership and refuses unrelated worktrees. A replacement
+pair keeps its shared checkout. Otherwise the installer checkpoints and renames
+the target and removes its source link. Before deleting the renamed tree, it
+records the installer host and parent directory identity. If deletion finishes
+but saving the result fails, retry `remove` from the separate source on that
+host with the same Install ID. A missing checkout alone is not proof of cleanup.
+The installer verifies both paths are absent before marking MAIN and Install
+`done`. The separate source, remote and external project hooks stay intact.
+Only `uninstalled` confirms completion.
 
 ## Shipping overview
 
