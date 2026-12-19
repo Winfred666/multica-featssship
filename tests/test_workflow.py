@@ -17,10 +17,22 @@ MULTICA = shutil.which('multica')
 sys.path.insert(0, str(ROOT / 'installation'))
 from install import defaults
 from unittest.mock import patch
-from featssship import CONFIG_KEY, config_ref, feature_branch, request_config
+from featssship import CONFIG_KEY, config_ref, delegation_config, feature_branch, request_config
 
 
 class BranchNamingTests(unittest.TestCase):
+    def test_subject_survives_refresh_without_profiles(self):
+        installed = {'directions': [{'name': 'ui', 'questions': ['Works?']}]}
+        batch = {'issues': [{'name': 'sort', 'title': 'Restore order: latest first'},
+                            {'name': 'badge', 'title': 'dev-rev-fix(old): Update badge'},
+                            {'name': 'show-history'}]}
+        draft = delegation_config(installed, batch, {}, 'main', 'thread')
+        expected = ['feat(ui): Restore order: latest first', 'fix(ui): Update badge', 'feat(ui): show history']
+        for key in ('issues', 'resolved'):
+            self.assertEqual([item['title'] for item in draft[key]], expected)
+        self.assertEqual(draft['resolved'][0]['questions'], ['Works?'])
+        self.assertEqual(delegation_config(installed, draft, {}, 'main', 'thread'), draft)
+
     def test_experiment_title_uses_resolved_direction_before_role(self):
         installed = {'directions': [{'name': 'base', 'type': 'exp'}],
                      'review_question_profiles': {'minimal': 'small?', 'simplify': 'less?'}}

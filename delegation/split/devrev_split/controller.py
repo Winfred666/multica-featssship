@@ -4,7 +4,7 @@ import re
 import shlex
 from pathlib import Path
 
-from featssship import (DELEGATION_KEY, check_main, check_repo, clean, cli, comment, config_ref,
+from featssship import (DELEGATION_KEY, check_main, check_repo, check_subject, clean, cli, comment, config_ref,
                        feature_config, git, index_worktree, link_config, mention, repo_root, run)
 from adoption import EVALUATION_KEY, finish
 from thread import deliver_handoff as artifacts, handoff_on_save, require_member_answer
@@ -93,7 +93,7 @@ def prepare(args, context):
         requirements.append('Commit the pipeline required by the project.')
     if settings.get('visual_attachment') or settings.get('require_visual'):
         requirements.append('Link the required visual image to this issue.')
-    commit = shlex.join(['git', 'commit', '-m', title])
+    commit = shlex.join(['git', 'commit', '-m', binding['title']])
     description = (binding['request'] + '\n\nScope: ' + binding['scope'] + '\n\nVariant: ' + binding['name'] +
                    '\n\nDevelop the candidate/idea in ' + str(worktree) +
                    f'. Keep the prepared branch. Commit the finished candidate with `{commit}`. '
@@ -171,6 +171,7 @@ def submitted(args, context):
         raise ValueError('Complete and commit a candidate with actual changes before answering.')
     if state.get('previous_commit') and not git(repo, 'diff', '--name-only', state['previous_commit'], commit, '--'):
         raise ValueError('Revise the candidate before resubmitting it.')
+    check_subject(repo, binding, commit)
     child = cli('issue', 'get', state['developer_issue_id'])
     settings = binding.get('experiment', {})
     validate_pipeline(repo, commit, child, settings)

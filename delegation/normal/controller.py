@@ -1,6 +1,7 @@
 """MAIN drafts and dispatches shipping features."""
 import json
 from pathlib import Path
+import shlex
 import shutil
 
 from featssship import (DELEGATION_KEY, DISPATCH_KEY, check_repo, cli, config_ref, entry_command,
@@ -32,15 +33,22 @@ def hotpatch(args, context):
     patch = dict(context, state={'reply_parent': thread}, dispatch_key=DISPATCH_KEY + '.' + thread,
                  record={'thread': thread})
     batch = json.loads(Path(args.config_file).read_text()) if args.config_file else context['config']
-    config = batch_config(batch, patch, hotpatch=True)
-    validate_requests(config['resolved'], context['installed'])
     with dispatch_checkpoint(context, thread) as (pending, saved):
         if pending.get('thread') == thread and pending.get('items'):
             raise ValueError('Resume the approved batch instead of starting a hotpatch.')
         if saved:
-            if read_config(saved['reference'])['issues'] != config['issues']:
-                raise ValueError('Retry this hotpatch unchanged or use a new request thread.')
             patch['record'] = saved
+            original = read_config(saved['reference'])
+            patch['batch_source'] = original['source']
+            if original['source'] != config_ref(context['main']):
+                patch['installed'] = read_config(original['source'])
+        config = batch_config(batch, patch, hotpatch=True)
+        validate_requests(config['resolved'], patch['installed'])
+        if saved:
+            prior = batch_config(original, patch, hotpatch=True)
+            if prior['issues'] != config['issues']:
+                raise ValueError('Retry this hotpatch unchanged or use a new request thread.')
+            config = prior
         else:
             patch['record']['reference'] = delegation_ref(context['issue_id'])
             write_config(patch, patch['record']['reference'], config)
@@ -96,10 +104,8 @@ def dispatch_item(context, request, record, index):
         if config_ref(child, DELEGATION_KEY) and child['status'] != 'backlog':
             return
     branch = request['branch']
-    title = request.get('title') or request['name']
+    title = request['title']
     url = issue_link(request.get('github_issue'))
-    if url:
-        title = f'[{title}]({url})'
     if not record.get('issue_id'):
         child = cli('issue', 'create', '--title', title, '--description-stdin', '--parent', context['issue_id'],
                     '--project', context['main']['project_id'], '--assignee-id', request['developer_id'],
@@ -154,12 +160,14 @@ def dispatch_item(context, request, record, index):
     if record.get('remote_reserved'):
         cli('issue', 'metadata', 'set', child['id'], '--key', 'git_remote_branch', '--value', branch, '--type', 'string')
     link_config(child['id'], {**context['reference'], 'index': index}, DELEGATION_KEY)
-    description = (request['request'] + '\n\nScope: ' + request['scope'] +
+    commit = shlex.join(['git', 'commit', '-m', title])
+    description = (request['request'] + (f'\n\nGitHub issue: {url}' if url else '') +
+                   '\n\nScope: ' + request['scope'] + f'\n\nFeature commit: `{commit}`' +
                    '\n\nTest: `' + request['test_command'] + '`' +
                    '\n\nBefore dependency changes/npm install, unlink a linked node_modules and run npm ci --include=dev for a private install. Never mutate the shared snapshot. Detach linked .env before branch-specific edits.' +
                    '\n\nUse the prepared feature worktree: ' + str(worktree) + '\n\n' +
                    entry_command('multica-featssship-develop-review'))
-    cli('issue', 'update', child['id'], '--description-stdin', '--no-start', input=description)
+    cli('issue', 'update', child['id'], '--title', title, '--description-stdin', '--no-start', input=description)
     if child['status'] == 'backlog':
         cli('issue', 'status', child['id'], 'todo')
 

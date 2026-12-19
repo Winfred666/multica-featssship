@@ -7,8 +7,12 @@ metadata: {sop: symbolic}
 Inputs: a batch request in MAIN DEV: and optional `--config '{"issues":[{}]}'`.
 Dev defaults to `manual: true`. Preserve explicit installation or item overrides
 when setting the initial child label. After dispatch, only the child’s `manual`
-label controls human approval. Use `review_question_profile` only to override title selection;
-do not copy preset or direction questions into the draft.
+label controls human approval. Use `review_question_profile` only to override the
+question preset. Do not copy preset or direction questions into the draft.
+
+Give each issue an action or `kind: action`. MAIN writes `kind(direction): action`
+to both `issues` and `resolved`, defaulting to `feat` and the short name in words.
+Use that exact subject for the DEV title and commit. Only EXP issue titles add `dev-` or `rev-`.
 
 From the target repository in MAIN DEV:, run
 `multica sop run multica-featssship --thread <request UUID>`.

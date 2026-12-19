@@ -105,7 +105,7 @@ class ExperimentDecisionTests(unittest.TestCase):
     def report(self, score):
         (self.tree / 'score').write_text(str(score))
         self.ws.call('git', 'add', 'score', cwd=self.tree)
-        self.ws.call('git', 'commit', '-m', 'variant', cwd=self.tree)
+        self.ws.call('git', 'commit', '-m', 'feat(trial): variant', cwd=self.tree)
         self.answer(None, 'agent')
         self.step('measure', actor=self.measure_env)
         review = f'Variant improved from 4 to {score} at higher cost.'

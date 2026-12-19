@@ -72,7 +72,7 @@ class HotpatchTests(WorkflowFixture):
         config = self.document(child, DELEGATION_KEY)
         self.assertEqual(config['dispatch_thread'], thread)
         self.assertEqual(config['issues'], [{'name': 'urgent', 'direction': 'message', 'request': request,
-                                             'branch': 'feat/messages/urgent', 'manual': False}])
+                                             'branch': 'feat/messages/urgent', 'manual': False, 'title': 'feat(message): urgent'}])
         self.assertEqual(config['resolved'][0]['questions'], ['Default?', question])
         self.assertEqual(config['resolved'][0]['reviewer_id'], reviewer)
         self.assertFalse(any('!sop-render' in row['content'] for row in db['comments'] if row['issue_id'] == main['id']))
@@ -162,7 +162,7 @@ class HotpatchTests(WorkflowFixture):
         self.call(*run, 'refresh', '--config-file', str(path), env=next_env)
         self.confirm(name, next_env)
         children = [row['title'] for row in self.db()['issues'].values() if row.get('parent_issue_id') == main['id']]
-        self.assertCountEqual(children, ['urgent', 'next'])
+        self.assertCountEqual(children, ['feat(message): urgent', 'feat(message): next'])
 
     def test_outer_decide_preserves_published_config_and_only_a_member_can_confirm(self):
         self.install()
@@ -208,7 +208,20 @@ class HotpatchTests(WorkflowFixture):
         saved = config_ref(self.db()['issues'][main['id']], 'sop.' + name)['draft']
         self.assertEqual((saved['thread'], saved['path'], path.read_text()), (thread, str(path), draft))
         before = self.db()
+        checkpoint = config_ref(before['issues'][main['id']], DISPATCH_KEY + '.' + patch_thread)
+        child_id = checkpoint['items'][0]['issue_id']
+        before['issues'][child_id]['title'] = 'urgent'
+        attachment = before['issues'][main['id']]['attachments'][-1]
+        original = json.loads(attachment['data'])
+        for key in ('issues', 'resolved'):
+            original[key][0].pop('title')
+        attachment['data'] = before['attachments'][attachment['id']]['data'] = json.dumps(original)
+        self.db_path.write_text(json.dumps(before))
         self.call('git', 'branch', '-m', 'feat/messages/urgent', 'fixture-claimed')
+        unchanged = patch.read_text()
+        patch.write_text(json.dumps({'issues': [{'name': 'urgent', 'request': 'Different request.'}]}))
+        self.assertIn('Retry this hotpatch unchanged', self.call(*command, env=patch_env, ok=False).stdout)
+        patch.write_text(unchanged)
         for _ in range(2):
             result = self.call(*command, env=patch_env)
             self.assertEqual(json.loads(result.stdout)['status'], 'FINISHED')
@@ -217,15 +230,16 @@ class HotpatchTests(WorkflowFixture):
             self.assertEqual(config_ref(db['issues'][main['id']], key), config_ref(before['issues'][main['id']], key))
         self.assertEqual(db['comments'], before['comments'])
         child, = [row for row in db['issues'].values() if row.get('parent_issue_id') == main['id']]
-        self.assertEqual(child['status'], 'todo')
-        self.assertEqual(self.document(child, DELEGATION_KEY)['dispatch_thread'], patch_thread)
+        self.assertEqual((child['id'], child['status'], child['title']), (child_id, 'todo', 'feat(message): urgent'))
+        self.assertEqual(config_ref(child, DELEGATION_KEY), dict(checkpoint['reference'], index=0))
+        self.assertEqual(self.document(child, DELEGATION_KEY), original)
         self.assertEqual([label['name'] for label in child['labels']], ['dev'])
         result = self.call(*run, 'refresh', '--config-file', str(path), env=env)
         self.assertEqual(json.loads(result.stdout)['status'], 'outer_decide')
         failed = self.call(*command, env=patch_env, ok=False)
         self.assertEqual(json.loads(failed.stdout)['error']['code'], 'invalid_transition')
         self.assertEqual(json.loads(self.confirm(name, env).stdout)['status'], 'FINISHED')
-        normal_child = next(row for row in self.db()['issues'].values() if row['title'] == 'normal')
+        normal_child = next(row for row in self.db()['issues'].values() if row['title'] == 'feat(message): normal')
         config = self.document(normal_child, DELEGATION_KEY)
         self.assertEqual(config['dispatch_thread'], thread)
         self.assertEqual(config['resolved'][0]['questions'], normal['questions'])

@@ -1,28 +1,25 @@
-import ast
 import json
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'installation'))
+FEATURE = ROOT / 'delegation/normal/dev-rev'
+sys.path[:0] = [str(ROOT / 'installation'), str(FEATURE)]
 from featssship import git, run
 
 
 def controller():
-    source = (ROOT / 'delegation/normal/dev-rev/controller.py').read_text()
-    names = {'submit', 'prepare_review', 'publish_main', 'parent_worktrees',
-             'diff_report', 'feature_link', 'retained_rebase'}
-    functions = [n for n in ast.parse(source).body if isinstance(n, ast.FunctionDef) and n.name in names]
-    namespace = dict(Path=Path, json=json, re=__import__('re'), git=git,
-                     check_repo=lambda *a: None, shared_repo=lambda c: Path.cwd(),
+    with patch.dict(sys.modules, sop=Mock()):
+        namespace = runpy.run_path(str(FEATURE / 'controller.py'))['submit'].__globals__
+    namespace.update(check_repo=lambda *a: None, shared_repo=lambda c: Path.cwd(),
                      test=lambda *a: None, handoff=lambda *a: {}, wake_recovery=lambda c: {'phase': 'integration_error'})
-    exec(compile(ast.Module(body=functions, type_ignores=[]), 'controller.py', 'exec'), namespace)
     return namespace
 
 
@@ -43,8 +40,8 @@ class SubmissionTests(unittest.TestCase):
 
     def test_published_lease_recovery_saves_before_push_and_retains_review(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
-                'GIT_AUTHOR_NAME': 'Fixture', 'GIT_AUTHOR_EMAIL': 'fixture@example.test',
-                'GIT_COMMITTER_NAME': 'Fixture', 'GIT_COMMITTER_EMAIL': 'fixture@example.test'}):
+                'GIT_AUTHOR_NAME': 'Fixture', 'GIT_AUTHOR_EMAIL': 'fixture@users.noreply.github.com',
+                'GIT_COMMITTER_NAME': 'Fixture', 'GIT_COMMITTER_EMAIL': 'fixture@users.noreply.github.com'}):
             root = Path(directory)
             def call(*args, cwd=root):
                 return subprocess.check_output(['git', '-C', str(cwd), *args], text=True, stderr=subprocess.PIPE).strip()
@@ -61,9 +58,10 @@ class SubmissionTests(unittest.TestCase):
             call('push', 'origin', 'feature', cwd=feature)
             published = call('rev-parse', 'HEAD', cwd=feature)
             (feature / 'file').write_text('corrected\n')
-            call('commit', '-am', 'feature', '--amend', cwd=feature)
+            subject = 'fix(ui): Correct the feature'
+            call('commit', '-am', subject, '--amend', cwd=feature)
             latest = call('rev-parse', 'HEAD', cwd=feature)
-            binding = dict(parent_branch='main', branch='feature', repository=str(root / 'origin.git'), test_command='true')
+            binding = dict(parent_branch='main', branch='feature', title=subject, repository=str(root / 'origin.git'), test_command='true')
             state = {'status': 'develop'}
             snapshots, pushes = [], []
             def tracked_git(repo, *words):
@@ -83,7 +81,6 @@ class SubmissionTests(unittest.TestCase):
             previous = Path.cwd()
             try:
                 os.chdir(feature)
-                # A matching live and tracked ref alone does not prove ownership.
                 with self.assertRaisesRegex(ValueError, 'reserved by MAIN'):
                     module['submit'](args, context)
                 context['issue']['metadata']['git_remote_branch'] = 'feature'

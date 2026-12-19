@@ -91,7 +91,7 @@ def save_progress(context):
 
 
 def batch_config(batch, context, *, hotpatch=False):
-    envelope = {'source': config_ref(context['main']), 'main_issue_id': context['issue_id'],
+    envelope = {'source': context.get('batch_source') or config_ref(context['main']), 'main_issue_id': context['issue_id'],
                 'dispatch_thread': context['record']['thread']}
     if (not isinstance(batch, dict) or set(batch) - {'issues', 'resolved', *envelope}
             or not isinstance(batch.get('issues'), list) or not batch['issues']

@@ -123,17 +123,15 @@ def request_config(batch, installed=None, *, index):
     result.update(config)
     result['prerequisites'] = selected.get('prerequisites', [])
     result['type'] = selected.get('type', 'dev')
-    profiles = installed.get('review_question_profiles')
-    if selected and (profiles or result['type'] == 'exp'):
-        title = config.get('title') or ''
-        if result['type'] == 'exp':
-            title = re.sub(r'^(?:dev-|rev-|Develop:\s*)+', '', title)
-        title = title or config.get('name', '').replace('-', ' ')
-        kind, sep, action = title.partition(': ')
-        kind = kind.partition('(')[0] if sep else 'feat'
-        if title:
-            result['title'] = f"{kind}({name}): {action if sep else title}"
-        if profiles:
+    if selected:
+        title = ' '.join(config.get('title', '').splitlines()).strip()
+        title = re.sub(r'^(?:(?:dev-|rev-|Develop:)\s*)+', '', title)
+        prefix = re.fullmatch(r'([a-z]+)(?:\([^()]*\))?:\s*(.*)', title)
+        kind, action = prefix.groups() if prefix else ('feat', title)
+        action = action or config.get('name', '').replace('-', ' ')
+        if action:
+            result['title'] = f'{kind}({name}): {action}'
+        if profiles := installed.get('review_question_profiles'):
             default = 'simplify' if kind in ('refactor', 'simplify') else 'minimal'
             profile = config.get('review_question_profile', default)
             if profile not in profiles:
@@ -155,7 +153,7 @@ def delegation_config(installed, batch, source, main_issue_id, dispatch_thread):
     for index, item in enumerate(document['issues']):
         resolved = request_config(document, installed, index=index)
         document['resolved'].append(resolved)
-        for key in ('direction', 'branch'):
+        for key in ('direction', 'branch', 'title'):
             if resolved.get(key):
                 item[key] = resolved[key]
     return document
@@ -205,6 +203,11 @@ def repo_root():
 
 def git(repo, *words):
     return run('git', '-C', str(repo), *words)
+
+
+def check_subject(repo, binding, commit):
+    if git(repo, 'log', '-1', '--format=%s', commit) != binding['title']:
+        raise ValueError('Use this exact commit subject before submitting: ' + binding['title'])
 
 
 def feature_branch(direction, name):

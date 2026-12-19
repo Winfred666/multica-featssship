@@ -56,13 +56,15 @@ def build(role, destination, *, name=None):
         for old in (destination / 'delegation', destination / 'delegation/dev-rev'):
             for filename in ('SKILL.md', 'controller.py', 'featssship.py', 'github_issue.py', 'config.json'):
                 (old / filename).unlink(missing_ok=True)
+    elif role == 'feature':
+        shutil.copyfile(source / 'integration.py', destination / 'integration.py')
     elif role == 'split-feature':
         for filename in ('score.py', 'adoption.py'):
             shutil.copyfile(source / filename, destination / filename)
-        shutil.copyfile(SOURCES['feature'] / 'controller.py', destination / 'shipping.py')
     for filename in (*ENGINE_FILES, 'DEBUG.md', 'entry.py', 'commit_report.py', 'installation.json'):
         (destination / filename).unlink(missing_ok=True)
     if role in ('feature', 'split-feature'):
+        shutil.copyfile(SOURCES['feature'] / 'shipping.py', destination / 'shipping.py')
         (destination / 'github_issue.py').unlink(missing_ok=True)
     for obsolete in (destination / 'roles').glob('*-debug.md'):
         obsolete.unlink()

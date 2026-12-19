@@ -1,24 +1,22 @@
 """Exercise concurrent amendment publication with real Git repositories."""
-import ast
 import json
 from types import SimpleNamespace
 import os
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'installation'))
-from featssship import git, run
+FEATURE = Path(__file__).resolve().parent
+sys.path[:0] = [str(FEATURE.parents[2] / 'installation'), str(FEATURE)]
+from featssship import git
 
-source = Path(__file__).with_name('controller.py').read_text()
-names = ('retained_rebase', 'parent_worktrees', 'advance_parent', 'push', 'recover',
-         'diff_report', 'feature_link', 'final_note')
-functions = [node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef) and node.name in names]
-sop = {'Path': Path, 'git': git, 'run': run, 'sys': sys, 'json': json}
-exec(compile(ast.Module(body=functions, type_ignores=[]), 'controller.py', 'exec'), sop)
+with patch.dict(sys.modules, sop=Mock()):
+    controller = runpy.run_path(str(FEATURE / 'controller.py'))
+sop = controller['push'].__globals__
 
 
 class AmendmentTest(unittest.TestCase):
@@ -26,8 +24,8 @@ class AmendmentTest(unittest.TestCase):
         for conflict in (False, True):
             with self.subTest(conflict=conflict), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                env = {'GIT_AUTHOR_NAME': 'Test', 'GIT_AUTHOR_EMAIL': 'test@example.com',
-                       'GIT_COMMITTER_NAME': 'Test', 'GIT_COMMITTER_EMAIL': 'test@example.com', 'GIT_EDITOR': 'true'}
+                env = {'GIT_AUTHOR_NAME': 'Test', 'GIT_AUTHOR_EMAIL': 'test@users.noreply.github.com',
+                       'GIT_COMMITTER_NAME': 'Test', 'GIT_COMMITTER_EMAIL': 'test@users.noreply.github.com', 'GIT_EDITOR': 'true'}
                 def call(repo, *args):
                     return subprocess.run(['git', '-C', str(repo), *args], check=True,
                                           text=True, capture_output=True).stdout.strip()
@@ -63,7 +61,7 @@ class AmendmentTest(unittest.TestCase):
                         return git(repo, *args)
                     sop.update(git=racing_git, check_repo=lambda *a: None, shared_repo=lambda c: Path.cwd(),
                                test=lambda *a: None, wake_recovery=lambda c: {'phase': 'integration_error'},
-                               finish=lambda c, commit, published: {'commit': commit, 'note': sop['final_note'](c)})
+                               finish=lambda c, commit, published: {'commit': commit, 'note': controller['final_note'](c)})
                     context = {'phase': 'amending', 'binding': {'parent_branch': 'main', 'test_command': 'true',
                                'repository': str(root / 'origin.git')}, 'state': {'integrated': base}}
                     old_cwd = Path.cwd()
@@ -75,7 +73,7 @@ class AmendmentTest(unittest.TestCase):
                             self.assertIsNotNone(sop['retained_rebase'](feature))
                             edit(feature, 'b', 'resolved')
                             context['phase'] = 'integration_error'
-                            result = sop['recover'](None, context)
+                            result = controller['recover'](None, context)
                     finally:
                         os.chdir(old_cwd)
                         sop['git'] = git
@@ -97,7 +95,7 @@ class AmendmentTest(unittest.TestCase):
                         self.assertIn('stash', warning)
                         self.assertEqual(call(main, 'show', 'stash@{0}:local'), 'main edit')
                         self.assertEqual((feature / 'local').read_text(), 'published edit\n')
-        self.assertIn("('push', 'merge_result')", source)
+        self.assertIn("('push', 'merge_result')", (FEATURE / 'controller.py').read_text())
 
 
 if __name__ == '__main__':

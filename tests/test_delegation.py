@@ -48,7 +48,8 @@ class DelegationTests(WorkflowFixture):
         reviewer = config_ref(main)['installed_reviewer_id']
         skill = 'multica-featssship-develop-review'
         for title, reserved in [('local', False), ('reserved', True)]:
-            child = next(row for row in self.db()['issues'].values() if row['title'] == title)
+            subject = 'feat(message): ' + title
+            child = next(row for row in self.db()['issues'].values() if row['title'] == subject)
             issue = child['id']
             tree = self.repo / '.git/featsship' / issue
             ref = 'refs/heads/feat/messages/' + title
@@ -66,8 +67,20 @@ class DelegationTests(WorkflowFixture):
             self.assertEqual(step()['status'], 'develop')
             (tree / title).write_text('review me\n')
             self.call('git', 'add', title, cwd=tree)
-            self.call('git', 'commit', '-m', title, cwd=tree)
-            result = step('submit', '--summary', title, '--changes', json.dumps({title: 'Adds ' + title}))
+            submit = ('submit', '--summary', title, '--changes', json.dumps({title: 'Adds ' + title}))
+            if reserved:
+                self.call('git', 'commit', '-m', title, cwd=tree)
+                wrong = self.call('git', 'rev-parse', 'HEAD', cwd=tree).stdout
+                rejected = step(*submit, ok=False)
+                self.assertEqual(rejected['status'], 'develop')
+                self.assertIn(subject, rejected['error']['message'])
+                self.assertEqual(self.call('git', 'rev-parse', 'HEAD', cwd=tree).stdout, wrong)
+                self.assertEqual(remote(), [child['metadata']['git_base_commit'], ref])
+                self.call('git', 'commit', '--amend', '-m', subject, cwd=tree)
+            else:
+                command = next(part for part in child['description'].split('`') if part.startswith('git commit '))
+                self.call(*shlex.split(command), cwd=tree)
+            result = step(*submit)
             self.assertEqual(result['status'], 'review')
             db = self.db()
             self.assertFalse(db.get('wakeups'))
@@ -126,7 +139,8 @@ class DelegationTests(WorkflowFixture):
         self.db_path.write_text(json.dumps(db))
         self.install()
         main, thread, name, env, path = self.start_batch([
-            {'name': 'repair', 'request': 'Repair benchmark.', 'direction': 'message'},
+            {'name': 'repair', 'request': 'Repair benchmark.', 'direction': 'message',
+             'title': 'fix(old): Repair benchmark', 'github_issue': 'https://github.com/owner/repo/issues/1'},
             {'name': 'clip-curves', 'request': 'Develop a variant.', 'direction': 'base'}])
         reviewer_id = config_ref(main)['installed_reviewer_id']
         for revision in ('initial', 'edited'):
@@ -162,7 +176,8 @@ class DelegationTests(WorkflowFixture):
         retry_after_branch_conflict('feat/messages/repair', *self.batch_callback(name, env))
         db = self.db()
         children = [row for row in db['issues'].values() if row.get('parent_issue_id') == main['id']]
-        shipping = next(row for row in children if row['title'] == 'repair')
+        shipping, = [row for row in children if row['title'] == 'fix(message): Repair benchmark']
+        self.assertIn('https://github.com/owner/repo/issues/1', shipping['description'])
         review, = [row for row in children if row['assignee_id'] == reviewer_id]
         self.assertEqual(review['title'], 'rev-feat(base): clip curves')
         self.assertNotEqual(shipping['assignee_id'], reviewer_id)
@@ -208,7 +223,7 @@ class DelegationTests(WorkflowFixture):
         self.call('git', 'add', 'pipeline.txt', cwd=tree)
         command = next(part for part in developer['description'].split('`') if part.startswith('git commit '))
         self.call(*shlex.split(command), cwd=tree)
-        self.assertEqual(self.call('git', 'log', '-1', '--format=%s', cwd=tree).stdout.strip(), developer['title'])
+        self.assertEqual(self.call('git', 'log', '-1', '--format=%s', cwd=tree).stdout.strip(), 'feat(base): clip curves')
         commit = self.call('git', 'rev-parse', 'HEAD', cwd=tree).stdout.strip()
         db = self.db()
         db['attachments'][image]['issue_id'] = str(uuid.uuid4())
@@ -264,6 +279,7 @@ class DelegationTests(WorkflowFixture):
         self.assertIn('already claimed', result.stdout, result.stderr)
         first_child = self.db()['issues'][child_id]
         self.assertEqual(first_child['status'], 'todo')
+        self.assertEqual(first_child['title'], 'feat(message): callback')
         self.call('git', 'branch', '-m', 'feat/messages/retry', 'fixture-claimed')
         result = self.call(*command, cwd=task, env=actor)
         self.assertEqual(json.loads(result.stdout)['status'], 'FINISHED')

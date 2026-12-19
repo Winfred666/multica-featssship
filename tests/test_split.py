@@ -98,7 +98,13 @@ class ExperimentTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'working-tree'):
             submit(args, context)
         git(tree, 'add', 'source')
-        git(tree, 'commit', '-m', 'candidate')
+        git(tree, 'commit', '-m', 'dev-' + context['binding']['title'])
+        wrong = git(tree, 'rev-parse', 'HEAD')
+        with self.assertRaisesRegex(ValueError, 'exact commit subject'):
+            submit(args, context)
+        self.assertEqual(git(tree, 'rev-parse', 'HEAD'), wrong)
+        self.assertNotIn('commit', context['state'])
+        git(tree, 'commit', '--amend', '-m', context['binding']['title'])
         head = git(tree, 'rev-parse', 'HEAD')
         for args.commit in (head[:10], self.base):
             with self.assertRaisesRegex(ValueError, 'full current'):
@@ -128,7 +134,7 @@ class ExperimentTests(unittest.TestCase):
         tree, args, context = self.variant('beta', require_pipeline=True, require_visual=True)
         (tree / 'design.txt').write_text('input -> output')
         git(tree, 'add', '.')
-        git(tree, 'commit', '-m', 'candidate')
+        git(tree, 'commit', '-m', context['binding']['title'])
         submit = self.actions['submitted']
         with self.assertRaisesRegex(ValueError, 'pipeline'):
             submit(args, context)
@@ -200,7 +206,7 @@ class ExperimentTests(unittest.TestCase):
                 (tree / 'flow.txt').write_text('source -> output\n' * 1024)
                 (tree / 'result').write_text(json.dumps({'score': score}))
                 git(tree, 'add', '.')
-                git(tree, 'commit', '-m', name)
+                git(tree, 'commit', '-m', context['binding']['title'])
                 head = git(tree, 'rev-parse', 'HEAD')
                 actions['submitted'](args, context)
                 prompt = actions['review'](context)['instruction']
