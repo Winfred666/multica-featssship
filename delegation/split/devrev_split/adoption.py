@@ -67,7 +67,7 @@ def finish(args, context):
         os.chdir(cwd)
         commit = publish(context) if status == 'done' else None
         if status == 'cancelled':
-            delivery['state'] = dict(state, cancel_reason='Human cancelled the experiment.')
+            delivery['state'] = dict(state, cancel_reason=args.reason)
         cli('issue', 'update', context['issue_id'], '--status', status, '--no-start')
         state['closing'] = status
         context['save_state']()

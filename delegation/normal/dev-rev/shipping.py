@@ -7,9 +7,19 @@ import sys
 from time import sleep
 
 from featssship import check_feature_diff, check_repo, clean, cli, comment, git, run
-from sop import Workflow
+from sop import Option, Parameter, Workflow
 
 FINAL_DONE = 'directly and silently end this turn'
+
+
+def approval_options(approve_name, approve, respond, *, approve_params=()):
+    return (
+        Option(approve_name, 'Approve', approve, params=approve_params),
+        Option('rework', 'Rework', respond,
+               params=(Parameter('--finding', 'Quick diagnosis and required Developer corrections'),)),
+        Option('cancel', 'Cancel', respond,
+               params=(Parameter('--reason', 'Concrete cancellation blocker'),)),
+    )
 
 
 def feature_repo(context):

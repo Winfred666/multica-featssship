@@ -7,6 +7,7 @@ from pathlib import Path
 from featssship import (DELEGATION_KEY, bind_direction, check_feature_diff, check_main, check_repo, check_subject,
                        clean, cli, comment, config_ref, feature_config, git, index_worktree, link_config, mention, repo_root, run)
 from adoption import EVALUATION_KEY, finish
+from shipping import approval_options
 from thread import deliver_handoff as artifacts, handoff_on_save, require_member_answer
 from score import evaluate, numeric_score
 from sop import Completed, Option, Parameter, State, Workflow
@@ -109,9 +110,10 @@ def prepare(args, context):
 def developer(context):
     state, binding = context['state'], context['binding']
     task = 'Revise' if state.get('previous_commit') else 'Develop'
+    corrections = f"\n\nCorrections requested: {state['finding']}" if state.get('finding') else ''
     return {'id': binding['developer_id'], 'issue_id': state['developer_issue_id'], 'thread': state['developer_thread'],
             'content': f"{mention(binding['developer_id'])} {task} variant {binding['name']} in " +
-                       state['worktree'] + '.\n\n' + DEVELOPER_REPLY_GUIDANCE}
+                       state['worktree'] + '.' + corrections + '\n\n' + DEVELOPER_REPLY_GUIDANCE}
 
 
 def paragraph(text):
@@ -180,6 +182,7 @@ def submitted(args, context):
     issue = context['issue'].get('identifier') or context['issue_id']
     state.update(commit=commit, route=paragraph(args.summary), visual=visual,
                  variant=binding['name'], submission=f'./{issue}#comment-{question}')
+    state.pop('finding', None)
     return handoff_on_save(context, binding['reviewer_id'], 'Candidate ready: ' + state['variant'] + '.',
                            parent=state['review_thread'])
 
@@ -289,6 +292,7 @@ def decide(args, context):
     if args.event == 'rework':
         pair_status(context, 'in_progress')
         state['previous_commit'] = state.pop('commit')
+        state['finding'] = args.finding
         for key in ('score', 'evaluation_attempted', 'baseline_score', 'delivered', 'publishing',
                     'submission', 'route', 'visual'):
             state.pop(key, None)
@@ -312,9 +316,7 @@ workflow = Workflow(
     Option('submit', 'Send the conclusion and original route to MAIN.', submit,
            params=(Parameter('--review', 'One conclusion-first measured comparison and tradeoff paragraph'),)),
     State('manual_approve', 'Adopt this experiment?', precheck=observed, owner=human),
-    Option('approve', 'Approve', decide),
-    Option('rework', 'Rework', decide),
-    Option('cancel', 'Cancel', decide),
+    *approval_options('approve', decide, decide),
     State('integration', 'MAIN: integrate the approved candidate. Preserve the experiment on failure and retry integrate.',
           precheck=observed),
     Option('integrate', 'Publish and verify the approved candidate on current main.', finish),

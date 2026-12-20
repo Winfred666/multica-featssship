@@ -296,14 +296,22 @@ class WorkflowFixture(unittest.TestCase):
         state = json.loads(self.db()['issues'][main['id']]['metadata']['sop.' + name])
         return main, thread, name, env, Path(state['draft']['path'])
 
-    def batch_callback(self, name, env, event='confirm', author='member'):
+    def assert_approval_options(self, body, approve):
+        choices = json.loads(body)['next_step']
+        self.assertEqual([(row['instruction'], shlex.split(row['command'])[4:-2]) for row in choices], [
+            ('Approve', [approve]), ('Rework', ['rework', '--finding', '<finding>']),
+            ('Cancel', ['cancel', '--reason', '<reason>'])])
+
+    def batch_callback(self, name, env, event='confirm', author='member', *, question=None, **inputs):
         db = self.db()
         issue = env['MULTICA_ISSUE_ID']
-        question = config_ref(db['issues'][issue], 'sop.' + name)['questionnaire']['que_comment_id']
+        question = question or config_ref(db['issues'][issue], 'sop.' + name)['questionnaire']['que_comment_id']
         card = next(row for row in db['comments'] if row['id'] == question)
         options = json.loads(card['content'].split('\n', 1)[1])['next_step']
         commands = [shlex.split(row['command']) for row in options]
         command, = [cmd for cmd in commands if cmd[4] == event]
+        for key, value in inputs.items():
+            command[command.index(f'<{key}>')] = value
         reply = str(uuid.uuid4())
         payload = json.dumps(dict(args=command[4:], que_comment_id=question))
         db['comments'].append(dict(id=reply, issue_id=issue, parent_id=question, revision=1,

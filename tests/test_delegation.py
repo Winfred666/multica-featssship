@@ -71,6 +71,49 @@ class DelegationTests(WorkflowFixture):
         self.assertNotIn('manual', self.document(child, DELEGATION_KEY)['issues'][0])
         self.assertIn('manual', {label['name'] for label in child['labels']})
 
+    def test_manual_rework_and_cancel(self):
+        self.install()
+        main, thread, name, env, path = self.start_batch([dict(name='repair', request='Repair message.', manual=True)])
+        self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', path, env=env)
+        self.confirm(name, env)
+        child, = [row for row in self.db()['issues'].values() if row.get('parent_issue_id') == main['id']]
+        issue, developer = child['id'], child['assignee_id']
+        tree = self.repo / '.git/featsship' / issue
+        skill = 'multica-featssship-develop-review'
+        env.update(MULTICA_ISSUE_ID=issue, MULTICA_COMMENT_ID='')
+
+        def step(*args, ok=True):
+            return json.loads(self.call(MULTICA, 'sop', 'run', skill, *args, cwd=tree, env=env, ok=ok).stdout)
+
+        def review(message, *flags):
+            env['MULTICA_AGENT_ID'] = developer
+            step()
+            (tree / 'message.txt').write_text(message)
+            self.call('git', 'commit', *flags, '-am', child['title'], cwd=tree)
+            step('submit', '--summary', message, '--changes', json.dumps({'message.txt': message}))
+            env['MULTICA_AGENT_ID'] = config_ref(main)['installed_reviewer_id']
+            self.assertEqual(step('approve', '--finding', 'Verified.')['status'], 'manual_approve')
+
+        review('draft')
+        self.assertIn('--finding', step('rework', ok=False)['error']['message'])
+        finding = 'Use the new product name.'
+        command, actor = self.batch_callback(skill, env, 'rework', finding=finding)
+        self.call(*command, cwd=tree, env=actor)
+        db = self.db()
+        self.assertEqual(db['issues'][issue]['status'], 'in_progress')
+        self.assertTrue(any('mention://agent/' + developer in row['content'] and finding in row['content']
+                            for row in db['comments'] if row['issue_id'] == issue))
+        review('revised', '--amend')
+        self.assertIn('--reason', step('cancel', ok=False)['error']['message'])
+        reason = 'The product launch was cancelled.'
+        command, actor = self.batch_callback(skill, env, 'cancel', reason=reason)
+        self.call(*command, cwd=tree, env=actor)
+        db = self.db()
+        self.assertEqual(db['issues'][issue]['status'], 'cancelled')
+        self.assertIn('/note sub-issue CANCELLED: ' + reason, [row['content'] for row in db['comments']
+                      if row['issue_id'] == main['id'] and row.get('parent_id') == thread])
+        self.assertFalse(tree.exists())
+
     def test_live_manual_label_after_submission(self):
         config = self.read_answers()
         config['directions'][0]['test_command'] = 'git rev-parse HEAD >> "$HOME/checks"'
@@ -143,6 +186,8 @@ class DelegationTests(WorkflowFixture):
                 state = json.loads(db['issues'][issue]['metadata']['sop.' + skill])
                 owner = state['owner']
                 self.assertEqual((owner['issue_id'], owner['thread'], owner['id']), (main['id'], thread, None))
+                card = next(row for row in db['comments'] if row['id'] == state['questionnaire']['que_comment_id'])
+                self.assert_approval_options(card['content'].split('\n', 1)[1], 'final_approve')
                 wake = db['wakeups'][state['label_wakeup']]
                 self.assertEqual((wake['event'], wake['mode'], wake['agent_id']), ('issue.labels_changed', 'continuous', reviewer))
                 callback = ('final_approve', '--on-label-change', commit)

@@ -5,7 +5,8 @@ import re
 
 from featssship import check_repo, check_subject, cli, feature_config, git, test
 from integration import amend, handoff, merge_approved, push, verdict, wake_recovery
-from shipping import FINAL_DONE, diff_report, feature_link, final_note, parent_worktrees, retained_rebase, shared_repo
+from shipping import (FINAL_DONE, approval_options, diff_report, feature_link, final_note, parent_worktrees,
+                      retained_rebase, shared_repo)
 from thread import deliver_handoff, handoff_on_save, post, reply_parent
 from sop import Branch, Completed, Option, Parameter, State, Workflow
 
@@ -250,12 +251,8 @@ workflow = Workflow(
                    Parameter('--main-subject', 'Meaningful semantic subject for pending main product changes', required=False))),
     Option('approve', prompt='Approve the revision. The child’s manual label requires human approval.', action=verdict,
            params=(Parameter('--finding', 'Review answers and evidence'),)),
-    Option('rework', prompt='rework', action=verdict,
-           params=(Parameter('--finding', 'Quick diagnosis and required Developer corrections'),)),
-    Option('cancel', prompt='cancel', action=verdict,
-           params=(Parameter('--reason', 'Concrete cancellation blocker'),)),
-    Option('final_approve', prompt='approve', action=merge_approved,
-           params=(Parameter('--on-label-change', 'Resume only if manual was removed from this approved revision.', required=False),)),
+    *approval_options('final_approve', merge_approved, verdict, approve_params=(
+        Parameter('--on-label-change', 'Resume only if manual was removed from this approved revision.', required=False),)),
     Option('environment_repaired', prompt='Reviewer recovery completed: retry publication with required checks.', action=recover,
            params=(Parameter('--main-subject', 'Semantic subject for pending main product changes', required=False),
                    Parameter('--previous-main', 'Explicit parent boundary to replace a verified history-wide replay', required=False))),
@@ -277,7 +274,7 @@ workflow = Workflow(
         ('review', 'approve'), ('review', 'rework'), ('review', 'cancel'),
         ('approve', 'approval'),
         ('approval', 'manual_approve'), ('approval', 'final_approve'),
-        ('manual_approve', 'rework'), ('manual_approve', 'final_approve'), ('manual_approve', 'cancel'),
+        ('manual_approve', 'final_approve'), ('manual_approve', 'rework'), ('manual_approve', 'cancel'),
         ('final_approve', 'merge_result'),
         ('merge_result', 'integration_error'), ('merge_result', 'done'), ('merge_result', 'review'),
         ('integration_error', 'environment_repaired'), ('integration_error', 'rework'),

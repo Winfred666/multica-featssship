@@ -77,36 +77,26 @@ class ExperimentDecisionTests(unittest.TestCase):
         self.assertEqual(self.tree.exists(), not released)
         self.assertEqual(bool(self.ws.call('git', 'branch', '--list', 'feat/trial/variant').stdout), not released)
 
-    def answer(self, choice, author='member', ok=True, question=None):
-        db = self.ws.db()
-        question = question or self.saved()['questionnaire']['que_comment_id']
-        card = next(row for row in db['comments'] if row['id'] == question)
-        options = json.loads(card['content'].split('\n', 1)[1])['next_step']
-        command, = [row['command'] for row in options if not choice or row['instruction'] == choice]
-        argv = shlex.split(command.replace('<summary>', 'Public checks passed.'))[4:]
-        reply = str(uuid.uuid4())
-        payload = json.dumps(dict(args=argv, que_comment_id=question))
-        db['comments'].append(dict(id=reply, issue_id=self.issue, parent_id=question, revision=1,
-                                   author_type=author, content=f'!sop-remote {SKILL} ' + payload))
-        self.ws.db_path.write_text(json.dumps(db))
+    def answer(self, event, author='member', ok=True, **inputs):
+        command, actor = self.ws.batch_callback(SKILL, self.env, event, author, **inputs)
         post = self.transport.do_POST
 
         def task_post(request):
             if request.path == f'/api/issues/{self.issue}/comments':
                 body = request.rfile.read(int(request.headers['Content-Length']))
-                if json.loads(body).get('parent_id') != reply:
+                if json.loads(body).get('parent_id') != actor['MULTICA_COMMENT_ID']:
                     return request.send_error(409, 'Reply under the current task trigger')
                 request.rfile = BytesIO(body)
             post(request)
 
         with patch.object(self.transport, 'do_POST', task_post):
-            return self.step(*argv, actor=dict(self.env, MULTICA_COMMENT_ID=reply), ok=ok)
+            return self.step(*command[4:], actor=actor, ok=ok)
 
     def report(self, score):
         (self.tree / 'score').write_text(str(score))
         self.ws.call('git', 'add', 'score', cwd=self.tree)
         self.ws.call('git', 'commit', '-m', 'feat(trial): variant', cwd=self.tree)
-        self.answer(None, 'agent')
+        self.answer('candidate_ready', 'agent', summary='Public checks passed.')
         self.step('measure', actor=self.measure_env)
         review = f'Variant improved from 4 to {score} at higher cost.'
         self.assertEqual(self.step('submit', '--review', review)['status'], 'manual_approve')
@@ -127,8 +117,7 @@ class ExperimentDecisionTests(unittest.TestCase):
         header, body = card['content'].split('\n', 1)
         owner = json.loads(header.removeprefix(f'!sop-render {SKILL} '))
         self.assertEqual(owner, dict(issue_id=self.main, thread=self.thread, id=None))
-        choices = json.loads(body)['next_step']
-        self.assertEqual([row['instruction'] for row in choices], ['Approve', 'Rework', 'Cancel'])
+        self.ws.assert_approval_options(body, 'approve')
         self.assertNotIn(review, body)
         self.assertNotIn('/plot', body)
         self.step()
@@ -138,17 +127,23 @@ class ExperimentDecisionTests(unittest.TestCase):
 
     def test_cancel(self):
         state = self.report(6)
-        self.answer('Cancel')
+        self.assertIn('--reason', self.step('cancel', ok=False)['error']['message'])
+        reason = 'The runtime exceeds our budget.'
+        self.answer('cancel', reason=reason)
         self.assert_pair('cancelled')
+        self.assertIn('/note sub-issue CANCELLED: ' + reason, [row['content'] for row in self.ws.db()['comments']
+                      if row['issue_id'] == self.main and row.get('parent_id') == self.thread])
         self.assertEqual(self.ws.call('git', 'rev-parse', 'main', cwd=self.ws.remote).stdout.strip(), state['base'])
 
     def test_rework_approve_and_retry(self):
         ws = self.ws
         first = self.report(6)
-        self.answer('Approve', 'agent', ok=False)
+        self.assertIn('--finding', self.step('rework', ok=False)['error']['message'])
+        self.answer('approve', 'agent', ok=False)
         self.assertEqual(self.saved()['questionnaire'], first['questionnaire'])
         before = len(ws.db()['comments'])
-        self.assertEqual(self.answer('Rework')['status'], 'develop')
+        finding = 'Reduce memory use for larger inputs.'
+        self.assertEqual(self.answer('rework', finding=finding)['status'], 'develop')
         self.assert_pair('in_progress')
         db = ws.db()
         added = db['comments'][before:]
@@ -157,13 +152,15 @@ class ExperimentDecisionTests(unittest.TestCase):
         forward, = [row for row in added if row['issue_id'] == self.child]
         self.assertEqual(forward['parent_id'], first['developer_thread'])
         self.assertIn('mention://agent/' + db['issues'][self.child]['assignee_id'], forward['content'])
+        self.assertIn(finding, forward['content'])
         self.assertIn('#comment-' + card['id'], forward['content'])
         self.step()
         self.assertEqual(ws.db()['comments'], db['comments'])
-        self.assertIn('Revise', self.answer(None, 'agent', ok=False)['error']['message'])
+        unchanged = self.answer('candidate_ready', 'agent', summary='Public checks passed.', ok=False)
+        self.assertIn('Revise', unchanged['error']['message'])
         second = self.report(7)
-        self.answer('Approve', question=first['questionnaire']['que_comment_id'], ok=False)
-        self.answer('Approve')
+        self.answer('approve', question=first['questionnaire']['que_comment_id'], ok=False)
+        self.answer('approve')
         self.assert_pair('in_review')
         handoff, = [row for row in ws.db()['comments'] if row['issue_id'] == self.main
                     and 'mention://agent/' + self.main_env['MULTICA_AGENT_ID'] in row['content']]

@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'installation'), str(ROOT / 'delegation/common'),
-                str(ROOT / 'delegation/split/devrev_split')]
+                str(ROOT / 'delegation/split/devrev_split'), str(ROOT / 'delegation/normal/dev-rev')]
 from score import numeric_score, evaluate
 from packages import build
 from featssship import git, request_config
