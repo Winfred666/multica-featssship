@@ -6,7 +6,7 @@ import re
 import sys
 from time import sleep
 
-from featssship import check_repo, clean, cli, comment, git, run
+from featssship import check_feature_diff, check_repo, clean, cli, comment, git, run
 from sop import Workflow
 
 FINAL_DONE = 'directly and silently end this turn'
@@ -45,6 +45,7 @@ def parent_worktrees(repo, binding):
 
 def diff_report(repo, binding, base=None, changes=None):
     base = base or git(repo, 'merge-base', 'origin/' + binding['parent_branch'], 'HEAD')
+    check_feature_diff(repo, binding, base, 'HEAD')
     rows = [line.split('\t', 2) for line in git(repo, 'diff', '--numstat', base, 'HEAD').splitlines()]
     sizes = [(int(added) if added != '-' else 0, int(deleted) if deleted != '-' else 0, path)
              for added, deleted, path in rows]

@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'installation'))
+from featssship import bind_direction, check_feature_diff, request_config, with_docs
 from guardrails import MAKE_CHECK, POLICY, SOURCE, SUBJECT, equip
 from packages import build
 
@@ -113,6 +114,38 @@ esac
         self.git('commit', '-m', 'clean', cwd=linked)
         self.assertEqual(self.git('show', 'HEAD:stage.py', cwd=linked), 'value = "# text"')
 
+    def test_markdown_requires_the_docs_worktree(self):
+        equip(self.repo, self.config)
+        installed = dict(directions=with_docs([dict(name='docs'), dict(name='docs-dev', type='exp')]))
+        target = installed['directions'][-1]['name']
+        batch = dict(issues=[dict(direction=name) for name in (target, 'docs', 'docs-dev')])
+        guide, project, experiment = [request_config(batch, installed, index=i) for i in range(3)]
+        docs, code = self.repo.parent / 'docs', self.repo.parent / 'code'
+        self.git('worktree', 'add', '-b', 'feat/ui/guide', str(docs))
+        bind_direction(docs, guide)
+        (docs / 'bench').mkdir()
+        (docs / 'bench/README.md').write_text('[Guide](guide.markdown)\n')
+        (docs / 'bench/guide.markdown').write_text('# Usage\n\nCode example with // and /* markers.\n')
+        self.git('add', 'bench', cwd=docs)
+        self.git('commit', '-m', 'guide', cwd=docs)
+        self.assertTrue(check_feature_diff(docs, guide, 'HEAD^', 'HEAD'))
+        for binding in (experiment, project):
+            with self.assertRaisesRegex(ValueError, f'bench/README.md.*{target} direction'):
+                check_feature_diff(docs, binding, 'HEAD^', 'HEAD')
+        self.git('worktree', 'add', '-b', 'feat/docs/code', str(code), 'feat/ui/guide')
+        bind_direction(code, project)
+        for path in ('bench/README.md', 'README.MD', 'bench/copy.MarkDown'):
+            (code / path).write_text((docs / 'bench/guide.markdown').read_text())
+            self.git('add', path, cwd=code)
+            message = self.git('commit', '-m', 'feat(docs): guide', cwd=code, rejects=True)
+            self.assertIn(path, message)
+            self.assertIn(target + ' direction', message)
+            self.git('restore', '--staged', '--worktree', path, cwd=code)
+        self.git('mv', 'bench/guide.markdown', 'bench/new.Md', cwd=code)
+        self.assertIn('bench/new.Md', self.git('hook', 'run', 'pre-commit', cwd=code, rejects=True))
+        self.git('restore', '--staged', '--worktree', 'bench/new.Md', cwd=code)
+        self.git('commit', '-m', 'remove guide', cwd=code)
+
     def test_parser_setup_fails_before_activation_then_reuses_the_runtime_offline(self):
         hook = self.git('rev-parse', '--git-path', 'hooks/pre-commit')
         with patch('guardrails.RUNTIME', self.repo.parent / 'unavailable'), patch('guardrails.find_spec', return_value=None), \
@@ -133,6 +166,7 @@ esac
 
     def test_staged_limits_accept_the_boundary_and_reject_one_extra_line(self):
         equip(self.repo, self.config)
+        bind_direction(self.repo, dict(type='dev', direction='docs', docs_direction='docs'))
         limits = {
             'src/contracts/types.ts': 60, 'engine.h': 200, 'tests/helper.hpp': 200,
             'view.tsx': 400, 'view.jsx': 400, 'view.tss': 300, 'app.ts': 300, 'app.js': 300,
@@ -166,7 +200,7 @@ esac
             'view.tsx': ('const el = <p>{/* hidden */}</p>;', 'const el = <p>/* text */</p>;'),
             'view.jsx': ('const el = <p>{n // hidden\n}</p>;', 'const el = <p>// text</p>;'),
             'style.tss': ('"Label": { /* hidden */ }', '"Label": {text: "//"}'),
-            'app.go': ('package app // hidden', 'package app\nvar s = `" // text`'),
+            'app.go': ('package app // hidden', 'package app // TODO: finish\nvar s = `" // text`'),
             'lib.rs': ("fn f<'a>(s: &'a str) { /* a /* b */ c */ }", 'let s = r#"" // text"#;'),
             'theme.css': ('a { /* hidden */ }', 'a { content: "/*"; }'),
             'app.vue': ('<script lang="ts">let i: number; // hidden\n</script>', '<template>// text</template>'),
@@ -176,7 +210,7 @@ esac
             'run.sh': ('echo "${#x}" # hidden', '#!/bin/sh\ncat <<EOF\n# literal\nEOF'),
             'pre-commit': ('#!/bin/sh\nexit 0 # hidden', '#!/bin/sh\necho "#"'),
             'tests/app.spec.ts': ('let x; // hidden', 'const x = `// ${"/*"}`;'),
-            'sample.py': ('pass  # hidden', '#!/usr/bin/env python3\ns = "#"'),
+            'sample.py': ('pass  # hidden TODO', '#!/usr/bin/env python3\n# TODO: finish\ns = "#"'),
         }
         for name, (bad, good) in cases.items():
             with self.subTest(name=name):
@@ -189,8 +223,7 @@ esac
                 self.assertIn('comments', error)
                 self.assertNotIn('hidden', error)
                 self.git('restore', '--staged', name, cwd=linked)
-        (linked / 'guide.md').write_text('# Usage\n\nCode example with // and /* markers.\n')
-        self.git('add', *cases, 'guide.md', cwd=linked)
+        self.git('add', *cases, cwd=linked)
         self.git('commit', '-m', 'quoted markers', cwd=linked)
         self.assertEqual((linked / 'node_modules').resolve(), modules)
         self.assertFalse(list(modules.iterdir()))

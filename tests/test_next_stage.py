@@ -126,14 +126,21 @@ class NextStageTests(WorkflowFixture):
         self.assertNotIn('manual', self.read_answers())
         self.git(self.source, 'remote', 'set-url', 'origin', str(self.upstream))
         settings = self.read_answers()
-        settings['directions'][0]['test_command'] = 'make check'
+        project, docs = settings['directions']
+        self.assertEqual((docs['name'], docs['type']), ('docs', 'dev'))
+        settings['directions'] = [project]
+        project['test_command'] = 'make check'
         self.write_answers(settings)
         self.menu(self.installer('update'))
+        self.assertEqual(self.read_answers()['directions'], [project, docs])
         self.assertIn('upstream release check', (self.skills / DEV / 'controller.py').read_text())
         self.assertIn('description: DIY ', (self.installer_package / 'SKILL.md').read_text())
         latest = self.db()['issues'][self.ids['installer']]['attachments'][-1]['id']
         self.assertEqual(config_ref(self.db()['issues'][main]), dict(old, attachment_id=latest))
-        self.menu(self.installer('update', '--patch', '{"manual":false}'))
+        docs.update(branch_prefix='notes', questions=['Are links current?'])
+        settings['directions'].append(docs)
+        self.menu(self.installer('update', '--patch', json.dumps(dict(directions=settings['directions'], manual=False))))
+        self.menu(self.installer('update'))
         self.assertEqual(self.binding.read_bytes(), before)
         issues = self.db()['issues']
         self.assertEqual(len(issues), 2)
@@ -144,6 +151,35 @@ class NextStageTests(WorkflowFixture):
             self.assertNotEqual(read_config(old)['directions'], settings['directions'])
             self.assertEqual(read_config(new)['directions'], settings['directions'])
             self.assertFalse(read_config(new)['manual'])
+
+    def test_update_keeps_docs_experiment_as_the_default(self):
+        self.check_docs_collision('exp')
+
+    def test_update_keeps_docs_dev_as_the_default(self):
+        self.check_docs_collision('dev')
+
+    def check_docs_collision(self, kind):
+        self.install()
+        other = self.read_answers()['directions'][0]
+        project = dict(name='docs', type=kind, branch_prefix='custom', scope='bench/',
+                       questions=['Faster?'], test_command='evaluate.py' if kind == 'exp' else 'make test')
+        self.write_answers(dict(self.read_answers(), directions=[project]))
+        for _ in range(2):
+            self.assertNotIn('Update stopped', self.installer('update')['instruction'])
+        original, docs = self.read_answers()['directions']
+        self.assertEqual(original, project)
+        self.assertTrue(docs['is_docs'])
+        self.assertNotEqual(docs['name'], 'docs')
+        main, _, name, _, draft = self.start_batch([
+            dict(name='trial', request='Measure speed.'),
+            dict(name='guide', direction=docs['name'], request='Link the guide.')])
+        state = config_ref(self.db()['issues'][main['id']], 'sop.' + name)
+        self.assertIn(f'DEV direction "{docs["name"]}"', state['output']['instruction'])
+        trial, guide = json.loads(draft.read_text())['resolved']
+        self.assertEqual((trial['direction'], trial['type'], trial['branch']), ('docs', kind, 'custom/trial'))
+        self.assertEqual((guide['direction'], guide['type']), (docs['name'], 'dev'))
+        multiple = dict(directions=[original, other, docs])
+        self.assertIsNone(request_config({'issues': [{}]}, multiple, index=0)['direction'])
 
     def test_first_refresh_after_update_keeps_the_draft_source(self):
         self.install()
@@ -278,6 +314,7 @@ class NextStageTests(WorkflowFixture):
         (self.repo / 'message.txt').write_text('Uncommitted project edit')
         self.install()
         before = self.db()
+        config = self.read_answers()
         previous = json.loads(self.binding.read_text())
         (self.skills / DEV / 'config.json').write_text('{"DEBUG": false, "local": true}')
         (self.upstream / GUIDE).write_text(guide.replace('description: ', 'description: Published '))

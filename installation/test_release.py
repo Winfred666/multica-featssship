@@ -114,6 +114,8 @@ class ReleaseTests(unittest.TestCase):
                                          test_command='make grid', experiment={'baseline_score': 1}))
         ws.write_answers(config)
         ws.install()
+        self.assertEqual(ws.read_answers()['directions'][:-1], config['directions'])
+        config = ws.read_answers()
         pair = json.loads(ws.binding.read_text())
         self.assertEqual(ws.installer('update', '--patch', '{"manual":false}')['status'], 'finished')
         self.assertEqual((ws.base / 'verified').read_text().splitlines(), [pair['main']] * 2)

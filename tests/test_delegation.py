@@ -10,6 +10,42 @@ from featssship import DELEGATION_KEY, DISPATCH_KEY, config_ref
 
 
 class DelegationTests(WorkflowFixture):
+    def test_separate_docs_and_code_submissions(self):
+        path = 'bench/README.md'
+        (self.repo / 'bench').mkdir()
+        (self.repo / path).write_text('# Benchmark\n')
+        (self.repo / 'bench/guide.md').write_text('# Running the benchmark\n')
+        self.call('git', 'add', 'bench')
+        self.call('git', 'commit', '-m', 'entry point')
+        self.call('git', 'push', 'origin', 'main')
+        self.install()
+        main, _, name, env, draft = self.start_batch([
+            dict(name='code', branch='feat/docs/code', request='Fix output.', manual=False),
+            dict(name='guide', direction='docs', branch='feat/messages/guide', request='Link the guide.', manual=False)])
+        self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', draft, env=env)
+        self.confirm(name, env)
+        children = {row['title']: row for row in self.db()['issues'].values() if row.get('parent_issue_id') == main['id']}
+
+        def submit(title, body):
+            child = children[title]
+            tree = self.repo / '.git/featsship' / child['id']
+            actor = dict(env, MULTICA_ISSUE_ID=child['id'], MULTICA_AGENT_ID=child['assignee_id'], MULTICA_COMMENT_ID='')
+            command = (MULTICA, 'sop', 'run', 'multica-featssship-develop-review')
+            self.call(*command, cwd=tree, env=actor)
+            with (tree / path).open('a') as readme:
+                readme.write(body)
+            self.call('git', 'commit', '-am', title, cwd=tree)
+            result = self.call(*command, 'submit', '--summary', 'Update entry point',
+                               '--changes', json.dumps({path: 'Updates the README.'}), cwd=tree, env=actor, ok=False)
+            return json.loads(result.stdout)
+
+        rejected = submit('feat(message): code', 'Manual\n' * 50)
+        self.assertEqual(rejected['status'], 'develop')
+        self.assertIn(path, rejected['error']['message'])
+        self.assertIn('docs direction', rejected['error']['message'])
+        accepted = submit('feat(docs): guide', '[Guide](guide.md)\n')
+        self.assertEqual(accepted['status'], 'review')
+
     def test_update_preserves_active_copies_and_seeds_manual_label_for_new_children(self):
         self.install()
         skill = 'multica-featssship-develop-review'

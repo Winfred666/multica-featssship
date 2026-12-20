@@ -7,7 +7,7 @@ import subprocess
 import sys
 
 from featssship import (ROLE_IDS, active_pair, attachment, check_active, check_repo, cli, config_ref, exclude_local,
-                        feature_branch, git, link_config, read_config, repo_root)
+                        feature_branch, git, link_config, read_config, repo_root, with_docs)
 from guardrails import equip
 from packages import build, skill_name
 from role_tools import provision, runtime_path
@@ -47,8 +47,8 @@ def defaults(issue):
                 'simplify': minimal + ' Require full-diff line counts (deletions>additions). Reject unrelated churn.'},
             **{role: {'name': 'Featssship ' + label, **settings, **ROLE_DEFAULTS.get(role, {})}
                for role, label in (('delegator', 'Delegator'), ('developer', 'Developer'), ('reviewer', 'Reviewer'))},
-            'directions': [{'name': 'main', 'type': 'dev', 'scope': '.', 'questions': [],
-                            'test_command': '', 'branch_prefix': 'feat/main'}]}
+            'directions': with_docs([{'name': 'main', 'type': 'dev', 'scope': '.', 'questions': [],
+                                      'test_command': '', 'branch_prefix': 'feat/main'}])}
 
 
 def validate(config):
@@ -62,6 +62,7 @@ def validate(config):
         required(config, 'verify_command')
     if not isinstance(config.get('directions'), list) or not config['directions']:
         raise ValueError('Configure at least one direction.')
+    config['directions'] = with_docs(config['directions'])
     names = set()
     for direction in config['directions']:
         if direction.get('type', 'dev') not in ('dev', 'exp'):

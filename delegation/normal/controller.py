@@ -4,7 +4,7 @@ from pathlib import Path
 import shlex
 import shutil
 
-from featssship import (DELEGATION_KEY, DISPATCH_KEY, check_repo, cli, config_ref, entry_command,
+from featssship import (DELEGATION_KEY, DISPATCH_KEY, bind_direction, check_repo, cli, config_ref, docs_work, entry_command,
                        git, has_manual, index_worktree, link_config, read_config, request_config)
 from github_issue import issue_link
 from experiment import dispatch_experiment
@@ -139,6 +139,7 @@ def dispatch_item(context, request, record, index):
             cli('issue', 'label', 'add', child['id'], label['id'])
         record['branch_base'] = git(worktree, 'rev-parse', 'HEAD')
         save_progress(context)
+    bind_direction(worktree, request)
     prepare_environment(repo, worktree)
     index_worktree(worktree)
     skill = Path('.agents/skills/multica-featssship-develop-review')
@@ -161,7 +162,10 @@ def dispatch_item(context, request, record, index):
         cli('issue', 'metadata', 'set', child['id'], '--key', 'git_remote_branch', '--value', branch, '--type', 'string')
     link_config(child['id'], {**context['reference'], 'index': index}, DELEGATION_KEY)
     commit = shlex.join(['git', 'commit', '-m', title])
+    guidance = ('Write only the requested documentation. Keep READMEs brief and link to detailed docs.'
+                if docs_work(request) else f"Leave Markdown writes to the {request['docs_direction']} direction.")
     description = (request['request'] + (f'\n\nGitHub issue: {url}' if url else '') +
+                   '\n\n' + guidance +
                    '\n\nScope: ' + request['scope'] + f'\n\nFeature commit: `{commit}`' +
                    '\n\nTest: `' + request['test_command'] + '`' +
                    '\n\nBefore dependency changes/npm install, unlink a linked node_modules and run npm ci --include=dev for a private install. Never mutate the shared snapshot. Detach linked .env before branch-specific edits.' +

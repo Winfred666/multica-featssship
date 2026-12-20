@@ -82,10 +82,42 @@ def download_config(reference, directory, owner=None):
     return Path(downloaded['path'])
 
 
+def docs_direction(directions):
+    names = set()
+    for direction in directions:
+        name = direction.get('name')
+        if direction.get('type', 'dev') == 'dev' and direction.get('is_docs') is True:
+            return name
+        names.add(name)
+    if 'docs' not in names:
+        return 'docs'
+    name = 'docs-dev'
+    suffix = 2
+    while name in names:
+        name = f'docs-dev-{suffix}'
+        suffix += 1
+    return name
+
+
+def with_docs(directions):
+    if not directions:
+        return directions
+    name = docs_direction(directions)
+    if any(d.get('name') == name for d in directions):
+        return directions
+    return [*directions, {
+        'name': name, 'type': 'dev', 'is_docs': True, 'branch_prefix': 'feat/' + name,
+        'scope': 'Explicitly requested Markdown documentation anywhere in the repository.',
+        'test_command': 'git diff --check',
+        'questions': ['Is every documentation change requested? Are READMEs brief entry points linking to detailed docs?'],
+    }]
+
+
 def read_config(reference, owner=None):
     with tempfile.TemporaryDirectory(prefix='.featssship-', dir=Path.cwd()) as directory:
         config = json.loads(download_config(reference, directory, owner).read_text())
     if set(ROLE_IDS.values()) <= reference.keys():
+        config['directions'] = with_docs(config['directions'])
         for role, key in ROLE_IDS.items():
             config[key] = config[role].get('id') or reference[key]
     return config
@@ -112,7 +144,9 @@ def request_config(batch, installed=None, *, index):
     config.update(batch['issues'][index])
     installed = installed if installed is not None else read_config(config['source'])
     directions = installed['directions']
-    name = config.get('direction', directions[0]['name'] if len(directions) == 1 else None)
+    docs = docs_direction(directions)
+    project = [d['name'] for d in directions if d['name'] != docs]
+    name = config.get('direction', project[0] if len(project) == 1 else None)
     selected = next((d for d in directions if d['name'] == name), {})
     result = {key: installed[key] for key in ('repository', 'sandbox') if key in installed}
     result.update(parent_branch=installed.get('parent_branch', 'main'), manual=installed.get('manual', True),
@@ -121,6 +155,7 @@ def request_config(batch, installed=None, *, index):
                   questions=selected.get('questions', []))
     result['developer_id'] = selected.get('developer_id', result['developer_id'])
     result.update(config)
+    result['docs_direction'] = docs
     result['prerequisites'] = selected.get('prerequisites', [])
     result['type'] = selected.get('type', 'dev')
     if selected:
@@ -208,6 +243,26 @@ def git(repo, *words):
 def check_subject(repo, binding, commit):
     if git(repo, 'log', '-1', '--format=%s', commit) != binding['title']:
         raise ValueError('Use this exact commit subject before submitting: ' + binding['title'])
+
+
+def docs_work(binding):
+    return binding.get('type') == 'dev' and binding['direction'] == binding['docs_direction']
+
+
+def bind_direction(worktree, binding):
+    directory = Path(git(worktree, 'rev-parse', '--absolute-git-dir'))
+    policy = {'allowed': docs_work(binding), 'docs_direction': binding['docs_direction']}
+    (directory / 'featssship-markdown').write_text(json.dumps(policy))
+
+
+def check_feature_diff(repo, binding, base, commit):
+    diff = git(repo, 'diff', '--name-status', '-z', '--no-renames', base, commit, '--')
+    if not docs_work(binding):
+        entries = iter(diff.split('\0')[:-1])
+        for status, path in zip(entries, entries, strict=True):
+            if status != 'D' and path.lower().endswith(('.md', '.markdown')):
+                raise ValueError(f"{path!r} is a Markdown write. Move it to a separate {binding['docs_direction']} direction issue.")
+    return bool(diff)
 
 
 def feature_branch(direction, name):

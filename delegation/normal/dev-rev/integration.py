@@ -3,7 +3,7 @@ import json
 import os
 from pathlib import Path
 
-from featssship import check_repo, cli, git, has_manual, test
+from featssship import bind_direction, check_repo, cli, git, has_manual, test
 from shipping import (FINAL_DONE, advance_parent, approved_rebase_tree, diff_report, feature_link,
                       feature_repo, finish, retained_rebase, shared_repo, verify_approved_revision)
 from thread import handoff_on_save
@@ -177,6 +177,7 @@ def merge_approved(args, context):
 def checkout(context, common, commit):
     repo = common / 'featsship' / context['issue_id']
     git(common, 'worktree', 'add', '-b', context['binding']['branch'], str(repo), commit)
+    bind_direction(repo, context['binding'])
     os.chdir(repo)
 
 

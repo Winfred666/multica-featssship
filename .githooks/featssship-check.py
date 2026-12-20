@@ -2,7 +2,8 @@
 """Featssship staged policy. Runs from Git's working directory with its index."""
 from functools import cache
 import io
-from pathlib import PurePosixPath
+import json
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
@@ -57,6 +58,7 @@ INTERPRETERS = {'sh': 'sh', 'bash': 'bash', 'zsh': 'zsh', 'fish': 'fish', 'pytho
 TEST_DIRS = {'test', 'tests', '__tests__', 'spec', 'specs', '__specs__'}
 TEST_NAME = re.compile(r'^(?:test|spec)_|[._-](?:test|spec)$|(?:Test|Tests|Spec)$')
 TEXT_LIMIT = 500
+TODO = re.compile(rb'[^\w\s]+[ \t]*TODO\b')
 
 PRIVATE_FILE = re.compile(
     r'(?i)^(?:\.env(?:\..*)?|\.netrc|\.npmrc|\.pypirc|id_(?:dsa|rsa|ecdsa|ed25519)|'
@@ -117,7 +119,9 @@ def embedded_language(node):
 def comment(language, raw):
     if language == 'python':
         for item in tokenize.generate_tokens(io.StringIO(raw.decode()).readline):
-            if item.type == tokenize.COMMENT and not (item.start == (1, 0) and item.string.startswith('#!')):
+            if item.type != tokenize.COMMENT or TODO.match(item.string.encode()):
+                continue
+            if not (item.start == (1, 0) and item.string.startswith('#!')):
                 return True
         return False
     if language in {'c', 'cpp', 'cuda', 'objc'}:
@@ -129,7 +133,8 @@ def comment(language, raw):
         if node.type == 'comment' or node.type.endswith('_comment'):
             if node.start_byte == 0 and raw.startswith(b'#!') and language in {'bash', 'fish', 'ruby', 'r'}:
                 continue
-            return True
+            if not TODO.match(node.text):
+                return True
         if (embedded := embedded_language(node)) and comment(embedded, node.text):
             return True
         nodes.extend(node.named_children)
@@ -144,6 +149,12 @@ def reject(message):
     sys.exit(f'{message}\nUpdate the index and retry with `git hook run pre-commit`.')
 
 
+@cache
+def markdown_policy():
+    path = Path(git('rev-parse', '--absolute-git-dir').decode().rstrip('\n')) / 'featssship-markdown'
+    return json.loads(path.read_text()) if path.is_file() else {'allowed': False, 'docs_direction': 'docs'}
+
+
 def check():
     changes = git('diff', '--cached', '--raw', '-z', '--no-abbrev', '--no-renames', '--diff-filter=ACMT')
     entries = iter(changes.split(b'\0')[:-1])
@@ -152,6 +163,10 @@ def check():
         path = PurePosixPath(name.decode())
         if PRIVATE_FILE.fullmatch(path.name) or PRIVATE.search('/' + str(path)):
             reject(f'{label} has a private path. Unstage it and keep it outside version control.')
+        if name.lower().endswith((b'.md', b'.markdown')):
+            policy = markdown_policy()
+            if not policy['allowed']:
+                reject(f"{str(path)!r} is a Markdown write. Move it to a separate {policy['docs_direction']} direction issue.")
         _, mode, _, oid, _ = record.split()
         if mode == b'160000':
             continue
@@ -172,7 +187,7 @@ def check():
             reject(f'{label} has {lines} staged lines. The limit is {cap}, including blanks. '
                    'Split the file into smaller modules.')
         if language and comment(language, raw):
-            reject(f'{label} contains source comments. Remove them and express the intent in code. '
+            reject(f'{label} contains source comments. Only TODO comments are allowed. '
                    'Comment markers inside strings are allowed.')
     if subprocess.run(['git', 'diff', '--cached', '--check'], capture_output=True).returncode:
         reject('Check staged changes for whitespace errors and unresolved conflict markers. '

@@ -130,6 +130,18 @@ class ExperimentTests(unittest.TestCase):
         self.assertNotIn('pipeline', state)
         self.assertIsNone(state['visual'])
 
+    def test_candidate_checks_markdown_from_the_prepared_base(self):
+        tree, args, context = self.variant('guide')
+        (tree / 'notes.MARKDOWN').write_text('details\n')
+        git(tree, 'add', '.')
+        git(tree, 'commit', '-m', 'notes')
+        (tree / 'result').write_text('candidate\n')
+        git(tree, 'add', '.')
+        git(tree, 'commit', '-m', context['binding']['title'])
+        with self.assertRaisesRegex(ValueError, r'notes\.MARKDOWN.*docs direction'):
+            self.actions['submitted'](args, context)
+        self.assertNotIn('commit', context['state'])
+
     def test_project_requirements_and_metadata(self):
         tree, args, context = self.variant('beta', require_pipeline=True, require_visual=True)
         (tree / 'design.txt').write_text('input -> output')

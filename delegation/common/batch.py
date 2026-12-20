@@ -9,7 +9,7 @@ from urllib.parse import quote
 import uuid
 
 from featssship import (DELEGATION_KEY, DISPATCH_KEY, attachment, check_main, cli, config_ref,
-                        delegation_config, download_config, git, link_config, read_config)
+                        delegation_config, docs_direction, download_config, git, link_config, read_config)
 
 from thread import handoff_on_save, write_config
 from sop import Completed, FINISHED
@@ -20,7 +20,9 @@ SOP_DISPLAY_NAME = 'multica-featssship-delegation'
 FIELDS = {**dict.fromkeys(('name', 'request', 'direction', 'title', 'scope', 'github_issue', 'branch', 'review_question_profile', 'parent_branch', 'developer_id'), str),
           'manual': bool, 'experiment': dict, 'sandbox': dict, 'questions': list}
 DRAFT_PROMPT = ('Read <file path>. Edit only issues offline. Use refresh --config-file PATH for human confirmation '
-                'or hotpatch for one explicitly requested short patch.')
+                'or hotpatch for one explicitly requested short patch. '
+                'Route only explicitly requested documentation to DEV direction "<docs direction>". Split mixed requests into separate '
+                'code and docs issues. No other direction may write Markdown. Keep READMEs brief and link to detailed docs.')
 OUTER_PROMPT = 'Only a human can confirm. A human or MAIN can request changes.'
 BATCH_CHANGED = ('stale_batch', 'This batch changed or was already dispatched.', 'Reload MAIN before continuing.')
 REPLY_GUIDANCE = ('Reply in this thread in one short paragraph naming only fields changed in this draft or revision. '
@@ -174,7 +176,8 @@ def configured(context):
 
 
 def view(context):
-    return {'instruction': DRAFT_PROMPT.replace('<file path>', context['config_path']) +
+    docs = docs_direction(context['installed']['directions'])
+    return {'instruction': DRAFT_PROMPT.replace('<file path>', context['config_path']).replace('<docs direction>', docs) +
             ('\n\nRequested changes: ' + context['state']['change_request']
              if context['state'].get('change_request') else '')}
 

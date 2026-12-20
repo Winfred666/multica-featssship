@@ -4,15 +4,15 @@ import re
 import shlex
 from pathlib import Path
 
-from featssship import (DELEGATION_KEY, check_main, check_repo, check_subject, clean, cli, comment, config_ref,
-                       feature_config, git, index_worktree, link_config, mention, repo_root, run)
+from featssship import (DELEGATION_KEY, bind_direction, check_feature_diff, check_main, check_repo, check_subject,
+                       clean, cli, comment, config_ref, feature_config, git, index_worktree, link_config, mention, repo_root, run)
 from adoption import EVALUATION_KEY, finish
 from thread import deliver_handoff as artifacts, handoff_on_save, require_member_answer
 from score import evaluate, numeric_score
 from sop import Completed, Option, Parameter, State, Workflow
 
 DEVELOPER_REPLY_GUIDANCE = (
-    'Commit the candidate on the prepared branch. Update any linked image in place. '
+    'Commit the candidate on the prepared branch. Experiments cannot write Markdown. Update any linked image in place. '
     'Answer candidate_ready with --summary only. Describe the method and public checks in one short '
     'paragraph. Omit pipeline source, paths and links. MAIN receives the paragraph verbatim. '
     'Do not run the Reviewer SoP or hidden evaluation.')
@@ -84,6 +84,7 @@ def prepare(args, context):
         git(repo, 'worktree', 'add', '-b', binding['branch'], str(worktree), 'FETCH_HEAD')
     if git(worktree, 'branch', '--show-current') != binding['branch']:
         raise ValueError('The candidate worktree belongs to another branch.')
+    bind_direction(worktree, binding)
     index_worktree(worktree)
     state['worktree'] = str(worktree)
     state.setdefault('base', git(worktree, 'rev-parse', 'HEAD'))
@@ -167,7 +168,7 @@ def submitted(args, context):
     if (args.commit and args.commit != commit) or state.get('commit', commit) != commit:
         raise ValueError('Submit the full current candidate commit.')
     git(repo, 'merge-base', '--is-ancestor', state['base'], commit)
-    if not git(repo, 'diff', '--name-only', state['base'], commit, '--'):
+    if not check_feature_diff(repo, binding, state['base'], commit):
         raise ValueError('Complete and commit a candidate with actual changes before answering.')
     if state.get('previous_commit') and not git(repo, 'diff', '--name-only', state['previous_commit'], commit, '--'):
         raise ValueError('Revise the candidate before resubmitting it.')

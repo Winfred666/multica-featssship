@@ -1,7 +1,7 @@
 """Draft configuration, collect native outer confirmation and retain installation."""
 import json
 
-from featssship import attachment, check_active, cli, link_config, merge_patch, read_config
+from featssship import attachment, check_active, cli, link_config, merge_patch, read_config, with_docs
 from thread import deliver_handoff as artifacts, handoff_on_save, reply_parent, write_config
 from sop import Option, Parameter, State, Workflow
 
@@ -13,7 +13,8 @@ import uninstall
 from upgrade import checkouts, sync
 
 PROMPT = ('Revise the shared featssship-config.json attachment with publish --patch. Objects merge, arrays replace and null removes a field. '
-          'Supply the Git URL and each direction’s scope, questions and test_command. For exp use evaluate.py '
+          'Supply the Git URL and each direction’s scope, questions and test_command. The docs DEV direction is included automatically. '
+          'For exp use evaluate.py '
           'for private evaluation or a trusted public scorer that ends stdout with a JSON object containing only a numeric score field. '
           'Optional verify_command reads settings as JSON on stdin and must pass before guardrails are published. '
           'Set role.id to reuse a live agent or remove it to create one. Reviewer must be distinct from MAIN and Developer. '
@@ -67,6 +68,7 @@ def publish(args, context):
     else:
         ref = context['reference']
         config = merge_patch(read_config(ref, context['issue']), patch)
+        config['directions'] = with_docs(config.get('directions'))
         write_config(context, ref, config, context['state'].get('change_request', 'Installation settings.'))
         link_config(context['issue_id'], ref)
     context['state']['runtime_path'] = provisioning_path(context['issue'], config, previous)
