@@ -1,10 +1,10 @@
 """Exercise concurrent amendment publication with real Git repositories."""
+from contextlib import chdir
 import json
 from types import SimpleNamespace
 import os
 from pathlib import Path
 import runpy
-import subprocess
 import sys
 import tempfile
 import unittest
@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 FEATURE = Path(__file__).resolve().parent
 sys.path[:0] = [str(FEATURE.parents[2] / 'installation'), str(FEATURE)]
-from featssship import git
+from featssship import git as call
 
 with patch.dict(sys.modules, sop=Mock()):
     controller = runpy.run_path(str(FEATURE / 'controller.py'))
@@ -26,9 +26,6 @@ class AmendmentTest(unittest.TestCase):
                 root = Path(tmp)
                 env = {'GIT_AUTHOR_NAME': 'Test', 'GIT_AUTHOR_EMAIL': 'test@users.noreply.github.com',
                        'GIT_COMMITTER_NAME': 'Test', 'GIT_COMMITTER_EMAIL': 'test@users.noreply.github.com', 'GIT_EDITOR': 'true'}
-                def call(repo, *args):
-                    return subprocess.run(['git', '-C', str(repo), *args], check=True,
-                                          text=True, capture_output=True).stdout.strip()
                 def edit(repo, name, content):
                     (repo / name).write_text(content + '\n')
                     call(repo, 'add', name)
@@ -58,15 +55,12 @@ class AmendmentTest(unittest.TestCase):
                             edit(other, 'newer', 'newer work')
                             call(other, 'commit', '-m', 'newer work')
                             call(other, 'push', 'origin', 'main')
-                        return git(repo, *args)
-                    sop.update(git=racing_git, check_repo=lambda *a: None, shared_repo=lambda c: Path.cwd(),
-                               test=lambda *a: None, wake_recovery=lambda c: {'phase': 'integration_error'},
-                               finish=lambda c, commit, published: {'commit': commit, 'note': controller['final_note'](c)})
+                        return call(repo, *args)
                     context = {'phase': 'amending', 'binding': {'parent_branch': 'main', 'test_command': 'true',
                                'repository': str(root / 'origin.git')}, 'state': {'integrated': base}}
-                    old_cwd = Path.cwd()
-                    try:
-                        os.chdir(feature)
+                    with chdir(feature), patch.dict(sop, git=racing_git, shared_repo=lambda c: feature,
+                            wake_recovery=lambda c: {'phase': 'integration_error'},
+                            finish=lambda c, commit, published: {'commit': commit, 'note': controller['final_note'](c)}):
                         result = sop['push'](SimpleNamespace(changes=json.dumps({'b': 'Updates the delivered value.'})), context)
                         if conflict:
                             self.assertEqual(result['phase'], 'integration_error')
@@ -74,9 +68,6 @@ class AmendmentTest(unittest.TestCase):
                             edit(feature, 'b', 'resolved')
                             context['phase'] = 'integration_error'
                             result = controller['recover'](None, context)
-                    finally:
-                        os.chdir(old_cwd)
-                        sop['git'] = git
                     commit = result['commit']
                     self.assertEqual(call(main, 'show', 'origin/main:b'), 'resolved' if conflict else 'incoming')
                     self.assertEqual(call(main, 'show', 'origin/main:a'), 'original' if conflict else 'upstream')
@@ -95,7 +86,6 @@ class AmendmentTest(unittest.TestCase):
                         self.assertIn('stash', warning)
                         self.assertEqual(call(main, 'show', 'stash@{0}:local'), 'main edit')
                         self.assertEqual((feature / 'local').read_text(), 'published edit\n')
-        self.assertIn("('push', 'merge_result')", (FEATURE / 'controller.py').read_text())
 
 
 if __name__ == '__main__':

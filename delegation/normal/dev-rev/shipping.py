@@ -91,14 +91,25 @@ def retained_rebase(repo):
                  if (repo / git(repo, 'rev-parse', '--git-path', name)).is_dir()), None)
 
 
+def replay_tree(repo, base, upstream, commit):
+    return git(repo, 'merge-tree', '--write-tree', '--merge-base=' + base, upstream, commit).splitlines()[0]
+
+
+def require_replay(context):
+    try:
+        replay_tree('.', 'HEAD', 'HEAD', 'HEAD')
+    except ValueError as error:
+        hint = 'Put Git with `merge-tree --write-tree --merge-base=<commit>` support on the workflow PATH and retry this action.'
+        raise context.get('error', ValueError)('git_prerequisite', f'{hint} {error}', hint) from error
+
+
 def approved_rebase_tree(repo, binding, approved, upstream):
     """Reconstruct a clean replay without touching the index or retained rebase."""
     try:
         if len(git(repo, 'rev-list', '--parents', '-n', '1', approved).split()) != 2:
             raise ValueError('The approved feature must be one non-merge commit.')
         git(repo, 'merge-base', '--is-ancestor', upstream, 'origin/' + binding['parent_branch'])
-        return git(repo, 'merge-tree', '--write-tree', '--merge-base=' + approved + '^',
-                   upstream, approved).splitlines()[0]
+        return replay_tree(repo, approved + '^', upstream, approved)
     except ValueError as error:
         raise ValueError('Cannot verify a clean replay of the approved feature onto main. '
                          'Preserve Git state; only corrections to the feature need Developer resubmission and fresh approval.') from error

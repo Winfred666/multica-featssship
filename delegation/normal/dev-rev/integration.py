@@ -5,7 +5,7 @@ from pathlib import Path
 
 from featssship import bind_direction, check_repo, cli, git, has_manual, test
 from shipping import (FINAL_DONE, advance_parent, approved_rebase_tree, diff_report, feature_link,
-                      feature_repo, finish, retained_rebase, shared_repo, verify_approved_revision)
+                      feature_repo, finish, require_replay, retained_rebase, shared_repo, verify_approved_revision)
 from thread import handoff_on_save
 
 
@@ -70,6 +70,7 @@ def verdict(args, context):
     if args.event == 'approve':
         if context['agent_id'] != binding['reviewer_id'] or context['agent_id'] == binding['developer_id']:
             raise ValueError('Only the assigned Reviewer can approve the submitted revision.')
+        require_replay(context)
         return wait_for_approval(context) if manual_required(context) else {'phase': 'final_approve'}
     if args.event == 'rework':
         if context['phase'] == 'integration_error':

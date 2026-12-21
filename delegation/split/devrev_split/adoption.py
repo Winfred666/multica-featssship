@@ -1,8 +1,8 @@
 """MAIN publishes the measured change. Both outcomes reuse dev-rev's owned worktree cleanup."""
 import os
 from pathlib import Path
-import sys
 
+import shipping
 from featssship import cli, config_ref, git, link_config
 
 EVALUATION_KEY = 'featssship.experiment_evaluation'
@@ -10,8 +10,6 @@ EVALUATION_KEY = 'featssship.experiment_evaluation'
 
 def publish(context):
     """Save the exact revision before push so a lost response only needs verification."""
-    from shipping import advance_parent, push_parent
-
     repo, binding, state = Path.cwd(), context['binding'], context['state']
     branch, approved = binding['parent_branch'], state['commit']
     evidence = config_ref(context['issue'], EVALUATION_KEY)
@@ -23,7 +21,7 @@ def publish(context):
         return git(repo, 'rev-parse', 'origin/' + branch)
 
     def replay(tip):
-        return git(repo, 'merge-tree', '--write-tree', '--merge-base=' + state['base'], tip, approved).splitlines()[0]
+        return shipping.replay_tree(repo, state['base'], tip, approved)
 
     tip = current_main()
     commit = state.get('integrated', approved)
@@ -34,14 +32,12 @@ def publish(context):
             commit = git(repo, 'commit-tree', replay(tip), '-p', tip, '-m', subject)
         state['integrated'] = commit
         context['save_state']()
-        push_parent(repo, branch, commit)
+        shipping.push_parent(repo, branch, commit)
         tip = current_main()
         git(repo, 'merge-base', '--is-ancestor', commit, tip)
     if commit != tip and replay(tip) != git(repo, 'rev-parse', tip + '^{tree}'):
         raise ValueError('Current main no longer contains the approved experiment changes.')
-    warning = advance_parent(repo, binding, tip)
-    if warning:
-        print(warning, file=sys.stderr)
+    shipping.advance_parent(repo, binding, tip)
     link_config(context['issue_id'], {**evidence, 'integrated': commit}, EVALUATION_KEY)
     return commit
 
@@ -51,8 +47,6 @@ def finish(args, context):
     digraph finish { MAIN -> publish -> verify -> close_reviewer; cancel -> close_reviewer;
         close_reviewer -> release_and_close_developer; }
     ```"""
-    import shipping
-
     state, cwd = context['state'], Path.cwd()
     child = cli('issue', 'get', state['developer_issue_id'])
     status = 'done' if args.event == 'integrate' else 'cancelled'

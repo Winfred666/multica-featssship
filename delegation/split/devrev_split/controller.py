@@ -7,7 +7,7 @@ from pathlib import Path
 from featssship import (DELEGATION_KEY, bind_direction, check_feature_diff, check_main, check_repo, check_subject,
                        clean, cli, comment, config_ref, feature_config, git, index_worktree, link_config, mention, repo_root)
 from adoption import EVALUATION_KEY, finish
-from shipping import approval_options
+from shipping import approval_options, require_replay
 from thread import deliver_handoff as artifacts, handoff_on_save, require_member_answer
 from score import evaluate, numeric_score
 from sop import Completed, Option, Parameter, State, Workflow
@@ -246,6 +246,7 @@ def submit(args, context):
     """```dot
     digraph submit { saved_evidence -> two_paragraph_note -> human_decision; }
     ```"""
+    require_replay(context)
     state, binding = context['state'], context['binding']
     if not state.get('delivered'):
         note = delivery(args.review, context)
