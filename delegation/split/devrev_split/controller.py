@@ -5,7 +5,7 @@ import shlex
 from pathlib import Path
 
 from featssship import (DELEGATION_KEY, bind_direction, check_feature_diff, check_main, check_repo, check_subject,
-                       clean, cli, comment, config_ref, feature_config, git, index_worktree, link_config, mention, repo_root, run)
+                       clean, cli, comment, config_ref, feature_config, git, index_worktree, link_config, mention, repo_root)
 from adoption import EVALUATION_KEY, finish
 from shipping import approval_options
 from thread import deliver_handoff as artifacts, handoff_on_save, require_member_answer
@@ -137,15 +137,12 @@ def validate_pipeline(repo, commit, child, settings):
 
 def visual_reference(child, settings, args):
     metadata = child.get('metadata', {})
-    linked = config_ref(child, 'independent_artifacts') or []
-    attached = {row['id'] for row in child.get('attachments', [])}
     selected = args.visual_attachment or metadata.get('visual_attachment') or settings.get('visual_attachment')
-    for key in ([selected] if selected else [*reversed(linked), *sorted(attached)]):
-        image = json.loads(run('multica', 'attachment', 'get', key))
-        if image.get('issue_id') != child['id'] and key not in linked and key not in attached:
-            raise ValueError('Link the visual to the Developer issue.')
-        if image.get('content_type', '').startswith('image/'):
-            return {'id': key, 'url': image['markdown_url']}
+    for image in child.get('attachments', []):
+        if image.get('issue_id') != child['id'] or (selected and image['id'] != selected):
+            continue
+        if image.get('content_type', '').startswith('image/') and image.get('markdown_url'):
+            return {'id': image['id'], 'url': image['markdown_url']}
     if selected or settings.get('require_visual'):
         raise ValueError('Link the required image to the Developer issue.')
 
