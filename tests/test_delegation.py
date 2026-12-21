@@ -2,11 +2,14 @@ import json
 from pathlib import Path
 import shlex
 import shutil
+import sys
+from unittest.mock import patch
 from urllib.parse import urlsplit
 import uuid
 
 from test_workflow import MULTICA, ROOT, WorkflowFixture
 from featssship import DELEGATION_KEY, DISPATCH_KEY, config_ref
+from guardrails import activate, hooks
 
 
 class DelegationTests(WorkflowFixture):
@@ -71,16 +74,20 @@ class DelegationTests(WorkflowFixture):
         self.assertNotIn('manual', self.document(child, DELEGATION_KEY)['issues'][0])
         self.assertIn('manual', {label['name'] for label in child['labels']})
 
-    def test_manual_rework_and_cancel(self):
+    def manual_child(self):
         self.install()
         main, thread, name, env, path = self.start_batch([dict(name='repair', request='Repair message.', manual=True)])
         self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', path, env=env)
         self.confirm(name, env)
         child, = [row for row in self.db()['issues'].values() if row.get('parent_issue_id') == main['id']]
+        env.update(MULTICA_ISSUE_ID=child['id'], MULTICA_AGENT_ID=child['assignee_id'], MULTICA_COMMENT_ID='')
+        return main, thread, name, env, child
+
+    def test_manual_rework_and_cancel(self):
+        main, thread, _, env, child = self.manual_child()
         issue, developer = child['id'], child['assignee_id']
         tree = self.repo / '.git/featsship' / issue
         skill = 'multica-featssship-develop-review'
-        env.update(MULTICA_ISSUE_ID=issue, MULTICA_COMMENT_ID='')
 
         def step(*args, ok=True):
             return json.loads(self.call(MULTICA, 'sop', 'run', skill, *args, cwd=tree, env=env, ok=ok).stdout)
@@ -112,6 +119,35 @@ class DelegationTests(WorkflowFixture):
         self.assertEqual(db['issues'][issue]['status'], 'cancelled')
         self.assertIn('/note sub-issue CANCELLED: ' + reason, [row['content'] for row in db['comments']
                       if row['issue_id'] == main['id'] and row.get('parent_id') == thread])
+        self.assertFalse(tree.exists())
+
+    def test_packaged_manual_approval(self):
+        main, _, name, env, child = self.manual_child()
+        issue = child['id']
+        tree = self.repo / '.git/featsship' / issue
+        skill = 'multica-featssship-develop-review'
+        run = (MULTICA, 'sop', 'run', skill)
+        self.call(*run, cwd=tree, env=env)
+        (tree / 'message.txt').write_text('shipped\n')
+        self.call('git', 'commit', '-am', child['title'], cwd=tree)
+        self.call(*run, 'submit', '--summary', 'Ship', '--changes', '{"message.txt":"Ship"}', cwd=tree, env=env)
+        env['MULTICA_AGENT_ID'] = config_ref(main)['installed_reviewer_id']
+        self.call(*run, 'approve', '--finding', 'Verified.', cwd=tree, env=env)
+        state = config_ref(self.db()['issues'][issue], 'sop.' + skill)
+        self.assertEqual(Path(state['workdir']), tree.resolve())
+        self.assertEqual(state['remote_lease'], state['commit'])
+        command, actor = self.batch_callback(skill, env, 'final_approve')
+        skills = self.repo / '.agents/skills'
+        with patch('guardrails.policy_python', return_value=sys.executable):
+            activate(self.repo, *hooks(self.repo), [ROOT / 'installation', skills / name, skills / skill,
+                                                   skills / 'multica-featssship-devrev-split'])
+        if python := shutil.which('python3.9'):
+            actor['FEATSSSHIP_PYTHON'] = python
+        result = self.call(*command, cwd=state['workdir'], env=actor)
+        saved = config_ref(self.db()['issues'][issue], 'sop.' + skill)
+        self.assertEqual(json.loads(result.stdout)['status'], 'done', saved.get('integration_error'))
+        self.assertEqual(self.call('git', 'rev-parse', 'main', cwd=self.remote).stdout.strip(), state['commit'])
+        self.assertFalse(self.call('git', 'ls-remote', 'origin', 'refs/heads/' + child['metadata']['git_remote_branch']).stdout)
         self.assertFalse(tree.exists())
 
     def test_live_manual_label_after_submission(self):

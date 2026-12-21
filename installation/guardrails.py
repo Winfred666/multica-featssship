@@ -114,11 +114,11 @@ def activate(repo, managed, active, project, skills=()):
             if path.name != 'pre-commit' and path.is_file() and os.access(path, os.X_OK) and not path.name.endswith('.sample'):
                 write(managed / path.name, (forward + delegate).encode(), True)
     if (repo / 'installation/release.py').is_file() and (repo / 'delegation/normal/dev-rev/controller.py').is_file():
-        write(managed / 'pre-push', (forward + 'exec python3 installation/release.py --pre-push "$hook" "$@"\n').encode(), True)
+        write(managed / 'pre-push', (forward + 'exec python3.11 installation/release.py --pre-push "$hook" "$@"\n').encode(), True)
     elif skills:
         origin = skills[0] / 'source.json'
         source = Path(json.loads(origin.read_text())['path']) / 'installation' if origin.is_file() else skills[0]
-        check = shlex.join(['python3', str(source / 'release.py'), '--installed', *map(str, skills)])
+        check = shlex.join(['python3.11', str(source / 'release.py'), '--installed', *map(str, skills)])
         write(managed / 'pre-push', (forward + check + ' </dev/null || exit 1\n' + delegate).encode(), True)
     check = '"$python" -I "$policy"'
     command = forward + f'''python={shlex.quote(str(python))}

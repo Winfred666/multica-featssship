@@ -259,7 +259,8 @@ def check_feature_diff(repo, binding, base, commit):
     diff = git(repo, 'diff', '--name-status', '-z', '--no-renames', base, commit, '--')
     if not docs_work(binding):
         entries = iter(diff.split('\0')[:-1])
-        for status, path in zip(entries, entries, strict=True):
+        for status in entries:
+            path = next(entries)
             if status != 'D' and path.lower().endswith(('.md', '.markdown')):
                 raise ValueError(f"{path!r} is a Markdown write. Move it to a separate {binding['docs_direction']} direction issue.")
     return bool(diff)

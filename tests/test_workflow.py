@@ -210,7 +210,7 @@ class WorkflowFixture(unittest.TestCase):
         script.write_text('#!' + sys.executable + '\nimport os, runpy, sys\nif sys.argv[1:2] == [\"sop\"]: os.execv(' + repr(MULTICA) + ', [' + repr(MULTICA) + ', *sys.argv[1:]])\nrunpy.run_path(' + repr(str(ROOT / 'tests/fake_multica.py')) + ", run_name='__main__')\n")
         script.chmod(0o755)
         python = binaries / 'python3'
-        python.write_text(f'#!/bin/sh\nexport MULTICA_CLI_PATH="{script}"\nexec "{sys.executable}" "$@"\n')
+        python.write_text(f'#!/bin/sh\nexport MULTICA_CLI_PATH="{script}"\nexec "${{FEATSSSHIP_PYTHON:-{sys.executable}}}" "$@"\n')
         python.chmod(0o755)
         self.env.update(PATH=str(binaries) + os.pathsep + os.environ['PATH'], FEATSSSHIP_FAKE_DB=str(self.db_path))
         config = {'repository': str(self.remote), 'delegator': {'name': 'Delegator', 'runtime_id': self.ids['runtime'], 'model': 'fixture', 'thinking_level': 'high'}, 'developer': {'name': 'Developer', 'runtime_id': self.ids['runtime'], 'model': 'fixture'},
