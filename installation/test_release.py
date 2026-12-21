@@ -75,7 +75,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_downstream_hooks_use_shared_checker_and_keep_public_templates(self):
         ws = self.fixture(test_guardrails.GuardrailTests)
-        (ws.repo / '.gitignore').write_text('!/.env.example\n!**/.env.template\n.env.*\n')
+        (ws.repo / '.gitignore').write_text('!/.env.example\n!**/.env.template\n')
         ws.git('commit', '-am', 'Public examples')
         ws.git('push', 'origin', 'stable')
         skills = ws.repo / '.agents/skills'

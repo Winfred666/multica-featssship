@@ -40,11 +40,9 @@ def build(role, destination, *, name=None):
             shutil.copyfile(DELEGATION / 'common' / filename, destination / filename)
         shutil.copyfile(DELEGATION / 'split' / 'PROJECT.md', destination / 'PROJECT.md')
     elif role == 'installation':
-        from guardrails import POLICY, SOURCE, policy_revision, published_blobs
+        from guardrails import POLICY, SOURCE
         (destination / POLICY.parent).mkdir(exist_ok=True)
         shutil.copyfile(SOURCE, destination / POLICY)
-        versions = [policy_revision(), *published_blobs()]
-        (destination / POLICY).with_suffix('.rev').write_text('\n'.join(versions) + '\n')
         for filename in ('install.py', 'packages.py', 'role_tools.py', 'guardrails.py', 'stage.py', 'upgrade.py', 'uninstall.py', 'public_score.py'):
             shutil.copyfile(source / filename, destination / filename)
         if (ROOT.parent / '.git').exists():

@@ -298,16 +298,19 @@ def index_worktree(worktree):
         raise ValueError(f'CodeGraph did not create a local index in {worktree} (exit {result.returncode}).')
 
 
-def exclude_local(repo):
-    path = Path(git(repo, 'rev-parse', '--git-path', 'info/exclude'))
-    if not path.is_absolute():
-        path = repo / path
+def exclude_local(repo, patterns=('/.codegraph/', '/.multica/featssship/', '/.agents/skills/multica-featssship*/')):
+    path = Path(git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')) / 'info/exclude'
+    if path.is_symlink() or path.parent.is_symlink():
+        raise ValueError('Cannot add local exclusions through a symlink.')
     path.parent.mkdir(parents=True, exist_ok=True)
-    existing = path.read_text() if path.exists() else ''
-    for pattern in ('/.codegraph/', '/.multica/featssship/', '/.agents/skills/multica-featssship*/'):
-        if pattern not in existing.splitlines():
-            existing += '\n' + pattern + '\n'
-    path.write_text(existing)
+    existing = path.read_bytes() if path.exists() else b''
+    rules = set(existing.splitlines())
+    missing = [rule for rule in map(str.encode, patterns) if rule not in rules]
+    if missing:
+        with path.open('ab') as output:
+            if existing and not existing.endswith(b'\n'):
+                output.write(b'\n')
+            output.write(b'\n'.join(missing) + b'\n')
 
 
 def test(repo, command):

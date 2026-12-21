@@ -286,7 +286,7 @@ def deploy(config, issue, root, *, installer=None):
     if command := config.get('verify_command'):
         result = subprocess.run(shlex.split(command), cwd=repo, input=json.dumps(settings), text=True, capture_output=True)
         if result.returncode:
-            raise ValueError(f'Project verification failed (exit {result.returncode}). No guardrails published.')
+            raise ValueError(f'Project verification failed (exit {result.returncode}).')
     equip(repo, dict(config, skills=skills))
     if hooks:
         hooks.install(repo, settings)

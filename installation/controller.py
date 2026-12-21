@@ -16,10 +16,10 @@ PROMPT = ('Revise the shared featssship-config.json attachment with publish --pa
           'Supply the Git URL and each direction’s scope, questions and test_command. The docs DEV direction is included automatically. '
           'For exp use evaluate.py '
           'for private evaluation or a trusted public scorer that ends stdout with a JSON object containing only a numeric score field. '
-          'Optional verify_command reads settings as JSON on stdin and must pass before guardrails are published. '
+          'Optional verify_command reads settings as JSON on stdin and must pass before local hooks are installed. '
           'Set role.id to reuse a live agent or remove it to create one. Reviewer must be distinct from MAIN and Developer. '
           'Use mcp_config: {} to opt out of default tools. Keep secrets and private experiments out of this attachment. '
-          'Confirmation installs tools and workflows, pushes changed GitHub lint rules and creates MAIN.')
+          'Confirmation installs tools and workflows and creates MAIN. GitHub projects also get local Git hooks.')
 
 
 def observed(context):
