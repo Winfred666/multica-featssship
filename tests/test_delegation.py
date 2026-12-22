@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 import uuid
 
 from test_workflow import MULTICA, ROOT, WorkflowFixture
-from featssship import DELEGATION_KEY, DISPATCH_KEY, config_ref
+from featssship import DELEGATION_KEY, config_ref
 from guardrails import activate, hooks
 
 
@@ -280,7 +280,7 @@ class DelegationTests(WorkflowFixture):
                 self.call(MULTICA, 'sop', 'run', name, 'request_changes', '--change-request', 'Edit request',
                           env={**env, 'MULTICA_COMMENT_ID': str(uuid.uuid4())})
                 saved = self.assert_wakeup_after_save(main, name, thread, 'edit')
-                self.assertEqual(saved['reply_parent'], thread)
+                self.assertEqual(saved['attachment_id'], row['id'])
                 self.assertEqual(saved['change_request'], 'Edit request')
                 self.assertIn('Edit request', saved['output']['instruction'])
 
@@ -347,7 +347,7 @@ class DelegationTests(WorkflowFixture):
         self.db_path.write_text(json.dumps(db))
         self.assertIn('Developer issue', json.loads(candidate(commit).stdout)['error']['message'])
         db = self.db()
-        db['issues'][developer['id']]['metadata']['independent_artifacts'] = json.dumps([image])
+        db['issues'][developer['id']]['attachments'] = [dict(db['attachments'][image], issue_id=developer['id'])]
         self.db_path.write_text(json.dumps(db))
         route = 'Connected source to output. Public checks passed.'
         self.call(MULTICA, 'sop', 'run', skill, 'candidate_ready', '--issue', review['id'], '--summary', route, env=env)
@@ -361,6 +361,66 @@ class DelegationTests(WorkflowFixture):
         self.assertIn('/image', state['output']['instruction'])
         self.assertIn('Is the variant valid?', state['output']['instruction'])
 
+    def test_retry_before_child_link_and_repeated_completion(self):
+        self.install()
+        previous = []
+        for event in ('confirm', 'hotpatch'):
+            main, thread, name, env, path = self.start_batch([{'name': event, 'request': 'Fix it.'}])
+            run = (MULTICA, 'sop', 'run', name)
+            if event == 'confirm':
+                self.call(*run, 'refresh', '--config-file', path, env=env)
+                command, actor = self.batch_callback(name, env)
+            else:
+                command, actor = (*run, event), env
+            failed = self.call(*command, env=dict(actor, FEATSSSHIP_FAIL_KEY=DELEGATION_KEY), ok=False)
+            self.assertIn('Interrupted before metadata write', failed.stdout)
+            db = self.db()
+            child, = [row for row in db['issues'].values()
+                      if row.get('parent_issue_id') == main['id'] and row['status'] == 'backlog']
+            self.assertNotIn(DELEGATION_KEY, child['metadata'])
+            self.assertEqual(set(db['issues'][main['id']]['metadata']), {*main['metadata'], 'sop.' + name})
+            self.call(*command, env=actor)
+            previous.append((child['id'], thread))
+            db = self.db()
+            self.assertEqual(db['issues'][main['id']]['metadata'], main['metadata'])
+            self.assertEqual(sum(call[:2] == ['issue', 'create'] and main['id'] in call for call in db['calls']), len(previous))
+            for child_id, original_thread in previous:
+                child = db['issues'][child_id]
+                self.assertEqual(child['status'], 'todo')
+                self.assertEqual(self.document(child, DELEGATION_KEY)['dispatch_thread'], original_thread)
+
+    def test_confirm_resumes_after_remote_branch_metadata_failure(self):
+        self.install()
+        main, _, name, env, path = self.start_batch([dict(name='reserve', request='Fix it.', manual=True)])
+        self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', path, env=env)
+        command, actor = self.batch_callback(name, env)
+        failed = self.call(*command, env=dict(actor, FEATSSSHIP_FAIL_KEY='git_remote_branch'), ok=False)
+        self.assertIn('Interrupted before metadata write', failed.stdout)
+        child, = [row for row in self.db()['issues'].values() if row.get('parent_issue_id') == main['id']]
+        self.assertEqual(child['status'], 'backlog')
+        self.assertNotIn('git_remote_branch', child['metadata'])
+        branch = 'feat/messages/reserve'
+        ref = 'refs/heads/' + branch
+        self.assertEqual(self.call('git', 'ls-remote', 'origin', ref).stdout.split(), [child['metadata']['git_base_commit'], ref])
+        self.call(*command, env=actor)
+        db = self.db()
+        resumed, = [row for row in db['issues'].values() if row.get('parent_issue_id') == main['id']]
+        self.assertEqual((resumed['id'], resumed['status']), (child['id'], 'todo'))
+        self.assertEqual(resumed['metadata']['git_remote_branch'], branch)
+        self.assertEqual(db['issues'][main['id']]['metadata'], main['metadata'])
+
+    def test_confirm_rejects_unrelated_remote_at_same_base(self):
+        self.install()
+        main, _, name, env, path = self.start_batch([dict(name='claimed', request='Fix it.', manual=True)])
+        self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', path, env=env)
+        command, actor = self.batch_callback(name, env)
+        self.call('git', 'push', 'origin', 'HEAD:refs/heads/feat/messages/claimed')
+        for _ in range(2):
+            self.assertIn('already claimed', self.call(*command, env=actor, ok=False).stdout)
+        child, = [row for row in self.db()['issues'].values() if row.get('parent_issue_id') == main['id']]
+        self.assertEqual(child['status'], 'backlog')
+        self.assertNotIn('git_remote_branch', child['metadata'])
+
     def test_dispatch_completion_help_and_reentry(self):
         from packages import build
         name = 'multica-featssship'
@@ -372,7 +432,7 @@ class DelegationTests(WorkflowFixture):
         config.update(manual=True, installed_developer_id=str(uuid.uuid4()),
                       installed_reviewer_id=str(uuid.uuid4()))
         self.write_answers(config)
-        thread, child_id = self.env['MULTICA_COMMENT_ID'], str(uuid.uuid4())
+        thread = self.env['MULTICA_COMMENT_ID']
         items = [{'name': 'callback', 'request': 'Ship callback fix.'}, {'name': 'retry', 'request': 'Ship retry fix.'}]
         task = self.base / 'main-task'
         task.mkdir()
@@ -384,18 +444,16 @@ class DelegationTests(WorkflowFixture):
         self.call(*run, 'refresh', '--config-file', state['draft']['path'], cwd=task, env=env)
         db = self.db()
         main = db['issues'][self.ids['installer']]
-        reference = config_ref(main, DELEGATION_KEY)
-        batch = self.document(main, DELEGATION_KEY)
-        progress = config_ref(main, DISPATCH_KEY)
-        main['metadata'][DISPATCH_KEY] = json.dumps(dict(progress, items=[{'issue_id': child_id}, {}]))
-        db['issues'][child_id] = {'id': child_id, 'status': 'backlog', 'labels': [], 'metadata': {}}
-        self.db_path.write_text(json.dumps(db))
+        row = db['attachments'][config_ref(main, 'sop.' + name)['attachment_id']]
+        reference = dict(issue_id=main['id'], filename=row['filename'], attachment_id=row['id'])
+        batch = json.loads(row['data'])
         command, actor = self.batch_callback(name, env)
         self.call('git', 'branch', 'feat/messages/retry')
         result = self.call(*command, cwd=task, env=actor, ok=False)
         self.assertIn('already claimed', result.stdout, result.stderr)
-        first_child = self.db()['issues'][child_id]
-        self.assertEqual(first_child['status'], 'todo')
+        first_child, = [row for row in self.db()['issues'].values()
+                        if row.get('parent_issue_id') == main['id'] and row['status'] == 'todo']
+        child_id = first_child['id']
         self.assertEqual(first_child['title'], 'feat(message): callback')
         self.call('git', 'branch', '-m', 'feat/messages/retry', 'fixture-claimed')
         result = self.call(*command, cwd=task, env=actor)
@@ -407,17 +465,11 @@ class DelegationTests(WorkflowFixture):
         self.assertEqual(self.call('git', 'branch', '--show-current', cwd=worktree).stdout.strip(),
                          'feat/messages/callback')
         metadata = self.db()['issues'][main['id']]['metadata']
-        self.assertNotIn(DISPATCH_KEY, metadata)
         self.assertNotIn('sop.' + name, metadata)
         self.assertEqual(config_ref(child, DELEGATION_KEY), {**reference, 'index': 0})
         self.assertEqual(self.document(child, DELEGATION_KEY), batch)
-        self.assertEqual(sum(call[:2] == ['issue', 'create'] for call in self.db()['calls']), 1)
+        self.assertEqual(sum(call[:2] == ['issue', 'create'] for call in self.db()['calls']), 2)
 
-        db = self.db()
-        db['issues'][main['id']]['metadata'][DISPATCH_KEY] = json.dumps(
-            dict(progress, items=[{'issue_id': child_id, 'dispatched': True}]))
-        self.db_path.write_text(json.dumps(db))
-        metadata = db['issues'][main['id']]['metadata']
         help_text = self.call(MULTICA, 'sop', 'run', name, '--help', cwd=task, env=env).stdout
         self.assertEqual(help_text.strip(), (skills / name / 'SKILL.md').read_text().split('---', 2)[2].strip())
         self.assertEqual(self.db()['issues'][main['id']]['metadata'], metadata)
@@ -431,5 +483,5 @@ class DelegationTests(WorkflowFixture):
         draft = json.loads(Path(state['draft']['path']).read_text())
         self.assertEqual(draft['issues'], [{'direction': 'message'}])
         self.assertEqual(draft['dispatch_thread'], new_thread)
-        self.assertNotEqual(state['draft']['reference'], reference)
+        self.assertNotEqual(Path(state['draft']['path']).name, reference['filename'])
         self.assertEqual(self.document(child, DELEGATION_KEY), batch)

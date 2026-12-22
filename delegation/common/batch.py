@@ -1,6 +1,5 @@
 """MAIN drafts a batch; outer confirms dispatch or requests changes."""
 import atexit
-from contextlib import contextmanager
 import fcntl
 import json
 from pathlib import Path
@@ -8,14 +7,12 @@ import tempfile
 from urllib.parse import quote
 import uuid
 
-from featssship import (DELEGATION_KEY, DISPATCH_KEY, attachment, check_main, cli, config_ref,
-                        delegation_config, docs_direction, download_config, git, link_config, read_config)
+from featssship import (DELEGATION_KEY, check_main, cli, config_ref, delegation_config, docs_direction,
+                        download_config, git, link_config, read_config)
 
 from thread import handoff_on_save, write_config
 from sop import Completed, FINISHED
-from wrapper import delete_state
-
-SOP_DISPLAY_NAME = 'multica-featssship-delegation'
+from wrapper import save_state, state_key
 
 FIELDS = {**dict.fromkeys(('name', 'request', 'direction', 'title', 'scope', 'github_issue', 'branch', 'review_question_profile', 'parent_branch', 'developer_id'), str),
           'manual': bool, 'experiment': dict, 'sandbox': dict, 'questions': list}
@@ -37,64 +34,46 @@ def dispatch_lock(common, name):
     return lock
 
 
-def request_lock(thread):
-    common = git(Path(__file__).resolve().parent, 'rev-parse', '--path-format=absolute', '--git-common-dir')
-    return dispatch_lock(common, 'thread-' + thread)
-
-
-def same_batch(main, context, state):
-    current = config_ref(main, 'sop.' + context['skill']) or {}
-    if any(current.get(key) != state.get(key) for key in ('status', 'draft', 'questionnaire')):
-        return False
-    pending = config_ref(main, DISPATCH_KEY) or {}
-    return 'draft' in state or pending.get('draft_attachment_id') == context['revision']
-
-
-def lock_current_batch(context, state):
-    """Hold the request lock until the CLI saves the transition and its questionnaire."""
-    thread = context['record']['thread']
-    context['batch_lock'] = request_lock(thread)
-    atexit.register(context['batch_lock'].close)
+def lock_main(context):
+    """Finish any interrupted create/link pair before another writer uses MAIN's single state."""
+    lock = dispatch_lock(context['common'], context['issue_id'])
+    atexit.register(lock.close)
     main = cli('issue', 'get', context['issue_id'])
-    if not same_batch(main, context, state):
-        raise context['error'](*BATCH_CHANGED)
-    if context['args'].event in ('refresh', 'request_changes'):
-        if config_ref(main, DISPATCH_KEY + '.' + thread):
-            raise ValueError('Resume the hotpatch on this request thread.')
-        pending = config_ref(main, DISPATCH_KEY) or {}
-        if pending.get('thread') == thread and any(item.get('issue_id') for item in pending.get('items', [])):
-            raise ValueError('Children exist; resume dispatch instead of editing this batch.')
+    current = config_ref(main, state_key(context)) or {}
+    if pending := current.pop('creating', None):
+        rows = cli('issue', 'children', main['id'])['unstaged']
+        matches = [child for child in rows if child['number'] > pending['after']
+                   and child['creator_id'] == context['agent_id'] and child['status'] == 'backlog']
+        if len(matches) > 1:
+            raise ValueError('Multiple new backlog children. Reconcile the interrupted dispatch before retrying.')
+        if matches and not config_ref(matches[0], DELEGATION_KEY):
+            attachment_id = pending.get('attachment_id') or current['attachment_id']
+            row = next(row for row in main['attachments'] if row['id'] == attachment_id)
+            link_config(matches[0]['id'], dict(reference(main, row), index=pending['index']), DELEGATION_KEY)
+        save_state(context, current)
+    return main, current, lock
 
 
-@contextmanager
-def dispatch_checkpoint(context, thread):
-    """Close the original batch under its request lock without publishing a transient FINISHED state."""
-    state = context['initial']
-    active = thread == context['record']['thread']
-    with request_lock(thread):
-        main = cli('issue', 'get', context['issue_id'])
-        pending = config_ref(main, DISPATCH_KEY) or {}
-        patch = config_ref(main, DISPATCH_KEY + '.' + thread)
-        if active and not same_batch(main, context, state):
-            if not patch or context['args'].event != 'hotpatch':
-                raise context['error'](*BATCH_CHANGED)
-            active = False
-        yield pending, patch
-        if active and same_batch(cli('issue', 'get', context['issue_id']), context, state):
-            if 'revision' in context:
-                cli('issue', 'metadata', 'delete', context['issue_id'], '--key', DISPATCH_KEY)
-            if 'questionnaire' in state:
-                state['questionnaire']['args'] = context['argv']
-            delete_state(dict(context, state=state))
+def hotpatch_filename(thread):
+    return 'featssship.delegation-hotpatch-' + quote(thread, safe='') + '.json'
 
 
-def save_progress(context):
-    link_config(context['issue_id'], context['record'], context.get('dispatch_key', DISPATCH_KEY))
+def reference(main, row):
+    return {'issue_id': main['id'], 'filename': row['filename'], 'attachment_id': row['id']}
+
+
+def batch_children(main, attachment_id):
+    rows = cli('issue', 'children', main['id'])['unstaged']
+    children = {}
+    for child in rows:
+        link = config_ref(child, DELEGATION_KEY)
+        if link and link.get('attachment_id') == attachment_id:
+            children[link['index']] = child
+    return children, max((child['number'] for child in rows), default=0)
 
 
 def batch_config(batch, context, *, hotpatch=False):
-    envelope = {'source': context.get('batch_source') or config_ref(context['main']), 'main_issue_id': context['issue_id'],
-                'dispatch_thread': context['record']['thread']}
+    envelope = {'source': context['source'], 'main_issue_id': context['issue_id'], 'dispatch_thread': context['thread']}
     if (not isinstance(batch, dict) or set(batch) - {'issues', 'resolved', *envelope}
             or not isinstance(batch.get('issues'), list) or not batch['issues']
             or any(key in batch and batch[key] != value for key, value in envelope.items())):
@@ -120,58 +99,84 @@ def batch_config(batch, context, *, hotpatch=False):
     return config
 
 
-def delegation_ref(issue_id):
-    return {'issue_id': issue_id, 'filename': 'featssship.delegation-' + str(uuid.uuid4()) + '.json'}
+def publish(context, filename, config):
+    target = {'issue_id': context['issue_id'], 'filename': filename}
+    comment = write_config(dict(context, state={}), target, config)
+    return comment['attachments'][0]
 
 
-def publish(batch, context):
-    config = batch_config(batch, context)
-    write_config(context, context['reference'], config)
-    link_config(context['issue_id'], context['reference'], DELEGATION_KEY)
-    context['record'] = {'thread': config['dispatch_thread'],
-                         'draft_attachment_id': attachment(context['reference'])['id']}
-    save_progress(context)
+def load_batch(context, state):
+    main, args = context['main'], context['args']
+    source = config_ref(main)
+    if not state:
+        if not args.thread:
+            raise ValueError('Start with --thread <original MAIN request comment>.')
+        context.update(thread=args.thread, source=source, installed=read_config(source))
+        batch = json.loads(args.config) if args.config is not None else {'issues': [{}]}
+        path = Path(tempfile.mkdtemp(prefix='featssship-delegation-')) / f'featssship.delegation-{uuid.uuid4()}.json'
+        path.write_text(json.dumps(batch_config(batch, context), indent=2) + '\n')
+        context['config_path'] = str(path)
+        args.config, context['argv'] = None, []
+        return
+    if draft := state.get('draft'):
+        path = Path(draft['path'])
+        if 'attachment_id' in draft:
+            source = dict(source, attachment_id=draft['attachment_id'])
+        context.update(thread=draft['thread'], source=source, config=json.loads(path.read_text()))
+    else:
+        if args.config is not None:
+            raise ValueError('Use refresh to edit the current batch.')
+        row = next((row for row in main['attachments'] if row['id'] == state['attachment_id']), None)
+        if not row:
+            raise context['error'](*BATCH_CHANGED)
+        path = download_config(reference(main, row), tempfile.mkdtemp(prefix='featssship-delegation-'), main)
+        config = json.loads(path.read_text())
+        context.update(attachment=row, config=config, thread=config['dispatch_thread'], source=config['source'])
+    context.update(config_path=str(path), installed=read_config(context['source']))
 
 
 def configured(context):
-    """Pass dispatch its initial state without letting a rejected command overwrite the saved batch."""
+    """Only hand the engine a writable state for the current, locked batch."""
+    if 'main' in context:
+        return
+    state, context['state'] = context['state'], {}
     main, args = cli('issue', 'get', context['issue_id']), context['args']
     if main.get('duplicate_of') or main['status'] in ('done', 'cancelled') or main.get('status_category') == 'closed':
         raise Completed('MAIN is closed. End this turn silently.', target=FINISHED)
-    check_main(context, main)
-    source = config_ref(main)
-    if not source or main['workspace_id'] != context['workspace_id'] or main['assignee_id'] != context['agent_id']:
+    check_main(dict(context, state={}), main)
+    if not config_ref(main) or main['workspace_id'] != context['workspace_id'] or main['assignee_id'] != context['agent_id']:
         raise context['error']('wrong_agent', 'Use the configured MAIN and its native assignee.')
-    context.update(main=main, reference=config_ref(main, DELEGATION_KEY), record=config_ref(main, DISPATCH_KEY) or {})
-    state, context['state'] = context['state'], {}
-    if state.get('status') and 'draft' not in state and not context['record']:
+    context['main'] = main
+    load_batch(context, state)
+    if args.event != 'hotpatch' or not args.thread:
+        args.thread = context['thread']
+    context['common'] = git(Path(__file__).resolve().parent, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+    if state:
+        atexit.register(dispatch_lock(context['common'], 'thread-' + args.thread).close)
+    main, current, context['main_lock'] = lock_main(context)
+    state.pop('creating', None)
+    context['batch_state'] = current
+    context['main'] = main
+    filename = hotpatch_filename(args.thread)
+    context['patch'] = next((row for row in main.get('attachments', []) if row['filename'] == filename), None)
+    if any(current.get(key) != state.get(key) for key in ('status', 'draft', 'attachment_id', 'questionnaire')):
+        if args.event == 'hotpatch' and context['patch']:
+            return
         raise context['error'](*BATCH_CHANGED)
-    context['installed'] = read_config(source)
-    if not state.get('status'):
-        context['record'] = {}
-    if (args.config is not None or not context['record']) and not state.get('draft'):
-        if context['record']:
-            raise ValueError('Use refresh to edit the current batch.')
-        if not args.thread:
-            raise ValueError('Start with --thread <original MAIN request comment>.')
-        batch = json.loads(args.config) if args.config is not None else {'issues': [{}]}
-        context.update(record={'thread': args.thread}, reference=delegation_ref(main['id']))
-        path = Path(tempfile.mkdtemp(prefix='featssship-delegation-')) / context['reference']['filename']
-        path.write_text(json.dumps(batch_config(batch, context), indent=2) + '\n')
-        state['draft'] = {'thread': args.thread, 'reference': context['reference'], 'path': str(path)}
-        args.config, context['argv'] = None, []
-    if draft := state.get('draft'):
-        context.update(record={'thread': draft['thread']}, reference=draft['reference'])
-        path = Path(draft['path'])
-    else:
-        path = download_config(context['reference'], tempfile.mkdtemp(prefix='featssship-delegation-'))
-        context['attachment'] = attachment(context['reference'])
-        context['revision'] = context['attachment']['id']
-    context.update(config=json.loads(path.read_text()), config_path=str(path))
-    if args.event in ('hotpatch', 'confirm'):
+    if args.thread != context['thread']:
+        return
+    if args.event in ('refresh', 'request_changes', 'confirm') and context['patch']:
+        raise ValueError('Resume the hotpatch on this request thread.')
+    if args.event == 'request_changes' and 'attachment_id' in state:
+        children, _ = batch_children(main, state['attachment_id'])
+        if children:
+            raise ValueError('Children exist; resume dispatch instead of editing this batch.')
+    if args.event in ('confirm', 'hotpatch'):
         return state
-    if state.get('status') and 'batch_lock' not in context:
-        lock_current_batch(context, state)
+    if not state:
+        state['draft'] = {'thread': args.thread, 'path': context['config_path']}
+        if 'attachment_id' in context['source']:
+            state['draft']['attachment_id'] = context['source']['attachment_id']
     context['state'] = state
 
 
@@ -183,7 +188,7 @@ def view(context):
 
 
 def outer_owner(context):
-    return {'issue_id': context['issue_id'], 'thread': context['record']['thread'],
+    return {'issue_id': context['issue_id'], 'thread': context['args'].thread,
             'id': None, 'content': '/note'}
 
 
@@ -195,7 +200,7 @@ def outer_view(context):
 def request_changes(args, context):
     context['state']['change_request'] = args.change_request
     return handoff_on_save(context, context['main']['assignee_id'], 'Batch changes requested.',
-                           parent=context['record']['thread'])
+                           parent=context['thread'])
 
 
 def refresh(args, context):
@@ -203,9 +208,11 @@ def refresh(args, context):
     digraph refresh { node [shape=box]; read [label="Read offline JSON and validate issues"];
         upload [label="Publish batch attachment"]; read -> upload; }
     ```"""
-    publish(json.loads(Path(args.config_file).read_text()), context)
+    config = batch_config(json.loads(Path(args.config_file).read_text()), context)
+    row = publish(context, Path(context['config_path']).name, config)
+    context['attachment'] = row
+    context['state']['attachment_id'] = row['id']
     context['state'].pop('draft', None)
     context['state'].pop('change_request', None)
     context['argv'] = []
-    configured(context)
-    return {'this_round_reply_guidance': REPLY_GUIDANCE + context['attachment']['markdown_url']}
+    return {'this_round_reply_guidance': REPLY_GUIDANCE + row['markdown_url']}

@@ -8,7 +8,7 @@ import sys
 from unittest.mock import patch
 
 from test_workflow import MULTICA, ROOT, WorkflowFixture, config_ref
-from featssship import CONFIG_KEY, DELEGATION_KEY, ROLE_IDS, active_pair, feature_config, lock_installation, read_config, request_config
+from featssship import CONFIG_KEY, ROLE_IDS, active_pair, feature_config, lock_installation, read_config, request_config
 
 INSTALL = 'multica-featssship-installation'
 DEV = 'multica-featssship-develop-review'
@@ -189,13 +189,16 @@ class NextStageTests(WorkflowFixture):
         self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', draft, env=env)
         current = self.db()['issues'][main['id']]
         self.assertNotEqual(config_ref(current), original['source'])
-        self.assertEqual(self.document(current, DELEGATION_KEY), original)
+        row = self.db()['attachments'][config_ref(current, 'sop.' + name)['attachment_id']]
+        self.assertEqual(json.loads(row['data']), original)
 
     def test_published_batch_keeps_its_settings_across_update(self):
         self.install()
         main, _, name, env, draft = self.start_batch([{'name': 'pending', 'request': 'Edit message.'}])
         self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', draft, env=env)
-        reviewed, = self.document(self.db()['issues'][main['id']], DELEGATION_KEY)['resolved']
+        db = self.db()
+        state = config_ref(db['issues'][main['id']], 'sop.' + name)
+        reviewed, = json.loads(db['attachments'][state['attachment_id']]['data'])['resolved']
         direction = dict(self.read_answers()['directions'][0], branch_prefix='feat/new', test_command='make new')
         self.menu(self.installer('update', '--patch', json.dumps({'directions': [direction], 'manual': False})))
         self.confirm(name, env)

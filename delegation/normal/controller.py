@@ -4,24 +4,28 @@ from pathlib import Path
 import shlex
 import shutil
 
-from featssship import (DELEGATION_KEY, DISPATCH_KEY, bind_direction, check_repo, cli, config_ref, docs_work, entry_command,
-                       git, has_manual, index_worktree, link_config, read_config, request_config)
+from featssship import (DELEGATION_KEY, bind_direction, check_repo, cli, config_ref, docs_work, entry_command,
+                       git, has_manual, index_worktree, link_config, read_config)
 from github_issue import issue_link
 from experiment import dispatch_experiment
 from environment import prepare_environment
-from thread import deliver_handoff as artifacts, require_member_answer, write_config
-from batch import (batch_config, configured, delegation_ref, dispatch_checkpoint, dispatch_lock, view, outer_owner, outer_view,
-                   refresh, request_changes, save_progress, DRAFT_PROMPT, OUTER_PROMPT, REPLY_GUIDANCE)
+from thread import deliver_handoff as artifacts, require_member_answer
+from batch import (batch_children, batch_config, configured, dispatch_lock, hotpatch_filename, lock_main, outer_owner,
+                   outer_view, publish, reference, refresh, request_changes, view, DRAFT_PROMPT, OUTER_PROMPT, REPLY_GUIDANCE)
 from sop import FINISHED, Option, Parameter, State, Workflow
+from wrapper import delete_state, save_state
 
 SOP_DISPLAY_NAME = 'multica-featssship-delegation'
 
 
 def validate_requests(batch, installed):
+    directions = {direction['name'] for direction in installed['directions']}
     for index, request in enumerate(batch):
         missing = [key for key in ('name', 'request', 'direction', 'scope') if not (request.get(key) or '').strip()]
-        if missing or request['direction'] not in {direction['name'] for direction in installed['directions']}:
+        if missing or request['direction'] not in directions:
             raise ValueError('issues[' + str(index) + '] needs an installed direction and: ' + ', '.join(missing))
+        if request['type'] == 'dev':
+            issue_link(request.get('github_issue'))
 
 
 def hotpatch(args, context):
@@ -29,31 +33,26 @@ def hotpatch(args, context):
     digraph hotpatch { validate [label="Validate one short request and its questions"];
         dispatch [label="Dispatch once per thread with default review and no manual label"]; validate -> dispatch; }
     ```"""
-    thread = args.thread or context['record']['thread']
-    patch = dict(context, state={'reply_parent': thread}, dispatch_key=DISPATCH_KEY + '.' + thread,
-                 record={'thread': thread})
+    thread = args.thread
+    main, row = context['main'], context['patch']
     batch = json.loads(Path(args.config_file).read_text()) if args.config_file else context['config']
-    with dispatch_checkpoint(context, thread) as (pending, saved):
-        if pending.get('thread') == thread and pending.get('items'):
-            raise ValueError('Resume the approved batch instead of starting a hotpatch.')
-        if saved:
-            patch['record'] = saved
-            original = read_config(saved['reference'])
-            patch['batch_source'] = original['source']
-            if original['source'] != config_ref(context['main']):
-                patch['installed'] = read_config(original['source'])
-        config = batch_config(batch, patch, hotpatch=True)
-        validate_requests(config['resolved'], patch['installed'])
-        if saved:
-            prior = batch_config(original, patch, hotpatch=True)
-            if prior['issues'] != config['issues']:
-                raise ValueError('Retry this hotpatch unchanged or use a new request thread.')
-            config = prior
-        else:
-            patch['record']['reference'] = delegation_ref(context['issue_id'])
-            write_config(patch, patch['record']['reference'], config)
-        patch['reference'] = patch['record']['reference']
-        dispatch_requests(patch, config['resolved'])
+    source = context['source'] if thread == context['thread'] else config_ref(main)
+    if row:
+        original = read_config(reference(main, row), main)
+        source = original['source']
+    if source != context['source']:
+        context['installed'] = read_config(source)
+    context.update(thread=thread, source=source)
+    config = batch_config(batch, context, hotpatch=True)
+    validate_requests(config['resolved'], context['installed'])
+    if row:
+        if original['issues'] != config['issues']:
+            raise ValueError('Retry this hotpatch unchanged or use a new request thread.')
+        config = original
+    else:
+        row = publish(context, hotpatch_filename(thread), config)
+    context['attachment'] = row
+    dispatch_requests(context, config['resolved'])
 
 
 def dispatch(args, context):
@@ -63,32 +62,59 @@ def dispatch(args, context):
         gate -> items -> report; }
     ```"""
     require_member_answer(context, context['initial'])
-    config, thread = context['config'], context['record']['thread']
-    batch = [request_config(config, context['installed'], index=index) for index in range(len(config['issues']))]
+    batch = context['config']['resolved']
     validate_requests(batch, context['installed'])
-    with dispatch_checkpoint(context, thread) as (pending, patch):
-        if patch:
-            raise ValueError('Resume the hotpatch on this request thread.')
-        context['record'] = pending
-        dispatch_requests(context, batch)
+    dispatch_requests(context, batch)
+
+
+def claim_children(context, batch):
+    """Serialize only creation and linking; worktree preparation runs outside the MAIN lock."""
+    main = context['main']
+    ref = reference(main, context['attachment'])
+    children, last = batch_children(main, ref['attachment_id'])
+    state = context['batch_state']
+    for index, request in enumerate(batch):
+        if index in children:
+            continue
+        if not state:
+            raise context['error']('stale_batch', 'Reload MAIN before dispatching.')
+        experiment = request['type'] == 'exp'
+        state['creating'] = dict(index=index, after=last)
+        if context['args'].event == 'hotpatch':
+            state['creating']['attachment_id'] = ref['attachment_id']
+        save_state(context, state)
+        child = cli('issue', 'create', '--title', ('rev-' if experiment else '') + request['title'],
+                    '--description-stdin', '--parent', main['id'], '--project', main['project_id'],
+                    '--assignee-id', request['reviewer_id' if experiment else 'developer_id'],
+                    '--status', 'backlog', input=request['request'])
+        link_config(child['id'], dict(ref, index=index), DELEGATION_KEY)
+        children[index] = child
+        last = child['number']
+    if state.pop('creating', None):
+        save_state(context, state)
+    context['main_lock'].close()
+    return children
 
 
 def dispatch_requests(context, batch):
-    progress = context['record'].setdefault('items', [{} for _ in batch])
+    state = context['initial'] or {}
+    hotpatch = context['args'].event == 'hotpatch'
     failures = []
-    for index, (request, item) in enumerate(zip(batch, progress)):
+    children = claim_children(context, batch)
+    for index, request in enumerate(batch):
         try:
+            child = children[index]
+            if child['status'] != 'backlog':
+                continue
             if request['type'] == 'exp':
-                dispatch_experiment(context, request, item, index)
+                dispatch_experiment(child, request)
             else:
-                dispatch_item(context, request, item, index)
-            item.pop('branch_base', None)
-            item.pop('remote_reserved', None)
+                dispatch_item(child, request)
+            cli('issue', 'status', child['id'], 'todo')
         except ValueError as error:
             failures.append('issues[' + str(index) + '] ' + request['name'] + ': ' + str(error))
     if failures:
-        save_progress(context)
-        if 'dispatch_key' in context:
+        if hotpatch:
             raise ValueError('Retry hotpatch with the same draft after fixing: ' + failures[0])
         message = ('Dispatch incomplete. Preserve this approved batch and its child/worktree checkpoints. '
                    'Diagnose the errors below; for a connection failure check connectivity and retry confirm once. '
@@ -96,30 +122,47 @@ def dispatch_requests(context, batch):
                    'replay approval or create duplicate children. If still blocked, report the exact blocker.\n\n' +
                    '\n'.join(failures))
         raise ValueError(message)
+    if state:
+        lock_main(context)
+        if 'questionnaire' in state:
+            state['questionnaire']['args'] = context['argv']
+        delete_state(dict(context, state=state))
 
 
-def dispatch_item(context, request, record, index):
-    if record.get('issue_id'):
-        child = cli('issue', 'get', record['issue_id'])
-        if config_ref(child, DELEGATION_KEY) and child['status'] != 'backlog':
-            return
+def reserve_branch(child, worktree, branch, base):
+    ref = 'refs/heads/' + branch
+    upstream = git(worktree, 'for-each-ref', '--format=%(upstream)', ref)
+    reserved = upstream == 'refs/remotes/origin/' + branch
+    if not reserved and not has_manual({'labels': cli('issue', 'label', 'list', child['id'])}):
+        return
+    if git(worktree, 'branch', '--show-current') != branch or git(worktree, 'rev-parse', 'HEAD') != base:
+        raise ValueError('The feature worktree is not on the assigned branch at its base.')
+    remote = git(worktree, 'ls-remote', 'origin', ref).split()
+    if remote:
+        if not reserved or remote != [base, ref]:
+            raise ValueError('Feature branch is already claimed: ' + branch)
+    else:
+        try:
+            git(worktree, 'push', '--set-upstream', '--force-with-lease=' + ref + ':', 'origin', ref + ':' + ref)
+        except ValueError as error:
+            raise ValueError('Delegator: reconcile freshly fetched remote main and the target repository push policy, '
+                             'then retry this saved dispatch. Preserve the child and worktree; do not bypass hooks. ' + str(error)) from error
+    cli('issue', 'metadata', 'set', child['id'], '--key', 'git_remote_branch', '--value', branch, '--type', 'string')
+
+
+def dispatch_item(child, request):
     branch = request['branch']
     title = request['title']
-    url = issue_link(request.get('github_issue'))
-    if not record.get('issue_id'):
-        child = cli('issue', 'create', '--title', title, '--description-stdin', '--parent', context['issue_id'],
-                    '--project', context['main']['project_id'], '--assignee-id', request['developer_id'],
-                    '--status', 'backlog', input=request['request'])
-        record['issue_id'] = child['id']
-        save_progress(context)
-    child = cli('issue', 'get', record['issue_id'])
+    url = request.get('github_issue')
     repo = Path(git(Path(__file__).resolve().parent, 'rev-parse', '--show-toplevel')).resolve()
-    check_repo(repo, context['installed'])
+    check_repo(repo, request)
     parent_branch = request['parent_branch']
     ref = 'refs/heads/' + branch
     common = Path(git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'))
     worktree = common / 'featsship' / child['id']
-    if not record.get('branch_base'):
+    metadata = child.get('metadata') or {}
+    base = metadata.get('git_base_commit')
+    if not base:
         parent = 'refs/remotes/origin/' + parent_branch
         with dispatch_lock(common, parent):
             git(repo, 'fetch', '--no-write-fetch-head', 'origin', '+refs/heads/' + parent_branch + ':' + parent)
@@ -127,7 +170,7 @@ def dispatch_item(context, request, record, index):
         if not worktree.exists():
             if git(repo, 'for-each-ref', '--format=%(refname)', ref):
                 raise ValueError('Feature branch is already claimed: ' + branch)
-            git(repo, 'worktree', 'add', '-b', branch, str(worktree), base)
+            git(repo, 'worktree', 'add', '--no-track', '-b', branch, str(worktree), base)
         if git(worktree, 'branch', '--show-current') != branch:
             raise ValueError('The feature worktree belongs to another branch.')
         labels = cli('label', 'list')
@@ -137,8 +180,8 @@ def dispatch_item(context, request, record, index):
             label = next((label for label in labels if label['name'] == 'manual'), None)
             label = label or cli('label', 'create', '--name', 'manual', '--color', '#64748b')
             cli('issue', 'label', 'add', child['id'], label['id'])
-        record['branch_base'] = git(worktree, 'rev-parse', 'HEAD')
-        save_progress(context)
+        base = git(worktree, 'rev-parse', 'HEAD')
+        cli('issue', 'metadata', 'set', child['id'], '--key', 'git_base_commit', '--value', base, '--type', 'string')
     bind_direction(worktree, request)
     prepare_environment(repo, worktree)
     index_worktree(worktree)
@@ -146,21 +189,8 @@ def dispatch_item(context, request, record, index):
     if not (worktree / skill).exists():
         shutil.copytree(repo / skill, worktree / skill,
                         ignore=shutil.ignore_patterns('.state', '__pycache__', '.errors'))
-    if not record.get('remote_reserved') and has_manual({'labels': cli('issue', 'label', 'list', child['id'])}):
-        if git(repo, 'ls-remote', 'origin', ref):
-            raise ValueError('Feature branch is already claimed: ' + branch)
-        try:
-            git(repo, 'push', '--force-with-lease=' + ref + ':', 'origin', record['branch_base'] + ':' + ref)
-        except ValueError as error:
-            raise ValueError('Delegator: reconcile freshly fetched remote main and the target repository push policy, '
-                             'then retry this saved dispatch. Preserve the child and worktree; do not bypass hooks. ' + str(error)) from error
-        record['remote_reserved'] = True
-        save_progress(context)
-    cli('issue', 'metadata', 'set', child['id'], '--key', 'git_base_commit',
-        '--value', record['branch_base'], '--type', 'string')
-    if record.get('remote_reserved'):
-        cli('issue', 'metadata', 'set', child['id'], '--key', 'git_remote_branch', '--value', branch, '--type', 'string')
-    link_config(child['id'], {**context['reference'], 'index': index}, DELEGATION_KEY)
+    if not metadata.get('git_remote_branch'):
+        reserve_branch(child, worktree, branch, base)
     commit = shlex.join(['git', 'commit', '-m', title])
     guidance = ('Write only the requested documentation. Keep READMEs brief and link to detailed docs.'
                 if docs_work(request) else f"Leave Markdown writes to the {request['docs_direction']} direction.")
@@ -172,8 +202,6 @@ def dispatch_item(context, request, record, index):
                    '\n\nUse the prepared feature worktree: ' + str(worktree) + '\n\n' +
                    entry_command('multica-featssship-develop-review'))
     cli('issue', 'update', child['id'], '--title', title, '--description-stdin', '--no-start', input=description)
-    if child['status'] == 'backlog':
-        cli('issue', 'status', child['id'], 'todo')
 
 
 workflow = Workflow(

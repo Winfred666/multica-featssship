@@ -6,7 +6,7 @@ import socket
 from threading import Barrier
 
 from test_workflow import MULTICA, WorkflowFixture
-from featssship import DELEGATION_KEY, DISPATCH_KEY, config_ref
+from featssship import DELEGATION_KEY, config_ref
 
 
 class HotpatchTests(WorkflowFixture):
@@ -89,15 +89,14 @@ class HotpatchTests(WorkflowFixture):
         result = self.call(*run, 'hotpatch', env=env)
         self.assertEqual(json.loads(result.stdout)['status'], 'FINISHED')
         metadata = self.db()['issues'][main['id']]['metadata']
-        self.assertNotIn('sop.' + name, metadata)
-        self.assertNotIn(DISPATCH_KEY, metadata)
+        self.assertEqual(metadata, main['metadata'])
         for action in (('refresh', '--config-file', str(path)), ('confirm',)):
             self.assertNotEqual(self.call(*run, *action, env=env, ok=False).returncode, 0)
         child, = [row for row in self.db()['issues'].values() if row.get('parent_issue_id') == main['id']]
         self.assertEqual(self.document(child, DELEGATION_KEY)['dispatch_thread'], thread)
         self.assertEqual([label['name'] for label in child['labels']], ['dev'])
 
-    def test_overlapping_hotpatches_share_one_child_and_checkpoint(self):
+    def test_overlapping_hotpatches_share_one_child(self):
         self.install()
         main, thread, name, env, _ = self.start_batch([{'name': 'urgent', 'request': 'Fix now.'}])
         fetch_head = self.repo / '.git/FETCH_HEAD'
@@ -118,9 +117,8 @@ class HotpatchTests(WorkflowFixture):
         self.assertEqual(fetch_head.read_text(), 'unrelated fetch\n')
         self.assertEqual(children[0]['metadata']['git_base_commit'], self.call('git', 'rev-parse', 'main').stdout.strip())
         self.assertEqual(sum(call[:2] == ['issue', 'create'] and main['id'] in call for call in db['calls']), 1)
-        saved = config_ref(db['issues'][main['id']], DISPATCH_KEY + '.' + thread)
-        self.assertEqual(saved['items'][0]['issue_id'], children[0]['id'])
-        self.assertNotIn('sop.' + name, db['issues'][main['id']]['metadata'])
+        self.assertEqual(self.document(children[0], DELEGATION_KEY)['dispatch_thread'], thread)
+        self.assertEqual(db['issues'][main['id']]['metadata'], main['metadata'])
 
     def test_late_refresh_and_resume_cannot_republish_a_dispatched_draft(self):
         self.install()
@@ -139,8 +137,7 @@ class HotpatchTests(WorkflowFixture):
         after = self.db()
         for key in ('issues', 'comments', 'attachments'):
             self.assertEqual(after[key], before[key])
-        self.assertNotIn('sop.' + name, after['issues'][main['id']]['metadata'])
-        self.assertIn(DISPATCH_KEY + '.' + thread, after['issues'][main['id']]['metadata'])
+        self.assertEqual(after['issues'][main['id']]['metadata'], main['metadata'])
 
     def test_late_hotpatch_cannot_finish_the_next_draft(self):
         self.install()
@@ -208,14 +205,10 @@ class HotpatchTests(WorkflowFixture):
         saved = config_ref(self.db()['issues'][main['id']], 'sop.' + name)['draft']
         self.assertEqual((saved['thread'], saved['path'], path.read_text()), (thread, str(path), draft))
         before = self.db()
-        checkpoint = config_ref(before['issues'][main['id']], DISPATCH_KEY + '.' + patch_thread)
-        child_id = checkpoint['items'][0]['issue_id']
+        child_id, = [row['id'] for row in before['issues'].values() if row.get('parent_issue_id') == main['id']]
         before['issues'][child_id]['title'] = 'urgent'
         attachment = before['issues'][main['id']]['attachments'][-1]
         original = json.loads(attachment['data'])
-        for key in ('issues', 'resolved'):
-            original[key][0].pop('title')
-        attachment['data'] = before['attachments'][attachment['id']]['data'] = json.dumps(original)
         self.db_path.write_text(json.dumps(before))
         self.call('git', 'branch', '-m', 'feat/messages/urgent', 'fixture-claimed')
         unchanged = patch.read_text()
@@ -226,12 +219,11 @@ class HotpatchTests(WorkflowFixture):
             result = self.call(*command, env=patch_env)
             self.assertEqual(json.loads(result.stdout)['status'], 'FINISHED')
         db = self.db()
-        for key in ('sop.' + name, DISPATCH_KEY, DELEGATION_KEY):
-            self.assertEqual(config_ref(db['issues'][main['id']], key), config_ref(before['issues'][main['id']], key))
+        self.assertEqual(db['issues'][main['id']]['metadata'], before['issues'][main['id']]['metadata'])
         self.assertEqual(db['comments'], before['comments'])
         child, = [row for row in db['issues'].values() if row.get('parent_issue_id') == main['id']]
         self.assertEqual((child['id'], child['status'], child['title']), (child_id, 'todo', 'feat(message): urgent'))
-        self.assertEqual(config_ref(child, DELEGATION_KEY), dict(checkpoint['reference'], index=0))
+        self.assertEqual(config_ref(child, DELEGATION_KEY)['attachment_id'], attachment['id'])
         self.assertEqual(self.document(child, DELEGATION_KEY), original)
         self.assertEqual([label['name'] for label in child['labels']], ['dev'])
         result = self.call(*run, 'refresh', '--config-file', str(path), env=env)

@@ -1,7 +1,6 @@
 """Dispatch a Reviewer-owned experiment child."""
 from pathlib import Path
-from featssship import DELEGATION_KEY, cli, comment, git, link_config
-from batch import save_progress
+from featssship import cli, comment, git
 
 
 def exp_label(issue_id):
@@ -12,29 +11,14 @@ def exp_label(issue_id):
     cli('issue', 'label', 'add', issue_id, label['id'])
 
 
-def dispatch_experiment(context, request, item, index):
-    if item.get('dispatched'):
-        return
-    if not item.get('issue_id'):
-        child = cli('issue', 'create', '--title', 'rev-' + request['title'],
-                    '--description-stdin', '--parent', context['issue_id'],
-                    '--project', context['main']['project_id'],
-                    '--assignee-id', context['installed']['installed_reviewer_id'],
-                    '--status', 'backlog', input=request['request'])
-        item['issue_id'] = child['id']
-        save_progress(context)
-    exp_label(item['issue_id'])
-    link_config(item['issue_id'], {**context['reference'], 'index': index}, DELEGATION_KEY)
-    if not item.get('review_thread'):
-        item['review_thread'] = comment(item['issue_id'], '/note Experiment review thread.')['id']
-        save_progress(context)
+def dispatch_experiment(child, request):
+    exp_label(child['id'])
+    message = '/note Experiment review thread.'
+    roots = cli('issue', 'comment', 'list', child['id'], '--roots-only')
+    thread = next((row for row in roots if row['content'] == message), None) or comment(child['id'], message)
     description = (request['request'] + '\n\nScope: ' + request['scope'] + '\n\nVariant: ' + request['name'] +
                    '\n\nReviewer owns this experiment. From ' + str(Path(git(Path(__file__).resolve().parent, 'rev-parse', '--show-toplevel')).resolve()) +
-                   ', run `multica sop run multica-featssship-devrev-split --thread ' + item['review_thread'] + '`. '
+                   ', run `multica sop run multica-featssship-devrev-split --thread ' + thread['id'] + '`. '
                    'No integration or push-to-main. Hidden inputs stay outside shared settings.\n\n' +
                    Path(__file__).with_name('PROJECT.md').read_text().strip())
-    cli('issue', 'update', item['issue_id'], '--description-stdin', '--no-start', input=description)
-    if cli('issue', 'get', item['issue_id'])['status'] == 'backlog':
-        cli('issue', 'status', item['issue_id'], 'todo')
-    item['dispatched'] = True
-    save_progress(context)
+    cli('issue', 'update', child['id'], '--description-stdin', '--no-start', input=description)

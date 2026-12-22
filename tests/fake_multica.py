@@ -61,6 +61,9 @@ def main():
         result = db.get('active_runs', {}).get(args[2], [])
     elif args[:2] == ['issue', 'get']:
         result = db['issues'][args[2]]
+    elif args[:2] == ['issue', 'children']:
+        children = [row for row in db['issues'].values() if row.get('parent_issue_id') == args[2]]
+        result = {'unstaged': children, 'total': len(children), 'stages': []}
     elif args[:2] == ['label', 'list']:
         result = db.setdefault('labels', [{'id': name, 'name': name} for name in ('dev', 'manual')])
     elif args[:2] == ['label', 'create']:
@@ -88,6 +91,8 @@ def main():
             users.append(option('user'))
         result = {'ok': True}
     elif args[:2] == ['issue', 'metadata']:
+        if args[2] == 'set' and os.environ.get('FEATSSSHIP_FAIL_KEY') == option('key'):
+            raise ValueError('Interrupted before metadata write')
         result = db['issues'][args[3]]
         metadata = result.setdefault('metadata', {})
         if args[2] == 'set':
@@ -98,6 +103,7 @@ def main():
             raise ValueError('Unsupported metadata action')
     elif args[:2] == ['issue', 'create']:
         result = {'id': new(), 'title': option('title'), 'description': text('description'),
+                  'number': len(db['issues']) + 1, 'creator_id': os.environ['MULTICA_AGENT_ID'],
                   'project_id': option('project'), 'workspace_id': db['workspace_id'],
                   'parent_issue_id': option('parent'), 'assignee_id': option('assignee-id'),
                   'assignee_type': 'agent', 'labels': [], 'status': option('status'), 'metadata': {}}
