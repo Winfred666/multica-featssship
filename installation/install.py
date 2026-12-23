@@ -6,6 +6,7 @@ import shlex
 import subprocess
 import sys
 
+import exp_layout
 from featssship import (ROLE_IDS, active_pair, attachment, check_active, check_repo, cli, config_ref, exclude_local,
                         feature_branch, git, link_config, read_config, repo_root, with_docs)
 from guardrails import equip
@@ -170,6 +171,7 @@ def resolve_roles(context, config, previous, *, keep=None):
     validate(config)
     issue, repo = context['issue'], context['repo']
     check_repo(repo, config, parent=True)
+    exp_layout.layout(repo, config)
     issue['runtime_path'] = context['state'].get('runtime_path')
     overrides = {d['developer_id'] for d in config['directions'] if 'developer_id' in d}
     existing = existing_agents(issue, config, previous, overrides=overrides, keep=keep)
@@ -276,6 +278,7 @@ def deploy(config, issue, root, *, installer=None):
         raise ValueError('The selected root and project must belong to the target workspace/project.')
     if root.get('assignee_type') != 'agent':
         raise ValueError('The MAIN root must be assigned to a MAIN agent.')
+    exp_layout.defaults(config)
     exclude_local(repo)
     workflows = bundles(issue['project_id'], config)
     command_name = workflows['delegation'][1]
@@ -293,10 +296,14 @@ def deploy(config, issue, root, *, installer=None):
         if not installer and not config.get('preserve_main_content') and hasattr(hooks, 'main_description'):
             cli('issue', 'update', root['id'], '--description-stdin', '--no-start',
                 input=hooks.main_description(root.get('description'), config))
+    exp_layout.layout(repo, config, create=True)
     return shlex.join(['multica', 'sop', 'run', command_name])
 
 
 if __name__ == '__main__':
     config, issue, main = json.load(sys.stdin)
+    if 'sandbox' not in config and exp_layout.defaults(config):
+        raise SystemExit('The installed updater cannot save EXP defaults. Include this field in the update patch: '
+                         + json.dumps({'sandbox': config['sandbox']}))
     installer = build('installation', repo_root() / '.agents/skills' / skill_name('installation'))
     deploy(config, issue, main, installer=installer)

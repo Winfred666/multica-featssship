@@ -1,11 +1,13 @@
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
-from test_workflow import WorkflowFixture
+from test_workflow import ROOT, WorkflowFixture
 from install import DUTIES, ROLE_DEFAULTS, agent, role_tools
 from featssship import config_ref
 
@@ -58,6 +60,84 @@ class ReusedInstallationTests(WorkflowFixture):
         state = config_ref(result['issues'][self.ids['installer']], 'sop.multica-featssship-installation')
         self.assertIsNone(state['runtime_path'])
         self.assertFalse([c for c in result['calls'] if c[0] == 'agent' and c[1] in ('create', 'update')])
+
+
+class ExperimentInstallationTests(WorkflowFixture):
+    trial = dict(name='trial', type='exp', scope='solution/', questions=['Better?'], test_command='judge')
+    template = 'featssship.exp.json'
+    policy = dict(read_only_paths=['benchmark/data/dev/', 'benchmark/scripts/dev/'],
+                  deny_paths=['benchmark/data/rev/', 'benchmark/scripts/rev/', 'benchmark/results/rev/'])
+
+    def git(self, *args, cwd=None):
+        return self.call('git', *args, cwd=cwd).stdout.strip()
+
+    def test_first_commit_and_main_template(self):
+        self.repo.rename(self.base / 'seed')
+        self.remote.rename(self.base / 'seed.git')
+        self.git('init', '--bare', '-b', 'main', self.remote, cwd=self.base)
+        self.git('clone', self.remote, self.repo, cwd=self.base)
+        self.write_answers(dict(self.read_answers(), directions=[self.trial]))
+        self.install()
+        self.assertEqual(self.git('rev-list', '--count', 'main'), '1')
+        item, = json.loads(self.git('show', 'HEAD:' + self.template))['issues']
+        self.assertEqual(item['sandbox'], self.policy)
+        self.assertEqual(item['experiment']['solution'], 'solution/')
+        for folder in ['solution/', *self.policy['read_only_paths'], *self.policy['deny_paths']]:
+            self.assertEqual(self.git('cat-file', '-t', 'HEAD:' + folder.rstrip('/')), 'tree')
+        *_, draft = self.start_batch([item])
+        self.assertEqual(json.loads(draft.read_text())['resolved'][0]['type'], 'exp')
+
+    def test_first_exp_update_from_released_installer(self):
+        upstream, source = self.base / 'upstream', self.base / 'source'
+        self.git('clone', '--no-checkout', ROOT, upstream)
+        self.git('checkout', '-B', 'main', 'af1aad9', cwd=upstream)
+        self.git('clone', upstream, source)
+        self.installer_package = self.repo / '.agents/skills/multica-featssship-installation'
+        self.call(sys.executable, '-c', "from packages import build; import sys; build('installation', sys.argv[1])",
+                  self.installer_package, cwd=source / 'installation')
+        self.install()
+        self.assertNotIn('sandbox', self.read_answers())
+        self.assertFalse((self.repo / self.template).exists())
+        shutil.copytree(ROOT / 'installation', upstream / 'installation', dirs_exist_ok=True)
+        self.git('add', 'installation', cwd=upstream)
+        self.git('commit', '-m', 'Release EXP installer', cwd=upstream)
+
+        changes = json.dumps(dict(directions=[*self.read_answers()['directions'], self.trial]))
+        patch = subprocess.check_output([sys.executable, upstream / 'installation/exp_layout.py'],
+                                        input=changes, text=True, env=self.env)
+        self.assertNotIn('Update stopped', self.installer('update', '--patch', patch)['instruction'])
+        self.assertEqual(self.read_answers()['sandbox'], self.policy)
+        self.assertEqual(json.loads(self.git('show', 'HEAD:' + self.template))['issues'][0]['sandbox'], self.policy)
+        main, *_, draft = self.start_batch([{'direction': 'trial'}])
+        self.assertEqual(json.loads(draft.read_text())['resolved'][0]['sandbox'], self.policy)
+        head = self.git('rev-parse', 'HEAD')
+        self.assertNotIn('Update stopped', self.installer('update')['instruction'])
+        self.assertEqual(self.git('rev-parse', 'HEAD'), head)
+        self.assertEqual(set(self.db()['issues']), {main['id'], self.ids['installer']})
+        self.assertIn('Bubblewrap', self.installer('update', '--patch', '{"sandbox":{"deny_paths":[]}}')['instruction'])
+
+    def test_refuse_hidden_conflicts_and_retry_after_repair(self):
+        data = self.repo / 'benchmark/data'
+        data.parent.mkdir()
+        data.write_text('original')
+        self.git('add', 'benchmark/data')
+        self.git('commit', '-m', 'Existing file')
+        data.rename(self.repo / 'original')
+        sample = data / 'dev/sample'
+        sample.parent.mkdir(parents=True)
+        sample.write_text('pending')
+        self.installer()
+        self.installer('publish', '--patch', json.dumps(dict(directions=[self.trial])))
+        self.assertIn('HEAD:benchmark/data', self.installer('confirm', ok=False)['error']['message'])
+        self.assertFalse((self.repo / 'solution').exists())
+        self.assertEqual(sample.read_text(), 'pending')
+        self.git('add', 'benchmark/data', 'original')
+        self.git('commit', '-m', 'Preserve existing file and install sample')
+        self.installer('confirm')
+        self.assertEqual(self.git('cat-file', '-t', 'HEAD:benchmark/data/rev'), 'tree')
+        self.assertEqual(self.git('show', 'HEAD:original'), 'original')
+        self.assertEqual(self.git('show', 'HEAD:benchmark/data/dev/sample'), 'pending')
+        self.assertEqual(self.read_answers()['sandbox'], self.policy)
 
 
 if __name__ == '__main__':

@@ -1,6 +1,7 @@
 """Draft configuration, collect native outer confirmation and retain installation."""
 import json
 
+import exp_layout
 from featssship import attachment, check_active, cli, link_config, merge_patch, read_config, with_docs
 from thread import deliver_handoff as artifacts, handoff_on_save, reply_parent, write_config
 from sop import Option, Parameter, State, Workflow
@@ -69,6 +70,7 @@ def publish(args, context):
         ref = context['reference']
         config = merge_patch(read_config(ref, context['issue']), patch)
         config['directions'] = with_docs(config.get('directions'))
+        exp_layout.defaults(config)
         write_config(context, ref, config, context['state'].get('change_request', 'Installation settings.'))
         link_config(context['issue_id'], ref)
     context['state']['runtime_path'] = provisioning_path(context['issue'], config, previous)
