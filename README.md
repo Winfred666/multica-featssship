@@ -204,20 +204,14 @@ The batch item's `developer_id` takes precedence over the direction's
 ### Split experiments
 
 Set `directions[].type` to `exp` for experiments or `dev` for shipping (the default).
-For EXP, set `test_command` to `evaluate.py` for [private evaluation](docs/workflow.md#private-evaluation-boundary)
-or a scorer such as `make grid` for trusted public code only.
+Follow [MAIN’s setup guide](delegation/normal/SKILL.md#before-dispatching-exp)
+before dispatch.
 
 MAIN creates one Reviewer `exp` issue per named variant. Reviewer prepares a
-Developer child. Developer commits on the prepared branch and answers the native
-`candidate_ready` questionnaire with `--summary` only. Describe the method and
-public checks in one short paragraph. The callback pins HEAD and keeps the
-linked image when available. Any required pipeline stays in Git.
-
-Supply a measured `baseline_score` in the experiment settings or Reviewer issue
-metadata. Reviewer runs `measure` once per revision, then `submit --review TEXT`
-with a conclusion-first paragraph comparing measured results and the tradeoff.
-MAIN receives that paragraph, the original Developer route, the candidate record
-and any linked visual. Raw scores stay in Reviewer metadata.
+Developer child. Developer commits on the prepared branch and answers
+`candidate_ready` with a short summary of the method and public checks.
+Reviewer measures the pinned commit and reports the comparison and tradeoff.
+MAIN receives the report, the Developer’s summary and any linked visual.
 
 The original MAIN thread shows the report followed by one human decision.
 **Approve** asks MAIN to publish the measured candidate and verify it on current

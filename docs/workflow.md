@@ -255,6 +255,9 @@ exit guidance. See `multica sop dev docs` for completion modes.
 
 ## Split experiment flow
 
+Follow [MAIN’s setup guide](../delegation/normal/SKILL.md#before-dispatching-exp)
+before dispatch.
+
 ```text
 MAIN: delegation (same native batch confirmation)
   -> Reviewer exp issue: ready -> prepare -> develop (addressed to Developer)
@@ -304,11 +307,7 @@ for a fresh decision. **Cancel** closes both as cancelled and releases the local
 experiment without changing main.
 
 The existing owner/filename/index config links resolve installation roles,
-directions, scope and questions. Developer receives the same public reference,
-not a copy containing hidden data. No evaluator path, inputs, command output or
-credential is published in those attachments, comments, candidate worktrees or
-SoP state. Public direction `test_command` must be `evaluate.py`; no shared
-shell command is executed for scoring. Existing normal test commands are unchanged.
+directions, scope and questions. Developer receives the same public reference.
 
 The callback checks the saved Developer worktree, configured branch and clean
 status, then pins the full HEAD. The prepared base must be an ancestor and its
@@ -326,13 +325,9 @@ Set `visual_attachment` in the experiment settings or Developer issue metadata
 to select a linked image. Otherwise the callback looks for one among the issue's
 independent artifacts and attachments. Set `require_visual` to require an image.
 
-Set `experiment.baseline_score` to a measured numeric baseline for this comparison,
-or record `baseline_score` on the Reviewer issue. `measure` requires this baseline
-before reporting and reuses a saved candidate score. It shows both scores,
-route and direction questions before Reviewer writes `--review`. The durable
-`featssship.experiment_evaluation` metadata retains the raw result, measured
-baseline, base and candidate commits, variant, route, link to the Developer
-answer and any visual.
+Reviewer uses the protected results to compare the candidate with the baseline.
+`featssship.experiment_evaluation` records the pass, base and candidate commits,
+variant, route, link to the Developer answer and any visual.
 
 MAIN gets one `/note` in the original dispatch thread. Follow the
 [corrected B1 report](/research/issues/R-939#comment-01a27976-8c0e-76a2-8275-451f1af3d7b7):
@@ -344,66 +339,11 @@ Omit raw JSON and protocol transcripts.
 
 ### Private evaluation boundary
 
-The current daemon task credential is **not** a filesystem sandbox. Distinct
-agents on the same Unix UID can read each other's known paths, including 0600
-files. A second folder/runtime ID or instructions alone cannot hide inputs.
-Scoring therefore fails closed until an operator provisions dedicated,
-unprivileged Developer and Reviewer Unix accounts and binds their existing
-agents to runtimes running under those accounts. Neither account may switch to
-the other, use sudo/docker/host-admin access, or share private mounts. Do not
-reconfigure agents automatically. Native task API scopes and issue visibility
-are not used to store secrets.
+A task credential does not isolate files. Agents sharing a Unix UID can read
+each other’s files even with mode 0600. Keep hidden inputs, checks, logs and
+results inaccessible to the Developer and candidate code. Never put them in
+shared settings, issue comments or SoP state.
 
-On the Reviewer's host the operator supplies
-`/etc/multica-featssship/split/<reviewer-agent-UUID>.json`:
-
-```json
-{
-  "reviewer_uid": 1201,
-  "developer_uid": 1202,
-  "developer_id": "<actual Developer agent UUID>",
-  "reviewer_runtime_id": "<actual Reviewer runtime UUID>",
-  "developer_runtime_id": "<actual Developer runtime UUID>",
-  "evaluators": {"<installed direction>": "/private/reviewer/evaluation"}
-}
-```
-
-These are schema examples, not configured identities. The two policy directories
-and file must be root-owned and not group/world writable. Do not put hidden
-inputs in the policy. It binds actual runtime accounts, not their display names;
-the operator must verify and maintain those bindings. The adapter checks the
-calling UID, distinct non-root Developer UID, agent/runtime bindings and private
-directory ownership/mode. The CLI cannot attest a remote process's Unix UID;
-root-owned host policy is the trust anchor. The existing same-user runtime
-layout does not satisfy this policy and is not claimed to be isolated.
-
-Each evaluator directory is Reviewer-owned mode **0700**; Unix DAC denies the
-Developer account traversal regardless of group membership. It contains the
-real hidden inputs and trusted Reviewer-owned `evaluate.py`, not group/world
-writable. Keep the directory outside repositories and Developer-accessible
-mounts. No hidden assets are included in a built bundle. There is no connection
-to any deleted hidden-test repository.
-
-The canonical invocation, in that private directory, is:
-
-```text
-python3 evaluate.py --candidate /private/temporary/candidate.tar
-stdout: {"score": <finite JSON number>}
-```
-
-`score.py` exports the exact submitted Git commit as a tar archive, never the
-mutable working tree. `evaluate.py` is trusted evaluation code, not candidate
-code. It may inspect the archive directly. If it executes candidate code, the
-operator-provided evaluator must run that code in an OS sandbox with **no hidden
-files, Reviewer credentials, host access or network** and pass only public test
-inputs. The adapter does not execute candidate code or provide that sandbox.
-Do not enable executable candidates without that boundary. Reviewer runs the
-adapter in `measure`, which accepts only `{"score": <finite number>}`, excluding
-booleans and extra fields. Only that score leaves the evaluator;
-private stdout/stderr and failures are withheld.
-
-The action saves `evaluation_attempted` before starting the canonical process.
-No retries after evaluator failure, malformed output or interruption. Missing
-policy/inputs can be supplied before the first attempt. An interrupted attempt
-without a saved score has no result. Neither experiment role merges or pushes
-to main. MAIN publication never invokes the private evaluator.
+If setup fails, Reviewer inspects protected logs and retries `measure` on the
+same commit after repair. Keep the rules, data and solution unchanged. If the
+fault persists, report it without private details and leave review pending.

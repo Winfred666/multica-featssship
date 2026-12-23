@@ -1,6 +1,6 @@
 ---
 name: multica-featssship-devrev-split
-description: Measure each experiment revision once and hand human-approved results to MAIN.
+description: Measure experiment revisions and hand human-approved results to MAIN.
 metadata: {sop: symbolic}
 ---
 
@@ -13,16 +13,14 @@ Developer commits in the prepared worktree and answers `candidate_ready` with
 Commit any required pipeline and link the visual as the project requires.
 Keep pipeline code, paths and links out of the summary and review.
 
-Reviewer inspects the pinned variant and runs `measure` with a measured baseline
-in the experiment settings or Reviewer issue metadata. Read the measured
-comparison and direction questions before `submit --review TEXT`. Give one
+Reviewer inspects the pinned variant and runs `measure`. Use the protected
+results and direction questions for `submit --review TEXT`. Give one
 self-contained paragraph: conclusion first, strongest measured comparison,
 material tradeoff. Disclose unavailable evidence. The SoP appends the original
 route, candidate record and any linked visual in MAIN's dispatch thread.
 Wait for the human questionnaire. Rework returns to the same Developer for
 a revised commit, a new measurement and a fresh decision. Cancel ends both
-issues. Neither experiment role merges or pushes main. Missing evaluation
-inputs or OS policy stop scoring. Never repeat a started measurement.
+issues. Neither experiment role merges or pushes main.
 
 On approval, only MAIN runs the handoff command from the target checkout
 on the MAIN issue, `multica sop run multica-featssship-devrev-split integrate --issue <Reviewer issue ID>`.
