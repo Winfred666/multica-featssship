@@ -18,6 +18,7 @@ FIELDS = {**dict.fromkeys(('name', 'request', 'direction', 'title', 'scope', 'gi
           'manual': bool, 'experiment': dict, 'sandbox': dict, 'questions': list}
 DRAFT_PROMPT = ('Read <file path>. Edit only issues offline. Use refresh --config-file PATH for human confirmation '
                 'or hotpatch for one explicitly requested short patch. '
+                'For EXP, prepare the project’s read-only dependencies and benchmark API before dispatch. '
                 'Route only explicitly requested documentation to DEV direction "<docs direction>". Split mixed requests into separate '
                 'code and docs issues. No other direction may write Markdown. Keep READMEs brief and link to detailed docs.')
 OUTER_PROMPT = 'Only a human can confirm. A human or MAIN can request changes.'

@@ -35,7 +35,7 @@ PATHS = {
     ),
     'split-feature': (
         'ready prepare develop candidate_ready review measure report submit manual_approve approve integration integrate FINISHED',
-        'measure review rework', 'manual_approve rework develop', 'manual_approve cancel FINISHED',
+        'ready setup_fault ready', 'measure review rework', 'manual_approve rework develop', 'manual_approve cancel FINISHED',
     ),
 }
 
@@ -108,7 +108,7 @@ def check_experiment(workflow, context, repo, remote, cli):
         with patch('shipping.push_parent') as lost_push:
             with TestCase().assertRaises(ValueError, msg='EXP integration bypassed publication or remote verification.'):
                 integrate(args, context)
-            lost_push.assert_called_once_with(repo, 'main', measured['commit'])
+            lost_push.assert_called_once_with(repo, 'main', measured['commit'], '--no-recurse-submodules')
         if evidence.called or not Path(state['worktree']).exists() or any(call.args[1] in ('update', 'status') for call in cli.call_args_list):
             raise ValueError('EXP closed before verifying publication.')
         integrate(args, context)

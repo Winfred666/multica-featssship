@@ -15,6 +15,8 @@ def export(state, output):
         for entry in entries.split(b'\0')[:-1]:
             header, name = entry.split(b'\t', 1)
             mode, kind, oid = header.split()
+            if mode == b'160000':
+                continue
             if kind != b'blob':
                 raise ValueError('Expected a committed file.')
             blobs.stdin.write(oid + b'\n')

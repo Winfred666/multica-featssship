@@ -11,9 +11,10 @@ from score import evaluate
 from sop import Completed, Option, Parameter, State, Workflow
 
 DEVELOPER_REPLY_GUIDANCE = (
-    'Commit the candidate on the prepared branch. Experiments cannot write Markdown. Update any linked image in place. '
-    'Answer candidate_ready with --summary only. Describe the method and public checks in one short '
-    'paragraph. Omit pipeline source, paths and links. MAIN receives the paragraph verbatim. '
+    'Freely improve only the scoped variant through the benchmark API. Use dependencies read-only. '
+    'Leave infrastructure and gitlink recovery to MAIN. Commit on the prepared branch. No Markdown writes. '
+    'Update any linked image in place. Answer candidate_ready with --summary only. MAIN receives your short '
+    'paragraph on the method and public checks verbatim. Omit pipeline source, paths and links. '
     'Do not run the Reviewer SoP or hidden evaluation.')
 
 
@@ -40,6 +41,8 @@ def observed(context):
     if args.thread or trigger:
         state.setdefault('review_thread', args.thread or trigger)
     args.thread = trigger or state.get('review_thread')
+    if not args.thread and args.event in ('prepare', 'setup_fault'):
+        raise ValueError('Start the Reviewer SoP with --thread from the experiment issue description.')
 
 
 def reviewer(context):
@@ -54,14 +57,22 @@ def label_exp(issue_id):
     cli('issue', 'label', 'add', issue_id, label['id'])
 
 
+def setup_fault(args, context):
+    binding = context['binding']
+    thread = f"./{context['issue_id']}#comment-{context['state']['review_thread']}"
+    return handoff_on_save(context, binding['delegator_id'],
+                           f"EXP setup for {binding['name']} is blocked. {args.reason}\n"
+                           "Handle any gitlink recovery in the project and prepare the read-only dependencies and benchmark API.",
+                           issue_id=binding['main_issue_id'], parent=binding['dispatch_thread'],
+                           resume=f"Once ready, notify Reviewer in the [experiment thread]({thread}) to retry `prepare`.")
+
+
 def prepare(args, context):
     """```dot
     digraph prepare { child [label="Create/resume Developer exp child"];
         tree [label="Prepare candidate-only branch/worktree"]; child -> tree -> questionnaire; }
     ```"""
     state, binding = context['state'], context['binding']
-    if not state.get('review_thread'):
-        raise ValueError('Start the Reviewer SoP with --thread from the experiment issue description.')
     repo = repo_root()
     check_repo(repo, binding)
     title = 'dev-' + binding['title']
@@ -81,7 +92,7 @@ def prepare(args, context):
     common = Path(git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'))
     worktree = common / 'featsship' / child_id
     if not worktree.exists():
-        git(repo, 'fetch', 'origin', binding['parent_branch'])
+        git(repo, 'fetch', '--no-recurse-submodules', 'origin', binding['parent_branch'])
         git(repo, 'worktree', 'add', '-b', binding['branch'], str(worktree), 'FETCH_HEAD')
     if git(worktree, 'branch', '--show-current') != binding['branch']:
         raise ValueError('The candidate worktree belongs to another branch.')
@@ -97,14 +108,11 @@ def prepare(args, context):
         requirements.append('Link the required visual image to this issue.')
     commit = shlex.join(['git', 'commit', '-m', binding['title']])
     description = (binding['request'] + '\n\nScope: ' + binding['scope'] + '\n\nVariant: ' + binding['name'] +
-                   '\n\nDevelop the candidate/idea in ' + str(worktree) +
-                   f'. Keep the prepared branch. Commit the finished candidate with `{commit}`. '
+                   f'\n\nWork in {worktree} on the prepared branch. Commit with `{commit}`. '
                    'No integration or push-to-main.\n\n' + '\n'.join([*requirements, DEVELOPER_REPLY_GUIDANCE]))
     cli('issue', 'update', child_id, '--description-stdin', '--no-start', input=description)
     cli('issue', 'update', child_id, '--status', 'in_progress', '--no-start')
-    return {'this_round_reply_guidance':
-            'End this turn silently. The native questionnaire forwards this Developer reply guidance:\n' +
-            DEVELOPER_REPLY_GUIDANCE}
+    return {'this_round_reply_guidance': 'End this turn silently.'}
 
 
 def developer(context):
@@ -305,11 +313,14 @@ def decide(args, context):
 
 
 workflow = Workflow(
-    State('ready', 'Use the configured test_command to submit a tar stream on stdin to the protected benchmark. '
-          'Keep the fixed script, data and diagnostics on the benchmark side, inaccessible to Developer. '
-          'If that access boundary is unavailable, report the setup fault. Otherwise prepare one Developer child.',
+    State('ready', 'Check that MAIN has prepared read-only dependencies and the benchmark API. '
+          'Never fetch or manage submodules. For missing dependencies, gitlink recovery or unavailable private '
+          'evaluation, send setup_fault to MAIN. Otherwise prepare one Developer child. '
+          'Reviewer sends tar to test_command on stdin. Keep the benchmark script, data and diagnostics private.',
           initial=True, precheck=observed, owner=reviewer),
     Option('prepare', 'Address development to Developer.', prepare),
+    Option('setup_fault', 'Request project setup from MAIN before development.', setup_fault,
+           params=(Parameter('--reason', 'Public setup problem. Omit private inputs and logs.'),)),
     State('develop', DEVELOPER_REPLY_GUIDANCE, precheck=observed, owner=developer),
     Option('candidate_ready', 'Submit the committed candidate and public route.', submitted,
            params=(Parameter('--summary', 'One verbatim method and public checks paragraph'),
@@ -327,7 +338,8 @@ workflow = Workflow(
     State('integration', 'MAIN: integrate the approved candidate. Preserve the experiment on failure and retry integrate.',
           precheck=observed),
     Option('integrate', 'Publish and verify the approved candidate on current main.', finish),
-    edges=(('ready', 'prepare'), ('prepare', 'develop'), ('develop', 'candidate_ready'), ('candidate_ready', 'review'),
+    edges=(('ready', 'setup_fault'), ('setup_fault', 'ready'), ('ready', 'prepare'), ('prepare', 'develop'),
+           ('develop', 'candidate_ready'), ('candidate_ready', 'review'),
            ('review', 'measure'), ('measure', 'review'), ('review', 'rework'), ('measure', 'report'),
            ('report', 'submit'), ('submit', 'manual_approve'),
            ('manual_approve', 'approve'), ('approve', 'integration'), ('integration', 'integrate'),

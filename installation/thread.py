@@ -39,9 +39,9 @@ def post(context, content, *, attachment=None):
     return cli(*words, input=content)
 
 
-def handoff_on_save(context, agent_id, message, *, parent=None, issue_id=None):
+def handoff_on_save(context, agent_id, message, *, parent=None, issue_id=None, resume=None):
     context['pending_handoff'] = (agent_id, message, parent or context['state'].get('reply_parent'),
-                                  issue_id or context['issue_id'])
+                                  issue_id or context['issue_id'], resume)
     return {'this_round_reply_guidance': 'End this turn silently.'}
 
 
@@ -49,14 +49,15 @@ def deliver_handoff(context):
     """The CLI calls artifacts after saving the new state and closing the question."""
     if not (handoff := context.get('pending_handoff')):
         return {}
-    agent_id, message, parent, issue_id = handoff
+    agent_id, message, parent, issue_id, resume = handoff
     state = context['state']
     summary = message.partition('\n')[0]
-    command = f"multica sop run {context['skill']}"
-    if issue_id != context['issue_id']:
-        action, = state['output']['next_step']
-        command = action['command'] + ' --issue ' + context['issue_id']
-    resume = f"Resume {state['status']} in {state['workdir']} with `{command}`."
+    if not resume:
+        command = f"multica sop run {context['skill']}"
+        if issue_id != context['issue_id']:
+            action, = state['output']['next_step']
+            command = action['command'] + ' --issue ' + context['issue_id']
+        resume = f"Resume {state['status']} in {state['workdir']} with `{command}`."
     try:
         if not parent:
             raise ValueError('No saved reply thread on the SoP owner issue.')

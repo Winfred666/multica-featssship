@@ -17,7 +17,7 @@ def publish(context):
         raise ValueError('The measured candidate changed after approval.')
 
     def current_main():
-        git(repo, 'fetch', 'origin', branch)
+        git(repo, 'fetch', '--no-recurse-submodules', 'origin', branch)
         return git(repo, 'rev-parse', 'origin/' + branch)
 
     def replay(tip):
@@ -32,7 +32,7 @@ def publish(context):
             commit = git(repo, 'commit-tree', replay(tip), '-p', tip, '-m', subject)
         state['integrated'] = commit
         context['save_state']()
-        shipping.push_parent(repo, branch, commit)
+        shipping.push_parent(repo, branch, commit, '--no-recurse-submodules')
         tip = current_main()
         git(repo, 'merge-base', '--is-ancestor', commit, tip)
     if commit != tip and replay(tip) != git(repo, 'rev-parse', tip + '^{tree}'):

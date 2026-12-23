@@ -40,6 +40,9 @@ class ExperimentDecisionTests(unittest.TestCase):
         self.env = dict(self.main_env, MULTICA_ISSUE_ID=self.issue, MULTICA_AGENT_ID=review['assignee_id'],
                         MULTICA_COMMENT_ID='')
         self.step('--thread', self.source)
+
+    def prepare(self):
+        ws = self.ws
         self.step('prepare')
         self.tree = Path(self.saved()['worktree'])
         self.child = self.saved()['developer_issue_id']
@@ -77,6 +80,7 @@ print(urlopen(request).read().decode())
                 return request.send_error(404)
             body = request.rfile.read(int(request.headers['Content-Length']))
             with tarfile.open(fileobj=BytesIO(body)) as archive:
+                self.members = archive.getnames()
                 self.files = {item.name: archive.extractfile(item).read() for item in archive if item.isfile()}
             value = self.files['score'].decode()
             self.measurements.append(value)
@@ -157,7 +161,24 @@ print(urlopen(request).read().decode())
         self.assertEqual(self.ws.call('git', 'rev-parse', 'main', cwd=self.ws.remote).stdout.strip(), state['base'])
         return state
 
+    def test_setup_fault_before_development(self):
+        reason = 'The mate-cad gitlink needs a read-only dependency.'
+        self.step('setup_fault', '--reason', reason)
+        db = self.ws.db()
+        self.assertEqual(self.saved()['status'], 'ready')
+        self.assertFalse(any(row.get('parent_issue_id') == self.issue for row in db['issues'].values()))
+        handoff, = [row for row in db['comments'] if reason in row['content']]
+        self.assertEqual((handoff['issue_id'], handoff['parent_id']), (self.main, self.thread))
+        self.assertIn('mention://agent/' + self.main_env['MULTICA_AGENT_ID'], handoff['content'])
+        self.assertIn(f'./{self.issue}#comment-{self.source}', handoff['content'])
+        self.prepare()
+        self.assertEqual(self.saved()['status'], 'develop')
+
     def test_shared_runtime_review(self):
+        self.ws.call('git', 'update-index', '--add', '--cacheinfo', '160000,' + '1' * 40 + ',mate-cad')
+        self.ws.call('git', 'commit', '-m', 'Project dependency')
+        self.ws.call('git', 'push', 'origin', 'main')
+        self.prepare()
         db = self.ws.db()
         agents = [db['issues'][key]['assignee_id'] for key in (self.issue, self.child)]
         self.assertNotEqual(*agents)
@@ -166,9 +187,10 @@ print(urlopen(request).read().decode())
         for operation in ('submit', 'script', 'data', 'diagnostics', 'update'):
             denied = self.ws.call('judge', operation, env=worker, ok=False)
             self.assertIn('403', denied.stderr)
-        (self.tree / '.gitattributes').write_text('score export-ignore\nformat export-subst\n')
-        (self.tree / 'format').write_bytes(b'$Format:%H$\n')
-        self.ws.call('git', 'add', '.gitattributes', 'format', cwd=self.tree)
+        edits = b'{"edit": "$Format:%H$"}\r\n'
+        (self.tree / '.gitattributes').write_text('score export-ignore\nedits.json export-subst\n')
+        (self.tree / 'edits.json').write_bytes(edits)
+        self.ws.call('git', 'add', '.gitattributes', 'edits.json', cwd=self.tree)
 
         def failed(reason):
             failure = self.step('measure')
@@ -192,14 +214,17 @@ print(urlopen(request).read().decode())
         failed('broken setup')
         self.setup_fault = False
         (self.tree / 'score').write_text('0')
+        (self.tree / 'edits.json').write_text('{}')
         self.ws.call('git', 'commit', '-am', 'later work', cwd=self.tree)
         self.assertEqual(self.step('measure')['status'], 'report')
         self.assertEqual(self.saved()['commit'], commit)
         self.assertEqual(self.measurements, ['bad', '2', '8', '8'])
-        self.assertEqual(self.files['format'], b'$Format:%H$\n')
+        self.assertNotIn('mate-cad', self.members)
+        self.assertEqual(self.files['edits.json'], edits)
         self.assertNotIn('unpublished client output', json.dumps(self.ws.db()))
 
     def test_cancel(self):
+        self.prepare()
         state = self.report(6)
         self.assertIn('--reason', self.step('cancel', ok=False)['error']['message'])
         reason = 'The runtime exceeds our budget.'
@@ -210,6 +235,7 @@ print(urlopen(request).read().decode())
         self.assertEqual(self.ws.call('git', 'rev-parse', 'main', cwd=self.ws.remote).stdout.strip(), state['base'])
 
     def test_rework_approve_and_retry(self):
+        self.prepare()
         ws = self.ws
         first = self.report(6)
         self.assertIn('--finding', self.step('rework', ok=False)['error']['message'])
@@ -254,6 +280,7 @@ print(urlopen(request).read().decode())
         (ws.repo / 'message.txt').write_text('concurrent main\n')
         ws.commit('advance main')
         ws.call('git', 'push', 'origin', 'main')
+        ws.call('git', 'config', 'push.recurseSubmodules', 'only')
 
         hook = ws.repo / '.git/hooks/pre-push'
         hook.write_text('#!/bin/sh\necho attempt >> "$HOME/pushes"\ntest -f "$HOME/repaired" && touch "$HOME/pushed"\n')

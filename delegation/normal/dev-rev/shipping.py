@@ -183,11 +183,11 @@ def transient_push_failure(error):
                           message))
 
 
-def push_parent(repo, branch, commit):
+def push_parent(repo, branch, commit, *options):
     ref = 'refs/heads/' + branch
     for delay in (1, 2, None):
         try:
-            git(repo, 'push', 'origin', commit + ':' + ref)
+            git(repo, 'push', *options, 'origin', commit + ':' + ref)
             return
         except ValueError as error:
             if not transient_push_failure(error):
