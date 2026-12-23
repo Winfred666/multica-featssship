@@ -275,7 +275,8 @@ class DelegationTests(WorkflowFixture):
             self.assertIn(urlsplit(row['markdown_url']).path, guidance)
             resolved, experiment = json.loads(row['data'])['resolved']
             self.assertEqual(shlex.split(experiment['test_command']), ['python3', paths['test_entry']])
-            self.assertEqual(experiment['scope'], paths['solution_template'])
+            self.assertEqual(experiment['experiment']['solution_template'], paths['solution_template'])
+            self.assertEqual(experiment['scope'], 'solution/clip-curves/')
             self.assertEqual(resolved['request'], revision)
             self.assertTrue(resolved['manual'])
             self.assertNotIn(resolved['questions'][0], guidance)
@@ -323,6 +324,11 @@ class DelegationTests(WorkflowFixture):
         self.assertIn('multica-featssship-devrev-split-state.html', self.uploads)
         tree = Path(state['worktree'])
         self.assertTrue((tree / '.codegraph/codegraph.db').is_file())
+        folder = tree / 'solution/clip-curves'
+        self.assertIn('Scope: solution/clip-curves/', developer['description'])
+        self.assertIn(str(folder), forwarded['content'])
+        self.assertEqual((folder / 'score').read_text(), '0')
+        self.assertFalse((self.repo / 'solution/clip-curves').exists())
         image, answer = str(uuid.uuid4()), str(uuid.uuid4())
         db['attachments'][image] = {'id': image, 'content_type': 'image/png', 'markdown_url': '/image',
                                     'issue_id': developer['id']}
@@ -334,15 +340,19 @@ class DelegationTests(WorkflowFixture):
         def candidate(commit):
             return self.call(MULTICA, 'sop', 'run', skill, 'candidate_ready', '--issue', review['id'],
                              '--commit', commit, '--summary', 'Variant', '--visual-attachment', image, env=env, ok=False)
-        base = self.call('git', 'rev-parse', 'HEAD', cwd=tree).stdout.strip()
-        self.assertIn('actual changes', json.loads(candidate(base).stdout)['error']['message'])
-        self.call('git', 'commit', '--allow-empty', '-m', 'Empty experiment', cwd=tree)
-        empty = self.call('git', 'rev-parse', 'HEAD', cwd=tree).stdout.strip()
-        self.assertIn('actual changes', json.loads(candidate(empty).stdout)['error']['message'])
-        (tree / 'solution/variant/pipeline.txt').write_text('source -> output\n' * 1024)
-        self.call('git', 'add', 'solution/variant/pipeline.txt', cwd=tree)
+        self.assertIn('working-tree', json.loads(candidate(state['base']).stdout)['error']['message'])
+        (folder / 'score').write_text('8')
+        (folder / 'pipeline.txt').write_text('source -> output\n' * 1024)
+        self.call('git', 'add', folder, cwd=tree)
+        reference = tree / paths['solution_template'] / 'score'
+        self.assertEqual(reference.read_text(), '0')
         command = next(part for part in developer['description'].split('`') if part.startswith('git commit '))
-        self.call(*shlex.split(command), cwd=tree)
+        reference.write_text('9')
+        self.call(*shlex.split(command), '-a', cwd=tree)
+        wrong = self.call('git', 'rev-parse', 'HEAD', cwd=tree).stdout.strip()
+        self.assertIn('reference unchanged', json.loads(candidate(wrong).stdout)['error']['message'])
+        reference.write_text('0')
+        self.call('git', 'commit', '--amend', '-a', '--no-edit', cwd=tree)
         self.assertEqual(self.call('git', 'log', '-1', '--format=%s', cwd=tree).stdout.strip(), 'feat(base): clip curves')
         commit = self.call('git', 'rev-parse', 'HEAD', cwd=tree).stdout.strip()
         db = self.db()

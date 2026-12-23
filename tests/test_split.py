@@ -69,6 +69,47 @@ class ExperimentTests(unittest.TestCase):
                                visual_attachment=None)
         return tree, args, context
 
+    def test_interrupted_variant_preparation(self):
+        git(self.repo, 'remote', 'add', 'origin', str(self.repo))
+        for name, value in [('naive/score', '0'), ('naive/README.md', 'Guide'), ('curve/score', '9'), ('curve/old', 'old')]:
+            path = self.repo / 'solution' / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(value)
+        git(self.repo, 'add', 'solution')
+        git(self.repo, 'commit', '-m', 'Reference and previous variant')
+        installed = dict(repository=str(self.repo), directions=[dict(name='trial', type='exp')])
+        self.actions.update(repo_root=lambda: self.repo, label_exp=Mock(), link_config=Mock())
+        for name in ('new', 'curve'):
+            with self.subTest(name=name):
+                self.retry_variant(installed, name)
+
+    def retry_variant(self, installed, name):
+        item = dict(name=name, request='Try a curve.', experiment=dict(solution_template='solution/naive/'))
+        binding = request_config(dict(issues=[item]), installed, index=0)
+        state = dict(developer_issue_id=name, developer_thread='thread', review_thread='review',
+                     questionnaire={'que_comment_id': 'question'})
+        context = dict(binding=binding, state=state, issue_id='review', native_issue_id='review', native_comment_id='reply',
+                       issue={'metadata': {'git_base_commit': git(self.repo, 'rev-parse', 'HEAD')}}, save_state=Mock())
+        self.actions['cli'].return_value = dict(id=name)
+        with patch.dict(self.actions, bind_direction=Mock(side_effect=InterruptedError)):
+            with self.assertRaises(InterruptedError):
+                self.actions['prepare'](None, context)
+        self.actions['prepare'](None, context)
+        tree = Path(state['worktree'])
+        folder = tree / 'solution' / name
+        self.assertEqual(list(folder.iterdir()), [folder / 'score'])
+        self.assertEqual((folder / 'score').read_text(), '0')
+        self.assertEqual((self.repo / 'solution/curve/score').read_text(), '9')
+        self.assertEqual((tree / 'solution/naive/README.md').read_text(), 'Guide')
+        git(tree, 'add', 'solution')
+        git(tree, 'commit', '-m', binding['title'])
+        args = SimpleNamespace(summary='Curve.', commit=None, visual_attachment=None)
+        with self.assertRaisesRegex(ValueError, 'actual changes'):
+            self.actions['submitted'](args, context)
+        (folder / 'score').write_text('8')
+        git(tree, 'commit', '--amend', '-a', '--no-edit')
+        self.actions['submitted'](args, context)
+
     def test_only_clean_changed_descendant_at_full_head(self):
         tree, args, context = self.variant('alpha')
         submit = self.actions['submitted']

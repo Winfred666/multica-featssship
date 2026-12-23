@@ -143,8 +143,7 @@ def merge_patch(config, patch):
 
 def request_config(batch, installed=None, *, index):
     """Resolve one batch item against its MAIN's confirmed settings."""
-    config = {key: value for key, value in batch.items() if key not in ('issues', 'resolved')}
-    config.update(batch['issues'][index])
+    config = {key: value for key, value in batch.items() if key not in ('issues', 'resolved')} | batch['issues'][index]
     installed = installed if installed is not None else read_config(config['source'])
     directions = installed['directions']
     docs = docs_direction(directions)
@@ -157,13 +156,9 @@ def request_config(batch, installed=None, *, index):
                   direction=name, scope=selected.get('scope', ''), test_command=selected.get('test_command', ''),
                   questions=selected.get('questions', []))
     result['developer_id'] = selected.get('developer_id', result['developer_id'])
-    result.update(config)
-    result['docs_direction'] = docs
-    result['prerequisites'] = selected.get('prerequisites', [])
-    result['type'] = selected.get('type', 'dev')
+    result.update(config, docs_direction=docs, prerequisites=selected.get('prerequisites', []), type=selected.get('type', 'dev'))
     if selected:
-        title = ' '.join(config.get('title', '').splitlines()).strip()
-        title = re.sub(r'^(?:(?:dev-|rev-|Develop:)\s*)+', '', title)
+        title = re.sub(r'^(?:(?:dev-|rev-|Develop:)\s*)+', '', ' '.join(config.get('title', '').splitlines()).strip())
         prefix = re.fullmatch(r'([a-z]+)(?:\([^()]*\))?:\s*(.*)', title)
         kind, action = prefix.groups() if prefix else ('feat', title)
         action = action or config.get('name', '').replace('-', ' ')
@@ -182,12 +177,12 @@ def request_config(batch, installed=None, *, index):
             'HARD GATE: Did a clean solution pass the locked test within five submissions without modifying or bypassing it, '
             'or did all five submissions fail?']
         experiment = {**selected.get('experiment', {}), **EXP_INPUTS, **config.get('experiment', {})}
-        entry = experiment['test_entry']
-        template = experiment['solution_template']
+        entry, template = experiment['test_entry'], experiment['solution_template']
         if not isinstance(entry, str) or not isinstance(template, str):
             raise ValueError('EXP test_entry and solution_template must be paths.')
+        scope = str(Path(template).with_name(config['name'])) + '/' if template and config.get('name') else template
         command = ['python3', entry] if entry.endswith('.py') else [entry]
-        result.update(experiment=experiment, scope=template, test_command=shlex.join(command) if entry else '')
+        result.update(experiment=experiment, scope=scope, test_command=shlex.join(command) if entry else '')
     if result['type'] not in ('dev', 'exp'):
         raise ValueError('Direction type must be dev or exp.')
     if selected and result.get('name'):
@@ -202,11 +197,8 @@ def delegation_config(installed, batch, source, main_issue_id, dispatch_thread):
         resolved = request_config(document, installed, index=index)
         document['resolved'].append(resolved)
         if resolved['type'] == 'exp':
-            item['questions'] = resolved['questions']
-            item['experiment'] = {**EXP_INPUTS, **item.get('experiment', {})}
-        for key in ('direction', 'branch', 'title'):
-            if resolved.get(key):
-                item[key] = resolved[key]
+            item.update(questions=resolved['questions'], experiment={**EXP_INPUTS, **item.get('experiment', {})})
+        item.update({key: resolved[key] for key in ('direction', 'branch', 'title') if resolved.get(key)})
     return document
 
 
@@ -272,14 +264,21 @@ def bind_direction(worktree, binding):
 
 
 def check_feature_diff(repo, binding, base, commit):
-    diff = git(repo, 'diff', '--name-status', '-z', '--no-renames', base, commit, '--')
+    diff = git(repo, 'diff', '--name-status', '-z', '--no-renames', base, commit, '--').split('\0')
+    paths = diff[1::2]
     if not docs_work(binding):
-        entries = iter(diff.split('\0')[:-1])
-        for status in entries:
-            path = next(entries)
+        for status, path in zip(diff[::2], paths):
             if status != 'D' and path.lower().endswith(('.md', '.markdown')):
                 raise ValueError(f"{path!r} is a Markdown write. Move it to a separate {binding['docs_direction']} direction issue.")
-    return bool(diff)
+    if binding.get('type') == 'exp' and binding['scope']:
+        scope, template = binding['scope'], binding['experiment']['solution_template'].rstrip('/') + '/'
+        if template != scope and any(path.startswith(template) for path in paths):
+            raise ValueError('Keep the reference unchanged. Edit ' + scope + ' instead.')
+        if not any(path.startswith(scope) for path in paths):
+            return False
+        return scope == template or bool(git(repo, 'diff', '--name-only', base + ':' + template[:-1], commit + ':' + scope[:-1],
+                                             '--', ':(exclude,icase)*.md', ':(exclude,icase)*.markdown'))
+    return bool(paths)
 
 
 def feature_branch(direction, name):

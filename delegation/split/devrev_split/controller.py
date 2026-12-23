@@ -1,5 +1,6 @@
 """Reviewer measures a candidate. Only MAIN can publish a human-approved result."""
 import shlex
+import shutil
 from pathlib import Path
 
 from featssship import (DELEGATION_KEY, bind_direction, check_feature_diff, check_main, check_repo, check_subject,
@@ -11,7 +12,7 @@ from score import evaluate
 from sop import Completed, Option, Parameter, State, Workflow
 
 DEVELOPER_REPLY_GUIDANCE = (
-    'Edit the scoped solution template in place. Use dependencies read-only. '
+    'Edit only the prepared variant folder. Use dependencies read-only. '
     'Leave infrastructure and gitlink recovery to MAIN. Commit on the prepared branch. No Markdown writes. '
     'Update any linked image in place. Answer candidate_ready with --summary only. MAIN receives your short '
     'paragraph on the method and public checks verbatim. Omit pipeline source, paths and links. '
@@ -69,21 +70,16 @@ def setup_fault(args, context):
 
 def prepare(args, context):
     """```dot
-    digraph prepare { child [label="Create/resume Developer exp child"];
-        tree [label="Prepare candidate-only branch/worktree"]; child -> tree -> questionnaire; }
+    digraph prepare { child -> worktree -> variant_folder -> questionnaire; }
     ```"""
-    state, binding = context['state'], context['binding']
-    repo = repo_root()
+    state, binding, repo = context['state'], context['binding'], repo_root()
     check_repo(repo, binding)
-    title = 'dev-' + binding['title']
-    if not state.get('developer_issue_id'):
-        child = cli('issue', 'create', '--title', title,
-                    '--description-stdin', '--parent', context['issue_id'],
-                    '--project', context['issue']['project_id'], '--assignee-id', binding['developer_id'],
-                    '--status', 'backlog', input=binding['request'])
-        state['developer_issue_id'] = child['id']
+    if not (child_id := state.get('developer_issue_id')):
+        child = cli('issue', 'create', '--title', 'dev-' + binding['title'], '--description-stdin',
+                    '--parent', context['issue_id'], '--project', context['issue']['project_id'],
+                    '--assignee-id', binding['developer_id'], '--status', 'backlog', input=binding['request'])
+        state['developer_issue_id'] = child_id = child['id']
         context['save_state']()
-    child_id = state['developer_issue_id']
     if not state.get('developer_thread'):
         state['developer_thread'] = comment(child_id, '/note Development questionnaire thread.')['id']
         context['save_state']()
@@ -97,10 +93,16 @@ def prepare(args, context):
     if git(worktree, 'branch', '--show-current') != binding['branch']:
         raise ValueError('The candidate worktree belongs to another branch.')
     bind_direction(worktree, binding)
+    settings = binding['experiment']
+    folder, template = worktree / binding['scope'], worktree / settings['solution_template']
+    if folder != template and (not state.get('worktree') or not folder.is_dir()):
+        if folder.is_dir():
+            shutil.rmtree(folder)
+        shutil.copytree(template, folder, symlinks=True,
+                        ignore=lambda _, names: [n for n in names if n.lower().endswith(('.md', '.markdown'))])
+    state.update(worktree=str(worktree), base=base)
+    context['save_state']()
     index_worktree(worktree)
-    state['worktree'] = str(worktree)
-    state['base'] = base
-    settings = binding.get('experiment', {})
     requirements = []
     if settings.get('pipeline') or settings.get('require_pipeline'):
         requirements.append('Commit the pipeline required by the project.')
@@ -108,7 +110,7 @@ def prepare(args, context):
         requirements.append('Link the required visual image to this issue.')
     commit = shlex.join(['git', 'commit', '-m', binding['title']])
     description = (binding['request'] + '\n\nScope: ' + binding['scope'] + '\n\nVariant: ' + binding['name'] +
-                   f'\n\nWork in {worktree} on the prepared branch. Commit with `{commit}`. '
+                   f'\n\nWork in {folder} on the prepared branch. Commit with `{commit}`. '
                    'No integration or push-to-main.\n\n' + '\n'.join([*requirements, DEVELOPER_REPLY_GUIDANCE]))
     cli('issue', 'update', child_id, '--description-stdin', '--no-start', input=description)
     cli('issue', 'update', child_id, '--status', 'in_progress', '--no-start')
@@ -176,9 +178,9 @@ def submitted(args, context):
         raise ValueError('Submit the full current candidate commit.')
     git(repo, 'merge-base', '--is-ancestor', state['base'], commit)
     if not check_feature_diff(repo, binding, state['base'], commit):
-        raise ValueError('Complete and commit a candidate with actual changes before answering.')
-    if state.get('previous_commit') and not git(repo, 'diff', '--name-only', state['previous_commit'], commit, '--'):
-        raise ValueError('Revise the candidate before resubmitting it.')
+        raise ValueError('Commit actual changes in the prepared variant folder before answering.')
+    if state.get('previous_commit') and not check_feature_diff(repo, binding, state['previous_commit'], commit):
+        raise ValueError('Revise the prepared variant before resubmitting it.')
     check_subject(repo, binding, commit)
     child = cli('issue', 'get', state['developer_issue_id'])
     settings = binding.get('experiment', {})
