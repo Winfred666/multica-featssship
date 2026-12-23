@@ -1,6 +1,6 @@
 """Reserve one measured variant per MAIN module and release its competitors after publication."""
 import atexit
-from contextlib import chdir
+from contextlib import chdir, suppress
 import json
 import os
 import re
@@ -8,7 +8,6 @@ import shlex
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from featssship import DELEGATION_KEY, cli, config_ref, feature_config, git, link_config
@@ -71,31 +70,44 @@ def prepare_hook(repo, directory, context, module):
     return directory
 
 
-def claim(issue_id, main, module, expected_revision=None):
-    """Cancel at the observed title revision and verify the persisted result even if the reply was lost."""
+def live_reviewer(context, issue_id, module):
+    """Return an eligible Reviewer or MAIN's verified cancellation. Leave changed pairs alone."""
     issue = cli('issue', 'get', issue_id)
+    if (issue.get('id') != issue_id or issue.get('parent_issue_id') != context['binding']['main_issue_id']
+            or reviewer_module(issue) != module or issue['status'] == 'done'):
+        return
     revision = issue.get('revision')
-    if (not revision or expected_revision not in (None, revision)
-            or issue.get('parent_issue_id') != main or reviewer_module(issue) != module
-            or issue['status'] in ('done', 'cancelled')):
-        return False
-    try:
-        request = Request(os.environ['MULTICA_SERVER_URL'].rstrip('/') + '/api/issues/' + issue['id'],
-                          method='PUT', headers={'Authorization': 'Bearer ' + os.environ['MULTICA_TOKEN'],
-                                                 'X-Workspace-ID': os.environ['MULTICA_WORKSPACE_ID'],
-                                                 'Content-Type': 'application/json'},
-                          data=json.dumps(dict(status='cancelled', expected_revision=revision, suppress_run=True)).encode())
+    if not revision:
+        raise ValueError('Cannot verify the Reviewer revision.')
+    expected = context['state'].get('cancelled_revisions', {}).get(issue_id)
+    if issue['status'] != 'cancelled':
+        if expected in (None, revision + 1):
+            return issue
+    elif expected == revision:
+        changes = cli('issue', 'timeline', issue_id, '--action', 'status_changed', '--tail', '1')
+        if not changes or not changes[0].get('actor_id') or changes[0].get('details', {}).get('to') != 'cancelled':
+            raise ValueError('Cannot verify who cancelled the Reviewer.')
+        if changes[0]['actor_id'] == context['agent_id']:
+            return issue
+
+
+def claim(context, issue, module):
+    issue_id, revision = issue['id'], issue['revision']
+    claims = context['state'].setdefault('cancelled_revisions', {})
+    if issue_id not in claims:
+        claims[issue_id] = revision + 1
+        context['save_state']()
+    request = Request(os.environ['MULTICA_SERVER_URL'].rstrip('/') + '/api/issues/' + issue_id,
+                      method='PUT', headers={'Authorization': 'Bearer ' + os.environ['MULTICA_TOKEN'],
+                                             'X-Workspace-ID': os.environ['MULTICA_WORKSPACE_ID'],
+                                             'Content-Type': 'application/json'},
+                      data=json.dumps(dict(status='cancelled', expected_revision=revision, suppress_run=True)).encode())
+    with suppress(OSError):
         urlopen(request, timeout=30).close()
-    except HTTPError as error:
-        error.close()
-        if error.code == 409 and cli('issue', 'get', issue_id).get('revision', 0) > revision:
-            return False
-        raise
-    except KeyError:
-        return False
-    result = cli('issue', 'get', issue_id)
-    return (result.get('id') == issue_id and result.get('parent_issue_id') == main and result.get('status') == 'cancelled'
-            and result.get('revision') == revision + 1 and result.get('title') == issue['title'])
+    result = live_reviewer(context, issue_id, module)
+    if result and result['status'] != 'cancelled':
+        raise ValueError('Reviewer cancellation is still pending.')
+    return result
 
 
 def cancel_competitors(context, module):
@@ -119,23 +131,8 @@ def cancel_pair(context, issue_id, module):
     import shipping
 
     main, key = context['binding']['main_issue_id'], 'sop.' + context['skill']
-    issue = cli('issue', 'get', issue_id)
-    state = config_ref(issue, key)
-    if not state or not state.get('worktree') or issue.get('parent_issue_id') != main or reviewer_module(issue) != module:
-        return
-    revision = issue.get('revision')
-    if not revision or issue['status'] == 'done':
-        return
-    claims = context['state'].setdefault('cancelled_revisions', {})
-    cancelled = issue['status'] == 'cancelled'
-    if cancelled:
-        if claims.get(issue_id) != revision:
-            return
-        changes = cli('issue', 'timeline', issue_id, '--action', 'status_changed', '--tail', '1')
-        if (not changes or changes[0].get('actor_id') != context['agent_id']
-                or changes[0].get('details', {}).get('to') != 'cancelled'):
-            return
-    elif issue_id in claims and claims[issue_id] != revision + 1:
+    issue = live_reviewer(context, issue_id, module)
+    if not issue or not (state := config_ref(issue, key)) or not state.get('worktree'):
         return
     if state.get('integrated'):
         raise ValueError('Verify pending publication before cancelling this Reviewer.')
@@ -144,6 +141,7 @@ def cancel_pair(context, issue_id, module):
     if (binding['type'] != 'exp' or binding['main_issue_id'] != main or child.get('parent_issue_id') != issue['id']
             or config_ref(child, DELEGATION_KEY) != config_ref(issue, DELEGATION_KEY)):
         return
+    cancelled = issue['status'] == 'cancelled'
     if cancelled and not Path(state['worktree']).exists():
         cli('issue', 'status', child['id'], 'cancelled')
     else:
@@ -151,11 +149,8 @@ def cancel_pair(context, issue_id, module):
                         state=dict(state, cancel_reason=f"MAIN integrated another variant of {module}."))
         if str(shipping.shared_repo(delivery)) != state['worktree']:
             raise ValueError('Preserve the worktree. Its owner changed.')
-        if not cancelled:
-            claims[issue_id] = revision + 1
-            context['save_state']()
-            if not claim(issue_id, main, module, revision):
-                return
+        if not cancelled and not claim(context, issue, module):
+            return
         shipping.finish(delivery)
     cli('issue', 'metadata', 'delete', issue_id, '--key', key)
 

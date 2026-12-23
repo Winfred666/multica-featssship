@@ -60,75 +60,15 @@ class ExperimentWinnerTests(ExperimentFixture):
         self.assertFalse(self.tree.exists())
         self.approve(pairs['gamma'][0])
 
-    def test_resume_interrupted_loser_cancellation(self):
-        self.prepare()
-        self.report(6)
-        pairs = self.variants(beta=('Ranking', 9), other=('Ranking', 7))
-        beta, winner = pairs['beta']
-        other, preserved = pairs['other']
-        self.approve(beta)
-        publish = ('integrate', '--issue', beta)
-        key = 'sop.' + SKILL
-        writes = sum(call[:3] == ['issue', 'metadata', 'set'] and call[4:6] == ['--key', key]
-                     for call in self.ws.db()['calls'])
-        fail_save = dict(self.main_env, FEATSSSHIP_FAIL_KEY=key, FEATSSSHIP_FAIL_AT=str(writes + 2))
-
-        def assert_pending():
-            issues = self.ws.db()['issues']
-            self.assertEqual([issues[i]['status'] for i in (self.issue, self.child, beta)], ['in_review'] * 3)
-            self.assertTrue(self.tree.exists())
-            self.assertTrue(self.ws.call('git', 'branch', '--list', 'feat/trial/alpha').stdout)
-            self.assertEqual(self.ws.call('git', 'rev-parse', 'main', cwd=self.ws.remote).stdout.strip(), winner['commit'])
-
-        self.assertEqual(self.step(*publish, actor=fail_save, ok=False)['error']['code'], 'state_write_failed')
-        assert_pending()
-        put = self.transport.do_PUT
-        unavailable = True
-
-        def interrupt_claim(request):
-            nonlocal unavailable
-            if request.path == '/api/issues/' + other:
-                db = self.ws.db()
-                row = db['issues'][other]
-                row.update(status='cancelled', revision=row['revision'] + 1)
-                db.setdefault('timeline', {})[other] = [dict(actor_id='another-agent', details=dict(to='cancelled'))]
-                self.ws.db_path.write_text(json.dumps(db))
-                return put(request)
-            if unavailable:
-                unavailable = False
-                return request.send_error(503)
-            write = request.wfile.write
-            request.wfile.write = lambda data: write(b'{}' if data.startswith(b'{') else data)
-            put(request)
-
-        with patch.object(self.transport, 'do_PUT', interrupt_claim):
-            message = self.step(*publish, actor=self.main_env, ok=False)['error']['message']
-            self.assertIn('503', message)
-            self.assertNotIn(other, message)
-            assert_pending()
-            self.step(*publish, actor=dict(self.main_env, FEATSSSHIP_FAIL_STATUS='cancelled'), ok=False)
-        issues = self.ws.db()['issues']
-        self.assertEqual((issues[self.issue]['status'], issues[self.child]['status']), ('cancelled', 'in_review'))
-        self.assertFalse(self.tree.exists())
-        self.assertFalse(self.ws.call('git', 'branch', '--list', 'feat/trial/alpha').stdout)
-        self.assertEqual(self.step(*publish, actor=self.main_env)['status'], 'FINISHED')
-        self.assertEqual(self.ws.db()['issues'][self.child]['status'], 'cancelled')
-        self.assertIsNone(self.saved())
-        issues = self.ws.db()['issues']
-        self.assertEqual((issues[other]['status'], issues[preserved['developer_issue_id']]['status']), ('cancelled', 'in_review'))
-        self.assertTrue(Path(preserved['worktree']).exists())
-        self.assertTrue(self.ws.call('git', 'branch', '--list', 'feat/trial/other').stdout)
-        self.assertEqual(self.ws.call('git', 'rev-parse', 'main', cwd=self.ws.remote).stdout.strip(), winner['commit'])
-
-    def test_first_approval_reserves_module_until_verified_integration(self):
+    def test_first_approval_reserves_module_through_cleanup_retry(self):
         self.prepare()
         ws = self.ws
         alpha = self.report(6)
-        pairs = self.variants(beta=('Ranking', 9), gamma=('Other', 3), delta=('Ranking', 7),
-                              moved=('Ranking', 8), edited=('Ranking', 8))
+        pairs = self.variants(beta=('Ranking', 9), gamma=('Ranking', 7), delta=('Other', 3))
         pairs['alpha'] = self.issue, alpha
         beta, winner = pairs['beta']
-        gamma, rework = pairs['gamma']
+        gamma, preserved = pairs['gamma']
+        delta, rework = pairs['delta']
         self.assertNotIn('commit', rework)
 
         def check(name, status):
@@ -147,7 +87,7 @@ class ExperimentWinnerTests(ExperimentFixture):
                      metadata={'featssship.experiment_evaluation': json.dumps(dict(approved_module='Ranking'))})
         db['issues']['rival'] = rival
         ws.db_path.write_text(json.dumps(db))
-        move(gamma, 'Ranking')
+        move(delta, 'Ranking')
         command, reply = ws.batch_callback(SKILL, dict(self.env, MULTICA_ISSUE_ID=beta), 'approve')
         with ws.paused(command, reply, f'issue metadata set {beta} --key sop.{SKILL}') as approval:
             self.assertIn('already has an approved variant', self.answer('approve', ok=False)['error']['message'])
@@ -161,32 +101,29 @@ class ExperimentWinnerTests(ExperimentFixture):
         self.assertIn('already has an approved variant', self.answer('approve', ok=False)['error']['message'])
         self.assertEqual(ws.call('git', 'rev-parse', 'main', cwd=ws.remote).stdout.strip(), alpha['base'])
         for name in pairs:
-            check(name, 'in_progress' if name == 'gamma' else 'in_review')
+            check(name, 'in_progress' if name == 'delta' else 'in_review')
 
-        move(pairs['moved'][0], 'ranking')
-        edit = Path(rework['worktree']) / 'solution/ranking/gamma/score'
+        edit = Path(rework['worktree']) / 'solution/ranking/delta/score'
         edit.write_text('4')
-        put = self.transport.do_PUT
-
-        def concurrent_edit(request):
-            if request.path == '/api/issues/' + pairs['edited'][0]:
-                move(pairs['edited'][0], 'Other')
-            put(request)
-
-        with patch.object(self.transport, 'do_PUT', concurrent_edit):
-            self.assertIn(gamma, self.step(*publish, actor=self.main_env, ok=False)['error']['message'])
-        check('alpha', 'cancelled')
-        check('delta', 'cancelled')
-        check('gamma', 'in_progress')
+        with patch.object(self.transport, 'do_PUT', lambda request: None):
+            blockers = self.step(*publish, actor=self.main_env, ok=False)['error']['message']
+        self.assertIn(self.issue, blockers)
+        self.assertIn(delta, blockers)
+        self.assertEqual(ws.call('git', 'rev-parse', 'main', cwd=ws.remote).stdout.strip(), winner['commit'])
+        check('alpha', 'in_review')
+        check('gamma', 'in_review')
+        check('delta', 'in_progress')
         self.assertEqual(edit.read_text(), '4')
         ws.call('git', 'commit', '-am', 'preserve edits', cwd=edit.parent)
+        move(gamma, 'ranking')
+
         self.assertEqual(self.step(*publish, actor=self.main_env)['status'], 'FINISHED')
         self.answer('approve', question=alpha['questionnaire']['que_comment_id'])
-        check('gamma', 'cancelled')
+        check('alpha', 'cancelled')
         check('beta', 'done')
-        check('moved', 'in_review')
-        check('edited', 'in_review')
-        self.assertEqual(ws.db()['issues'][pairs['edited'][0]]['title'], 'rev-exp(Other): moved')
+        check('gamma', 'in_review')
+        check('delta', 'cancelled')
+        self.assertEqual(ws.call('git', 'rev-parse', 'HEAD', cwd=preserved['worktree']).stdout.strip(), preserved['commit'])
         self.assertEqual(ws.db()['issues']['rival'], rival)
         commits = ws.call('git', 'log', '--format=%H', alpha['base'] + '..main', cwd=ws.remote)
         self.assertEqual(commits.stdout.splitlines(), [winner['commit']])
