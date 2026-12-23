@@ -28,7 +28,7 @@ class ManualRecoveryTests(unittest.TestCase):
         self.state = dict(status='manual_approve', reply_parent='child-thread', workdir='worktree')
         self.args = SimpleNamespace(event='final_approve')
         self.context = dict(issue_id='child', native_issue_id='child', native_comment_id='temporary-answer', agent_id='reviewer',
-                            phase='manual_approve', skill='shipping', args=self.args, state=self.state)
+                            phase='manual_approve', skill='shipping', args=self.args, state=self.state, save_state=Mock())
         self.actions['observed'](self.context)
         self.cli = self.actions['cli'] = integration.cli = self.shipping.cli = Mock(return_value={'id': 'wake', 'enabled': True})
         self.enterContext(patch('thread.cli', self.cli))

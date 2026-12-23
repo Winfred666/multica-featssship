@@ -4,8 +4,8 @@ import os
 from pathlib import Path
 
 from featssship import bind_direction, check_repo, cli, git, has_manual, test
-from shipping import (FINAL_DONE, advance_parent, approved_rebase_tree, diff_report, feature_link,
-                      feature_repo, finish, require_replay, retained_rebase, shared_repo, verify_approved_revision)
+from shipping import (FINAL_DONE, advance_parent, diff_report, feature_link, feature_repo, finish, integrate_approved,
+                      replay_tree, require_replay, retained_rebase, shared_repo, verify_approved_revision)
 from thread import handoff_on_save
 
 
@@ -103,15 +103,13 @@ def merge_approved(args, context):
     repo, binding, state = feature_repo(context), context['binding'], context['state']
     commit = state.get('integrated', state['commit'])
     stage = 'Approved revision verification'
-    try:
-        check_repo(repo, binding)
-        git(repo, 'fetch', 'origin', binding['parent_branch'])
-        upstream = git(repo, 'rev-parse', 'origin/' + binding['parent_branch'])
+
+    def prepare(upstream, published):
+        nonlocal stage
         boundary = git(repo, 'rev-parse', commit + '^')
         previous_main = getattr(args, 'previous_main', None)
         if previous_main and previous_main != boundary:
             raise ValueError('The explicit previous-main boundary must be the approved replay revision\'s parent.')
-        verify_approved_revision(repo, binding, state['commit'], commit)
         ref = 'refs/heads/' + binding['branch']
         if state.get('remote_lease') and git(repo, 'ls-remote', 'origin', ref).split() != [state['commit'], ref]:
             raise ValueError('The remote feature branch changed after submission.')
@@ -135,40 +133,49 @@ def merge_approved(args, context):
                     git(repo, 'rebase', '--abort')
                     rebase = None
             if rebase:
-                approved_rebase_tree(repo, binding, state['commit'], (rebase / 'onto').read_text().strip())
-        if not rebase:
-            shared_repo(context)
-            if (context['phase'] == 'integration_error' and state.get('integrated')
-                    and not git(repo, 'rev-list', '-n', '1', upstream + '..' + commit)):
-                git(repo, 'merge-base', '--is-ancestor', commit, 'HEAD')
-                git(repo, 'merge-base', '--is-ancestor', 'HEAD', upstream)
-                state.pop('integration_error', None)
-                return finish(context, integrated=commit, published=True)
-            verify_approved_revision(repo, binding, state['commit'])
-            stage = 'Required checks before rebase'
-            test(repo, binding['test_command'])
-        stage = 'Feature rebase'
-        if rebase:
-            git(repo, 'rebase', '--continue')
-        git(repo, 'rebase', '--onto', upstream, git(repo, 'rev-parse', 'HEAD^'))
+                onto = (rebase / 'onto').read_text().strip()
+                git(repo, 'merge-base', '--is-ancestor', onto, upstream)
+                replay_tree(repo, base, onto, state['commit'])
+                git(repo, 'rebase', '--continue')
         shared_repo(context)
-        verify_approved_revision(repo, binding, state['commit'])
-        commit = git(repo, 'rev-parse', 'HEAD')
-        state.update(integrated=commit, feature=feature_link(repo, binding, commit), diff=diff_report(repo, binding, changes=state['changes']))
+        if published and state.get('integrated'):
+            git(repo, 'merge-base', '--is-ancestor', commit, 'HEAD')
+            git(repo, 'merge-base', '--is-ancestor', 'HEAD', upstream)
+            return
+        verify_approved_revision(repo, state['commit'], base, upstream, git(repo, 'rev-parse', 'HEAD'))
+        stage = 'Required checks before rebase'
+        test(repo, binding['test_command'])
+        stage = 'Feature rebase'
+        if published:
+            check_replay(base, commit)
+
+    def check_replay(upstream, revision):
+        nonlocal stage
+        original = git(repo, 'rev-parse', 'HEAD')
+        if original != revision:
+            git(repo, 'reset', '--keep', revision)
+        shared_repo(context)
+        state.update(feature=feature_link(repo, binding, revision), diff=diff_report(repo, binding, upstream, state['changes']))
         stage = 'Required checks after rebase'
         test(repo, binding['test_command'])
-        stage = 'Local parent update'
-        warning = advance_parent(repo, binding, commit, approved=state['commit'])
-        if warning:
-            state['main_restore_warning'] = warning
+        stage = None
+        return original
+
+    try:
+        check_repo(repo, binding)
+        parents = git(repo, 'rev-list', '--parents', '-n', '1', state['commit']).split()
+        if len(parents) != 2:
+            raise ValueError('The approved feature must be one non-merge commit.')
+        base = parents[1]
+        integrated = integrate_approved(repo, context, base, prepare=prepare, check_replay=check_replay)
         state.pop('integration_error', None)
         stage = 'Publication cleanup'
-        result = finish(context)
+        result = finish(context, integrated)
     except ValueError as error:
         detail = str(error)
         if len(detail) > 1200:
             detail = detail[:200] + ' ... ' + detail[-1000:]
-        state['integration_error'] = f'{stage} failed.\n{detail}'
+        state['integration_error'] = f'{stage} failed.\n{detail}' if stage else detail
         result = {'phase': 'integration_error'}
     if result['phase'] == 'integration_error' and context['phase'] == 'manual_approve' and label_revision is None:
         return wake_recovery(context)
@@ -244,7 +251,7 @@ def push(args, context):
         warning = advance_parent(repo, binding, commit, parent)
         if warning:
             state['main_restore_warning'] = warning
-        return finish(context, commit, published=True)
+        return finish(context, commit)
     except ValueError as error:
         if not state.get('amend_draft'):
             raise

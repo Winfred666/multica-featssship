@@ -103,29 +103,18 @@ def require_replay(context):
         raise context.get('error', ValueError)('git_prerequisite', f'{hint} {error}', hint) from error
 
 
-def approved_rebase_tree(repo, binding, approved, upstream):
-    """Reconstruct a clean replay without touching the index or retained rebase."""
-    try:
-        if len(git(repo, 'rev-list', '--parents', '-n', '1', approved).split()) != 2:
-            raise ValueError('The approved feature must be one non-merge commit.')
-        git(repo, 'merge-base', '--is-ancestor', upstream, 'origin/' + binding['parent_branch'])
-        return replay_tree(repo, approved + '^', upstream, approved)
-    except ValueError as error:
-        raise ValueError('Cannot verify a clean replay of the approved feature onto main. '
-                         'Preserve Git state; only corrections to the feature need Developer resubmission and fresh approval.') from error
-
-
-def verify_approved_revision(repo, binding, approved, revision='HEAD'):
-    candidate = git(repo, 'rev-parse', revision)
-    if candidate == approved:
+def verify_approved_revision(repo, approved, base, upstream, revision):
+    if revision == approved:
         return
-    parents = git(repo, 'rev-list', '--parents', '-n', '1', candidate).split()
-    if (len(parents) != 2 or
-            git(repo, 'rev-parse', candidate + '^{tree}') != approved_rebase_tree(repo, binding, approved, parents[1])):
-        raise ValueError(f'Revision {candidate} is not a clean replay of the approved feature; changed code needs Developer resubmission and fresh approval.')
+    parents = git(repo, 'rev-list', '--parents', '-n', '1', revision).split()
+    if len(parents) == 2:
+        git(repo, 'merge-base', '--is-ancestor', parents[1], upstream)
+        if git(repo, 'rev-parse', revision + '^{tree}') == replay_tree(repo, base, parents[1], approved):
+            return
+    raise ValueError(f'Revision {revision} is not a clean replay of the approved change. Preserve it for review.')
 
 
-def advance_parent(repo, binding, integrated, previous=None, approved=None):
+def advance_parent(repo, binding, integrated, previous=None):
     ref = 'refs/heads/' + binding['parent_branch']
     parents = parent_worktrees(repo, binding)
     old = git(repo, 'for-each-ref', '--format=%(objectname)', ref)
@@ -139,15 +128,8 @@ def advance_parent(repo, binding, integrated, previous=None, approved=None):
         if retained_rebase(parent) or any((parent / git(parent, 'rev-parse', '--git-path', name)).exists()
                                          for name in ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD')):
             raise ValueError('Main has an interrupted Git operation; preserve it for Reviewer recovery.')
-        if approved and git(parent, 'ls-files', '--unmerged'):
-            try:
-                verify_approved_revision(repo, binding, approved, old)
-            except ValueError as error:
-                raise ValueError('Cannot verify local main as the approved feature; preserve main and its conflicts for Reviewer recovery.') from error
-            warning = (f'Main conflict and existing stashes left untouched in {parent}; '
-                       f'local main remains at {old}. Publishing verified {integrated} directly.')
-            print(warning, file=sys.stderr)
-            return warning
+        if git(parent, 'ls-files', '--unmerged'):
+            raise ValueError('Preserve local main and its conflicts for recovery.')
         stash = None
         if git(parent, 'status', '--porcelain'):
             git(parent, 'stash', 'push', '--include-untracked', '-m', 'featssship: preserve main working edits')
@@ -201,20 +183,81 @@ def push_parent(repo, branch, commit, *options):
                 raise
 
 
-def finish(context, integrated=None, published=False):
-    """Reuse publication/cleanup for retained done; only cancellation finishes the SOP."""
+def integrate_approved(repo, context, base, *, prepare=None, check_replay=None):
+    """Replay only the approved delta, advance local main first and verify publication before cleanup."""
+    binding, state = context['binding'], context['state']
+    branch, approved = binding['parent_branch'], state['commit']
+
+    def fetch():
+        git(repo, 'fetch', '--no-recurse-submodules', 'origin', branch)
+        return git(repo, 'rev-parse', 'FETCH_HEAD')
+
+    def advance(target, previous=None):
+        warning = advance_parent(repo, binding, target, previous)
+        if warning:
+            state['main_restore_warning'] = warning
+
+    upstream = fetch()
+    checkpoint = state.get('integrated')
+    commit = checkpoint or approved
+    verify_approved_revision(repo, approved, base, upstream, commit)
+    published = not git(repo, 'rev-list', '-1', upstream + '..' + commit)
+    local = git(repo, 'for-each-ref', '--format=%(objectname)', 'refs/heads/' + branch)
+    previous = None
+    if local and git(repo, 'rev-list', '-1', upstream + '..' + local):
+        if local not in (checkpoint, state.get('replacing')):
+            raise ValueError(f'Local {branch} has unpublished work. Reconcile it with origin/{branch} and retry.')
+        if local != checkpoint:
+            verify_approved_revision(repo, approved, base, upstream, local)
+        previous = local
+
+    if prepare:
+        prepare(upstream, published)
+    if not published:
+        if upstream == base:
+            commit = approved
+        elif git(repo, 'rev-parse', commit + '^') != upstream:
+            try:
+                tree = replay_tree(repo, base, upstream, approved)
+            except ValueError:
+                if check_replay:
+                    git(repo, 'rebase', '--onto', upstream, git(repo, 'rev-parse', 'HEAD^'))
+                raise
+            message = git(repo, 'log', '-1', '--format=%B', approved)
+            commit = git(repo, 'commit-tree', tree, '-p', upstream, '-m', message)
+        original = check_replay(upstream, commit) if check_replay else None
+        if previous and previous != commit:
+            state['replacing'] = previous
+        state['integrated'] = commit
+        try:
+            context['save_state']()
+        except Exception:
+            if original and original != commit and git(repo, 'rev-parse', 'HEAD') == commit:
+                git(repo, 'reset', '--keep', original)
+            raise
+        advance(commit, previous)
+        state.pop('replacing', None)
+        local = commit
+        try:
+            push_parent(repo, branch, commit, '--no-recurse-submodules')
+        except ValueError as error:
+            raise ValueError(f'Push to {branch} failed.\n{error}') from error
+        upstream = fetch()
+        git(repo, 'merge-base', '--is-ancestor', commit, upstream)
+    if commit != upstream and replay_tree(repo, base, upstream, approved) != git(repo, 'rev-parse', upstream + '^{tree}'):
+        raise ValueError(f'Current {branch} no longer contains the approved changes.')
+    if local != upstream:
+        advance(upstream)
+    return commit
+
+
+def finish(context, integrated=None):
+    """Release the owned worktree after verified publication or cancellation."""
     repo, binding, state = shared_repo(context), context['binding'], context['state']
     common = Path(git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'))
     if repo.resolve() != (common / 'featsship' / context['issue_id']).resolve():
         raise ValueError('Finish from this issue’s prepared feature worktree.')
     cancelled = state.get('cancel_reason')
-    integrated = integrated or state.get('integrated')
-    if not cancelled and not published:
-        try:
-            push_parent(repo, binding['parent_branch'], integrated)
-        except ValueError as error:
-            state['integration_error'] = f"Required checks passed. Push to {binding['parent_branch']} failed.\n{error}"
-            return {'phase': 'integration_error'}
     if not cancelled and (lease := state.get('remote_lease')):
         ref = 'refs/heads/' + binding['branch']
         if git(repo, 'ls-remote', 'origin', ref):

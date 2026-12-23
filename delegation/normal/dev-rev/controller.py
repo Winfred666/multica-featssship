@@ -165,6 +165,7 @@ def submit(args, context):
     if published:
         state['remote_lease'] = published
     state.pop('integrated', None)
+    state.pop('replacing', None)
     state.update(commit=feature, feature=feature_link(repo, binding, feature), diff=report,
                  submission={'main_subject': args.main_subject})
     context['save_state']()

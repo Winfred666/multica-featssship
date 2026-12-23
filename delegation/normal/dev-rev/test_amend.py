@@ -60,7 +60,7 @@ class AmendmentTest(unittest.TestCase):
                                'repository': str(root / 'origin.git')}, 'state': {'integrated': base}}
                     with chdir(feature), patch.dict(sop, git=racing_git, shared_repo=lambda c: feature,
                             wake_recovery=lambda c: {'phase': 'integration_error'},
-                            finish=lambda c, commit, published: {'commit': commit, 'note': controller['final_note'](c)}):
+                            finish=lambda c, commit: {'commit': commit, 'note': controller['final_note'](c)}):
                         result = sop['push'](SimpleNamespace(changes=json.dumps({'b': 'Updates the delivered value.'})), context)
                         if conflict:
                             self.assertEqual(result['phase'], 'integration_error')

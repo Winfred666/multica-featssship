@@ -19,7 +19,7 @@ def controller():
         namespace = runpy.run_path(str(FEATURE / 'integration.py'))['merge_approved'].__globals__
     namespace.update(check_repo=lambda *a: None, test=lambda *a: None,
                      shared_repo=lambda c: Path.cwd(), feature_repo=lambda c: Path.cwd(),
-                     advance_parent=lambda *a, **kw: '', finish=lambda c: {'phase': 'done'},
+                     finish=lambda c, commit: {'phase': 'done'},
                      feature_link=lambda *a: '', diff_report=lambda *a, **kw: '')
     return namespace
 
@@ -56,9 +56,9 @@ class IntegrationBoundaryTests(unittest.TestCase):
                     def traced(repo, *args):
                         operations.append(args)
                         return git(repo, *args)
+                    module['integrate_approved'].__globals__['git'] = traced
                     module.update(git=traced, test=lambda *a: checks.append(a),
-                                  advance_parent=lambda *a, **kw: self.fail('Must not advance main'),
-                                  finish=lambda context, **kw: completed.append(kw) or {'phase': 'done'})
+                                  finish=lambda context, commit: completed.append(commit) or {'phase': 'done'})
                     previous = Path.cwd()
                     try:
                         os.chdir(feature)
@@ -67,7 +67,7 @@ class IntegrationBoundaryTests(unittest.TestCase):
                     finally:
                         os.chdir(previous)
                     self.assertEqual(result['phase'], 'done')
-                    self.assertEqual(completed, [dict(integrated=approved, published=True)])
+                    self.assertEqual(completed, [approved])
                     self.assertFalse(checks)
                     self.assertEqual((state['commit'], state['remote_lease'], state['integrated']), (approved,) * 3)
                     self.assertEqual((state['feature'], state['diff']), ('original feature', 'original diff'))
@@ -127,7 +127,7 @@ class IntegrationBoundaryTests(unittest.TestCase):
                 self.assertIn(boundary[:7], (retained / 'done').read_text())
                 binding = dict(parent_branch='main', branch='feature', test_command='true')
                 state = dict(commit=approved, remote_lease=approved, changes={}, preview_url='owned-preview')
-                context = dict(binding=binding, state=state, phase='integration_error')
+                context = dict(binding=binding, state=state, phase='integration_error', save_state=Mock())
                 previous = Path.cwd()
                 try:
                     os.chdir(feature)
@@ -142,8 +142,8 @@ class IntegrationBoundaryTests(unittest.TestCase):
                 self.assertEqual(state['preview_url'], 'owned-preview')
                 self.assertFalse((feature / 'cancelled-lint').exists())
                 self.assertEqual((feature / 'host').read_text(), 'current main\n')
-                self.assertEqual(call('rev-parse', 'main', cwd=main), upstream)
                 if owned_conflict:
+                    self.assertEqual(call('rev-parse', 'main', cwd=main), upstream)
                     self.assertEqual(result['phase'], 'integration_error')
                     self.assertEqual(call('diff', '--name-only', '--diff-filter=U', cwd=feature), 'owned')
                     self.assertEqual((retained / 'orig-head').read_text().strip(), approved)
@@ -153,7 +153,8 @@ class IntegrationBoundaryTests(unittest.TestCase):
                 else:
                     self.assertEqual(result['phase'], 'done')
                     self.assertEqual((feature / 'owned').read_text(), 'approved delta\n')
-                    self.assertEqual(call('rev-list', '--count', 'origin/main..HEAD', cwd=feature), '1')
+                    for ref in ('main', 'origin/main'):
+                        self.assertEqual(call('rev-parse', ref, cwd=main), call('rev-parse', 'HEAD', cwd=feature))
                     self.assertEqual(call('rev-parse', 'HEAD^', cwd=feature), upstream)
 
 
