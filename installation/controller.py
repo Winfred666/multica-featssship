@@ -15,7 +15,7 @@ from upgrade import checkouts, sync
 
 PROMPT = ('Revise the shared featssship-config.json attachment with publish --patch. Objects merge, arrays replace and null removes a field. '
           'Supply the Git URL. For each DEV direction, set scope, questions and test_command. The docs DEV direction is automatic. '
-          'MAIN fills the EXP checker and solution template paths per request. The checker reads tar on stdin and exits 0 only on a pass. '
+          'MAIN sets the EXP checker and template paths. The checker takes the absolute solution directory as argv[1]. Exit 0 passes. '
           'Keep private data, credentials and diagnostics off the shared runtime. '
           'Optional verify_command reads settings as JSON on stdin and must pass before local hooks are installed. '
           'Set role.id to reuse a live agent or remove it to create one. Reviewer must be distinct from MAIN and Developer. '

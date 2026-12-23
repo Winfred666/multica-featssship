@@ -210,7 +210,7 @@ class ReleaseTests(unittest.TestCase):
         ws.call(*command, env=reply)
         missing = ws.call(*exp_run, 'measure', env=actor, ok=False)
         self.assertEqual(json.loads(missing.stdout)['error']['code'], 'benchmark_setup')
-        client.write_text('#!/bin/sh\ntar -xOf - solution/score/score | grep -qx 8\n')
+        client.write_text('#!/bin/sh\ngrep -qx 8 "$2/score"\n')
         client.chmod(0o755)
         ws.call(*exp_run, 'measure', env=actor)
         state = config_ref(ws.db()['issues'][exp['id']], 'sop.' + skill)

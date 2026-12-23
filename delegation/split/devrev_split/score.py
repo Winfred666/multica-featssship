@@ -1,55 +1,49 @@
-"""Send the submitted Git blobs to the Reviewer's protected benchmark client."""
+"""Run the base checker against the submitted solution directory."""
 import os
 from pathlib import Path
-import shlex
 import subprocess
-import tarfile
 import tempfile
 
 
-def export(state, output):
-    """Read raw objects so .gitattributes cannot omit or rewrite the submission."""
-    git = ['git', '--no-replace-objects', '-C', state['worktree']]
-    entries = subprocess.check_output([*git, 'ls-tree', '-rz', state['commit']], stderr=subprocess.DEVNULL)
-    with tarfile.open(fileobj=output, mode='w') as archive, subprocess.Popen(
-            [*git, 'cat-file', '--batch'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as blobs:
-        for entry in entries.split(b'\0')[:-1]:
-            header, name = entry.split(b'\t', 1)
-            mode, kind, oid = header.split()
-            if mode == b'160000':
-                continue
-            if kind != b'blob':
-                raise ValueError('Expected a committed file.')
-            blobs.stdin.write(oid + b'\n')
-            blobs.stdin.flush()
-            _, _, size = blobs.stdout.readline().split()
-            member = tarfile.TarInfo(os.fsdecode(name))
-            member.mode = int(mode, 8) & 0o777
-            if mode == b'120000':
-                member.type = tarfile.SYMTYPE
-                member.linkname = os.fsdecode(blobs.stdout.read(int(size)))
-            else:
-                member.size = int(size)
-            archive.addfile(member, blobs.stdout)
-            if blobs.stdout.read(1) != b'\n':
-                raise ValueError('Incomplete submission.')
-
-
 def evaluate(context):
-    state = context['state']
-    *launcher, entry = shlex.split(context['binding']['test_command'])
+    state, binding = context['state'], context['binding']
+    entry = binding['experiment']['test_entry']
+
+    def git(*args):
+        return subprocess.check_output(['git', '--no-replace-objects', '-C', state['worktree'], *args],
+                                       stderr=subprocess.DEVNULL)
+
     try:
-        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as candidate:
-            script = Path(directory) / Path(entry).name
-            script.write_bytes(subprocess.check_output(
-                ['git', '--no-replace-objects', '-C', state['worktree'], 'cat-file', 'blob', state['base'] + ':' + entry],
-                stderr=subprocess.DEVNULL))
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / entry
+            script.parent.mkdir(parents=True)
+            script.write_bytes(git('cat-file', 'blob', state['base'] + ':' + entry))
             script.chmod(0o700)
-            export(state, candidate)
-            candidate.seek(0)
-            result = subprocess.run([*launcher, script], cwd='/', stdin=candidate,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except (OSError, ValueError, subprocess.CalledProcessError):
+
+            solution = Path(directory) / binding['scope']
+            solution.mkdir(parents=True)
+            entries = git('ls-tree', '-rz', state['commit'] + ':' + binding['scope'])
+            links = []
+            for row in entries.split(b'\0')[:-1]:
+                header, name = row.split(b'\t', 1)
+                mode, kind, oid = header.split()
+                if kind != b'blob':
+                    continue
+                path = solution / os.fsdecode(name)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                data = git('cat-file', 'blob', oid)
+                if mode == b'120000':
+                    path.symlink_to(os.fsdecode(data))
+                    links.append(path)
+                else:
+                    path.write_bytes(data)
+                    path.chmod(int(mode, 8) & 0o777)
+            for link in links:
+                link.resolve().relative_to(solution)
+
+            command = ['python3', script] if entry.endswith('.py') else [script]
+            result = subprocess.run([*command, solution], cwd='/', stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError):
         raise context['error']('benchmark_setup', 'Cannot submit to the private benchmark.',
                                'Repair setup and retry measure on this commit without changing rules, data or solution. '
                                'If blocked, report the benchmark fault and leave review pending.') from None

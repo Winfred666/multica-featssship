@@ -212,7 +212,7 @@ def review(context):
 
 def measure(args, context):
     """```dot
-    digraph measure { pinned_archive -> test_command -> save_pass; test_command -> diagnose_failure; }
+    digraph measure { pinned_solution_dir -> base_checker -> save_pass; base_checker -> diagnose_failure; }
     ```"""
     state = context['state']
     if not state.get('passed'):

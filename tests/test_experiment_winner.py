@@ -26,9 +26,9 @@ class ExperimentWinnerTests(ExperimentFixture):
             self.step('--thread', thread, actor=actor)
             self.step('prepare', actor=actor)
             tree = Path(config_ref(ws.db()['issues'][review], 'sop.' + SKILL)['worktree'])
-            self.score_path = f'solution/{variant}/score'
-            (tree / self.score_path).write_text(str(score))
-            ws.call('git', 'add', self.score_path, cwd=tree)
+            score_path = f'solution/ranking/{variant}/score'
+            (tree / score_path).write_text(str(score))
+            ws.call('git', 'add', score_path, cwd=tree)
             ws.call('git', 'commit', '-m', subject, cwd=tree)
             command, reply = ws.batch_callback(SKILL, actor, 'candidate_ready', 'agent', summary='Public checks passed.')
             self.step(*command[4:], actor=reply)
@@ -164,7 +164,7 @@ class ExperimentWinnerTests(ExperimentFixture):
             check(name, 'in_progress' if name == 'gamma' else 'in_review')
 
         move(pairs['moved'][0], 'ranking')
-        edit = Path(rework['worktree']) / 'solution/gamma/score'
+        edit = Path(rework['worktree']) / 'solution/ranking/gamma/score'
         edit.write_text('4')
         put = self.transport.do_PUT
 

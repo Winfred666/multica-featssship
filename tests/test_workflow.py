@@ -234,11 +234,11 @@ class WorkflowFixture(unittest.TestCase):
         self.call('git', 'add', 'message.txt')
         self.call('git', 'commit', '-m', message)
 
-    def experiment_paths(self, checker="import os\nos.execlp('judge', 'judge', 'submit')\n", name='check score.py',
+    def experiment_paths(self, checker="import os, sys\nos.execlp('judge', 'judge', 'submit', sys.argv[1])\n", name='check score.py',
                          template='solution/variant/'):
         entry = 'benchmark/scripts/rev/' + name
         (self.repo / entry).write_text(checker)
-        (self.repo / template).mkdir()
+        (self.repo / template).mkdir(parents=True)
         (self.repo / template / 'score').write_text('0')
         self.call('git', 'add', entry, template)
         self.call('git', 'commit', '-m', 'Prepare experiment')

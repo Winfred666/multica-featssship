@@ -3,7 +3,6 @@ from io import BytesIO
 import json
 from pathlib import Path
 import shlex
-import tarfile
 import unittest
 from unittest.mock import patch
 import uuid
@@ -87,7 +86,7 @@ class ExperimentFixture(unittest.TestCase):
         ws.write_answers(config)
         ws.installer_package = build('installation', ws.base / 'installer')
         ws.install()
-        self.paths = ws.experiment_paths(template='solution/alpha/')
+        self.paths = ws.experiment_paths(template='solution/ranking/alpha/')
         self.score_path = self.paths['solution_template'] + 'score'
         request = dict(name='alpha', direction='trial', module='Ranking', action='try alpha',
                        request='Write an integer of at least 5 in score.', manual=False, experiment=self.paths)
@@ -121,8 +120,14 @@ class ExperimentFixture(unittest.TestCase):
         client = ws.base / 'bin/judge'
         client.write_text("""#!/usr/bin/env python3
 import os, sys
+from pathlib import Path
 from urllib.request import Request, urlopen
-request = Request(os.environ['MULTICA_SERVER_URL'] + '/judge/' + sys.argv[1], sys.stdin.buffer.read(),
+data = b''
+if len(sys.argv) == 3:
+    solution = Path(sys.argv[2])
+    assert solution.is_absolute() and list(solution.iterdir()) == [solution / 'score']
+    data = (solution / 'score').read_bytes()
+request = Request(os.environ['MULTICA_SERVER_URL'] + '/judge/' + sys.argv[1], data,
                   {'Authorization': os.environ['FIXTURE_TICKET']})
 print(urlopen(request).read().decode())
 """)
@@ -140,11 +145,7 @@ print(urlopen(request).read().decode())
                 return request.wfile.write(self.diagnostic.encode())
             if request.path != '/judge/submit':
                 return request.send_error(404)
-            body = request.rfile.read(int(request.headers['Content-Length']))
-            with tarfile.open(fileobj=BytesIO(body)) as archive:
-                self.members = archive.getnames()
-                self.files = {item.name: archive.extractfile(item).read() for item in archive if item.isfile()}
-            value = self.files[self.score_path].decode()
+            value = request.rfile.read(int(request.headers['Content-Length'])).decode()
             self.measurements.append(value)
             self.diagnostic = ('broken setup' if self.setup_fault else 'invalid format' if not value.isdecimal()
                                else 'target missed' if int(value) < 5 else 'pass')
@@ -245,7 +246,7 @@ class ExperimentDecisionTests(ExperimentFixture):
         self.ws.call('git', 'push', 'origin', 'main')
         self.prepare()
         db = self.ws.db()
-        self.assertIn('Scope: solution/alpha/', db['issues'][self.child]['description'])
+        self.assertIn('Scope: solution/ranking/alpha/', db['issues'][self.child]['description'])
         self.assertEqual((self.tree / self.score_path).read_text(), '0')
         self.assertEqual(self.ws.call('git', 'status', '--porcelain', cwd=self.tree).stdout, '')
         self.ws.call('git', 'commit', '--allow-empty', '-m', 'exp(Ranking): try alpha', cwd=self.tree)
@@ -258,8 +259,6 @@ class ExperimentDecisionTests(ExperimentFixture):
         self.assertIn('judge', (self.tree / entry).read_text())
         (self.tree / entry).write_text('raise SystemExit(0)\n')
         self.ws.call('git', 'add', entry, cwd=self.tree)
-        (self.tree / 'mate-cad').mkdir()
-        self.ws.call('git', 'update-index', '--add', '--cacheinfo', '160000,' + '1' * 40 + ',mate-cad', cwd=self.tree)
         agents = [db['issues'][key]['assignee_id'] for key in (self.issue, self.child)]
         self.assertNotEqual(*agents)
         self.assertEqual({db['agents'][agent]['runtime_id'] for agent in agents}, {self.ws.ids['runtime']})
@@ -267,10 +266,6 @@ class ExperimentDecisionTests(ExperimentFixture):
         for operation in ('submit', 'script', 'data', 'diagnostics', 'update'):
             denied = self.ws.call('judge', operation, env=worker, ok=False)
             self.assertIn('403', denied.stderr)
-        edits = b'{"edit": "$Format:%H$"}\r\n'
-        (self.tree / '.gitattributes').write_text('score export-ignore\nedits.json export-subst\n')
-        (self.tree / 'edits.json').write_bytes(edits)
-        self.ws.call('git', 'add', '.gitattributes', 'edits.json', cwd=self.tree)
 
         def failed(reason):
             failure = self.step('measure')
@@ -294,13 +289,12 @@ class ExperimentDecisionTests(ExperimentFixture):
         failed('broken setup')
         self.setup_fault = False
         (self.tree / self.score_path).write_text('0')
-        (self.tree / 'edits.json').write_text('{}')
         self.ws.call('git', 'commit', '-am', 'later work', cwd=self.tree)
+        (self.tree / self.score_path).write_text('1')
+        (self.tree / self.score_path).with_name('untracked').touch()
         self.assertEqual(self.step('measure')['status'], 'report')
         self.assertEqual(self.saved()['commit'], commit)
         self.assertEqual(self.measurements, ['bad', '2', '8', '8'])
-        self.assertNotIn('mate-cad', self.members)
-        self.assertEqual(self.files['edits.json'], edits)
         self.assertNotIn('unpublished client output', json.dumps(self.ws.db()))
 
     def test_cancel(self):

@@ -21,7 +21,7 @@ DRAFT_PROMPT = ('Read <file path>. Edit only issues offline. Use refresh --confi
                 'For each EXP, supply module (exact shared text) and action (what this variant tries). '
                 'The commit subject is exp(<module>): <action>. The live rev-exp title groups variants on this MAIN '
                 'across batches and directions. Only one can win per module. '
-                'For EXP, set experiment.test_entry (benchmark/scripts/rev/ checker, tar on stdin, exit 0 passes) '
+                'For EXP, set experiment.test_entry (benchmark/scripts/rev/ checker, absolute solution directory in argv[1], exit 0 passes) '
                 'and experiment.solution_template (solution/ folder) to committed paths. State filenames, '
                 'submission format and pass criteria in request. Prepare read-only dependencies. '
                 'Route only explicitly requested documentation to DEV direction "<docs direction>". Split mixed requests into separate '
