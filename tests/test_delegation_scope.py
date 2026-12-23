@@ -17,8 +17,8 @@ class DelegationScopeTests(WorkflowFixture):
         config['directions'].append(dict(name='trial', type='exp'))
         self.write_answers(config)
         self.install()
-        trial = dict(direction='trial', request='Measure the variant.', experiment=self.experiment_paths())
-        self.check_handoff([dict(trial, name='first'), dict(trial, name='second', sandbox=POLICY)])
+        trial = dict(direction='trial', module='Ranking', request='Measure the variant.', experiment=self.experiment_paths())
+        self.check_handoff([dict(trial, name='first', action='score'), dict(trial, name='second', action='rank', sandbox=POLICY)])
 
     def check_handoff(self, experiments):
         scope = 'Edit the greeting in message.txt. Keep the sign-off unchanged.'

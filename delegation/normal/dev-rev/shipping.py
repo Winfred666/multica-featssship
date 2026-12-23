@@ -165,11 +165,12 @@ def transient_push_failure(error):
                           message))
 
 
-def push_parent(repo, branch, commit, *options):
+def push_parent(repo, branch, commit, *options, hooks=None):
     ref = 'refs/heads/' + branch
+    config = ('-c', 'core.hooksPath=' + str(hooks)) if hooks else ()
     for delay in (1, 2, None):
         try:
-            git(repo, 'push', *options, 'origin', commit + ':' + ref)
+            git(repo, *config, 'push', *options, 'origin', commit + ':' + ref)
             return
         except ValueError as error:
             if not transient_push_failure(error):
@@ -183,7 +184,7 @@ def push_parent(repo, branch, commit, *options):
                 raise
 
 
-def integrate_approved(repo, context, base, *, prepare=None, check_replay=None):
+def integrate_approved(repo, context, base, *, prepare=None, check_replay=None, allow_push=True, hooks=None):
     """Replay only the approved delta, advance local main first and verify publication before cleanup."""
     binding, state = context['binding'], context['state']
     branch, approved = binding['parent_branch'], state['commit']
@@ -213,6 +214,11 @@ def integrate_approved(repo, context, base, *, prepare=None, check_replay=None):
 
     if prepare:
         prepare(upstream, published)
+    if not published and not allow_push:
+        if previous:
+            advance(upstream, previous)
+        state.pop('integrated', None)
+        return None
     if not published:
         if upstream == base:
             commit = approved
@@ -239,7 +245,7 @@ def integrate_approved(repo, context, base, *, prepare=None, check_replay=None):
         state.pop('replacing', None)
         local = commit
         try:
-            push_parent(repo, branch, commit, '--no-recurse-submodules')
+            push_parent(repo, branch, commit, '--no-recurse-submodules', hooks=hooks)
         except ValueError as error:
             raise ValueError(f'Push to {branch} failed.\n{error}') from error
         upstream = fetch()

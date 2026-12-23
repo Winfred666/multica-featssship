@@ -177,7 +177,8 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(ws.read_answers()[key], config[key])
         client = ws.base / 'bin/check-grid'
         paths = ws.experiment_paths(f'#!{client}\n', 'check-grid')
-        main, _, name, env, draft = ws.start_batch([dict(name='score', direction='grid', request='Try a grid.', experiment=paths)])
+        main, _, name, env, draft = ws.start_batch([dict(name='score', direction='grid', module='search', action='try grid',
+                                                        request='Try a grid.', experiment=paths)])
         ws.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', draft, env=env)
         ws.confirm(name, env)
         db = ws.db()

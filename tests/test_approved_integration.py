@@ -106,13 +106,16 @@ class ApprovedIntegrationTests(unittest.TestCase):
                 state.update(changes={'result': 'Adds the approved result.'})
                 binding['test_command'] = 'git rev-parse HEAD >> "$PUSH_LOG.checks"'
             else:
-                context.update(issue_id='review', phase='integration')
+                context.update(issue_id='review', phase='integration', skill='split')
+                binding['main_issue_id'] = 'main'
+                context['issue'].update(id='review', parent_issue_id='main', title='rev-exp(test): try')
                 state.update(base=base, worktree=str(tree), developer_issue_id='child')
-                context['issue']['metadata'][adoption.EVALUATION_KEY] = dict(commit=approved, base=base, passed=True)
+                context['issue']['metadata'][adoption.EVALUATION_KEY] = dict(commit=approved, base=base, approved_module='test')
 
             def integrate():
                 if workflow == 'exp':
-                    adoption.finish(SimpleNamespace(event='integrate'), context)
+                    with patch('adoption.prepare_hook', return_value=None), patch('adoption.variants', return_value=(context['issue'], [])):
+                        adoption.finish(SimpleNamespace(event='integrate'), context)
                 else:
                     result = integration.merge_approved(SimpleNamespace(), context)
                     if result['phase'] == 'integration_error':

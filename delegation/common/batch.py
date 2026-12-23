@@ -1,6 +1,5 @@
 """MAIN drafts a batch; outer confirms dispatch or requests changes."""
 import atexit
-import fcntl
 import json
 from pathlib import Path
 import tempfile
@@ -10,14 +9,18 @@ import uuid
 from featssship import (DELEGATION_KEY, check_main, cli, config_ref, delegation_config, docs_direction,
                         download_config, git, link_config, read_config)
 
-from thread import handoff_on_save, write_config
+from thread import dispatch_lock, handoff_on_save, write_config
 from sop import Completed, FINISHED
 from wrapper import save_state, state_key
 
-FIELDS = {**dict.fromkeys(('name', 'request', 'direction', 'title', 'scope', 'github_issue', 'branch', 'review_question_profile', 'parent_branch', 'developer_id'), str),
+FIELDS = {**dict.fromkeys(('name', 'request', 'direction', 'title', 'module', 'action', 'scope', 'github_issue',
+                           'branch', 'review_question_profile', 'parent_branch', 'developer_id'), str),
           'manual': bool, 'experiment': dict, 'sandbox': dict, 'questions': list}
 DRAFT_PROMPT = ('Read <file path>. Edit only issues offline. Use refresh --config-file PATH for human confirmation '
                 'or hotpatch for one explicitly requested short patch. '
+                'For each EXP, supply module (exact shared text) and action (what this variant tries). '
+                'The commit subject is exp(<module>): <action>. The live rev-exp title groups variants on this MAIN '
+                'across batches and directions. Only one can win per module. '
                 'For EXP, set experiment.test_entry (benchmark/scripts/rev/ checker, tar on stdin, exit 0 passes) '
                 'and experiment.solution_template (solution/ folder) to committed paths. State filenames, '
                 'submission format and pass criteria in request. Prepare read-only dependencies. '
@@ -27,14 +30,6 @@ OUTER_PROMPT = 'Only a human can confirm. A human or MAIN can request changes.'
 BATCH_CHANGED = ('stale_batch', 'This batch changed or was already dispatched.', 'Reload MAIN before continuing.')
 REPLY_GUIDANCE = ('Reply in this thread in one short paragraph naming only fields changed in this draft or revision. '
                   'Omit unchanged settings and questions. End the turn after linking the current full config: ')
-
-
-def dispatch_lock(common, name):
-    locks = Path(common) / 'featsship' / 'locks'
-    locks.mkdir(parents=True, exist_ok=True)
-    lock = (locks / quote(name, safe='')).open('a')
-    fcntl.flock(lock, fcntl.LOCK_EX)
-    return lock
 
 
 def lock_main(context):
@@ -105,9 +100,13 @@ def batch_config(batch, context, *, hotpatch=False):
 
 
 def publish(context, filename, config):
-    for request in config['resolved']:
-        if request['type'] == 'exp' and any(not isinstance(q, str) or not q.strip() for q in request['questions']):
-            raise context['error']('invalid_input', 'EXP questions must be nonblank strings.')
+    for index, item in enumerate(config['resolved']):
+        if item['type'] == 'exp':
+            if any(not isinstance(q, str) or not q.strip() for q in item['questions']):
+                raise context['error']('invalid_input', 'EXP questions must be nonblank strings.')
+            title = item.get('title', '')
+            if not title or any(c in title for c in '\r\n\0') or title != title.rstrip():
+                raise ValueError(f'issues[{index}] needs an EXP module and variant action on one line.')
     target = {'issue_id': context['issue_id'], 'filename': filename}
     return write_config(dict(context, state={}), target, config)['attachments'][0]
 

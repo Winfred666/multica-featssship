@@ -244,8 +244,7 @@ class DelegationTests(WorkflowFixture):
             self.assertEqual((self.base / 'checks').read_text().splitlines().count(commit), 3)
 
     def test_split_questionnaire_uses_child_threads_and_direction_developer(self):
-        config = self.read_answers()
-        direction_developer = str(uuid.uuid4())
+        config, direction_developer = self.read_answers(), str(uuid.uuid4())
         config['directions'].append(dict(name='base', type='exp', developer_id=direction_developer))
         self.write_answers(config)
         db = self.db()
@@ -258,15 +257,17 @@ class DelegationTests(WorkflowFixture):
             {'name': 'repair', 'request': 'Repair benchmark.', 'direction': 'message',
              'title': 'fix(old): Repair benchmark', 'github_issue': 'https://github.com/owner/repo/issues/1'},
             {'name': 'clip-curves', 'request': 'Develop a variant.', 'direction': 'base', 'experiment': paths}])
+        run = (MULTICA, 'sop', 'run', name, 'refresh', '--config-file', str(path))
+        self.assertIn('module and variant action', self.call(*run, env=env, ok=False).stdout)
         reviewer_id = config_ref(main)['installed_reviewer_id']
         for revision in ('initial', 'edited'):
             draft = json.loads(path.read_text())
+            draft['issues'][1].update(module='Curves / B', action='clip curves' if revision == 'edited' else 'sample')
             draft['issues'][0]['request'] = revision
             if revision == 'edited':
                 draft['issues'][1]['questions'][:] = ['Is the variant valid?', 'What changed?']
             path.write_text(json.dumps(draft))
-            result = self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', str(path), env=env)
-            guidance = json.loads(result.stdout)['instruction']
+            guidance = json.loads(self.call(*run, env=env).stdout)['instruction']
             self.assertIn('one short paragraph naming only fields changed', guidance)
             published = self.db()['issues'][main['id']]
             owner = json.loads(published['metadata']['sop.' + name])['owner']
@@ -300,7 +301,7 @@ class DelegationTests(WorkflowFixture):
         shipping, = [row for row in children if row['title'] == 'fix(message): Repair benchmark']
         self.assertIn('https://github.com/owner/repo/issues/1', shipping['description'])
         review, = [row for row in children if row['assignee_id'] == reviewer_id]
-        self.assertEqual(review['title'], 'rev-feat(base): clip curves')
+        self.assertEqual(review['title'], 'rev-exp(Curves / B): clip curves')
         self.assertNotEqual(shipping['assignee_id'], reviewer_id)
         self.assertIn('prepared feature worktree', shipping['description'])
         self.assertTrue((self.repo / '.git/featsship' / shipping['id'] / '.codegraph/codegraph.db').is_file())
@@ -314,7 +315,7 @@ class DelegationTests(WorkflowFixture):
         retry_after_branch_conflict('feat/base/clip-curves', (MULTICA, 'sop', 'run', skill, 'prepare'), env)
         db = self.db()
         developer, = [row for row in db['issues'].values() if row.get('parent_issue_id') == review['id']]
-        self.assertEqual(developer['title'], 'dev-feat(base): clip curves')
+        self.assertEqual(developer['title'], 'dev-exp(Curves / B): clip curves')
         state = json.loads(db['issues'][review['id']]['metadata']['sop.' + skill])
         self.assertEqual(developer['assignee_id'], direction_developer)
         self.assertEqual(state['owner']['issue_id'], developer['id'])
@@ -330,8 +331,7 @@ class DelegationTests(WorkflowFixture):
         self.assertEqual((folder / 'score').read_text(), '0')
         self.assertFalse((self.repo / 'solution/clip-curves').exists())
         image, answer = str(uuid.uuid4()), str(uuid.uuid4())
-        db['attachments'][image] = {'id': image, 'content_type': 'image/png', 'markdown_url': '/image',
-                                    'issue_id': developer['id']}
+        db['attachments'][image] = dict(id=image, content_type='image/png', markdown_url='/image', issue_id=developer['id'])
         question = state['questionnaire']['que_comment_id']
         db['comments'].append({'id': answer, 'issue_id': review['id'], 'parent_id': question,
                                'content': 'Candidate ready', 'revision': 1})
@@ -353,7 +353,7 @@ class DelegationTests(WorkflowFixture):
         self.assertIn('reference unchanged', json.loads(candidate(wrong).stdout)['error']['message'])
         reference.write_text('0')
         self.call('git', 'commit', '--amend', '-a', '--no-edit', cwd=tree)
-        self.assertEqual(self.call('git', 'log', '-1', '--format=%s', cwd=tree).stdout.strip(), 'feat(base): clip curves')
+        self.assertEqual(self.call('git', 'log', '-1', '--format=%s', cwd=tree).stdout.strip(), 'exp(Curves / B): clip curves')
         commit = self.call('git', 'rev-parse', 'HEAD', cwd=tree).stdout.strip()
         db = self.db()
         db['attachments'][image]['issue_id'] = str(uuid.uuid4())

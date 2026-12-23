@@ -56,7 +56,8 @@ class ExperimentTests(unittest.TestCase):
     def variant(self, name, **settings):
         installed = {'installed_reviewer_id': 'reviewer', 'directions': [
             {'name': 'study', 'type': 'exp', 'experiment': settings}]}
-        batch = dict(main_issue_id='original-main', dispatch_thread='original-thread', issues=[dict(name=name)])
+        batch = dict(main_issue_id='original-main', dispatch_thread='original-thread',
+                     issues=[dict(name=name, module='Sampling', action=name)])
         binding = request_config(batch, installed, index=0)
         tree = self.repo / '.git/featsship' / name
         git(self.repo, 'worktree', 'add', '-b', binding['branch'], str(tree), self.base)
@@ -84,7 +85,8 @@ class ExperimentTests(unittest.TestCase):
                 self.retry_variant(installed, name)
 
     def retry_variant(self, installed, name):
-        item = dict(name=name, request='Try a curve.', experiment=dict(solution_template='solution/naive/'))
+        item = dict(name=name, module='Sampling', action=name, request='Try a curve.',
+                    experiment=dict(solution_template='solution/naive/'))
         binding = request_config(dict(issues=[item]), installed, index=0)
         state = dict(developer_issue_id=name, developer_thread='thread', review_thread='review',
                      questionnaire={'que_comment_id': 'question'})

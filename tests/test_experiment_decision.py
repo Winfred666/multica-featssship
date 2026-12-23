@@ -9,6 +9,7 @@ from unittest.mock import patch
 import uuid
 
 import test_workflow
+from test_hotpatch import PausableWorkflow
 from featssship import config_ref, lock_installation
 from packages import build
 
@@ -31,7 +32,7 @@ class ExperimentDispatchTests(test_workflow.WorkflowFixture):
         paths = self.experiment_paths()
         base = self.call('git', 'rev-parse', 'HEAD').stdout.strip()
         main, _, name, env, path = self.start_batch([
-            dict(name=variant, request='Score at least 5.', experiment=paths) for variant in ('one', 'two')])
+            dict(name=variant, module='score', action=variant, request='Score at least 5.', experiment=paths) for variant in ('one', 'two')])
         self.call(test_workflow.MULTICA, 'sop', 'run', name, 'refresh', '--config-file', path, env=env)
         command, actor = self.batch_callback(name, env)
         failed = self.call(*command, env=dict(actor, **failure), ok=False)
@@ -54,7 +55,7 @@ class ExperimentDispatchTests(test_workflow.WorkflowFixture):
         self.write_answers(dict(self.read_answers(), directions=[trial]))
         self.install()
         paths = self.experiment_paths()
-        item = dict(name='sample', request='Write an integer of at least 5 in score.', experiment=paths)
+        item = dict(name='sample', module='score', action='sample', request='Write an integer of at least 5 in score.', experiment=paths)
         main, _, name, env, path = self.start_batch([item])
         run = (test_workflow.MULTICA, 'sop', 'run', name)
         local = 'benchmark/scripts/rev/local.py'
@@ -74,21 +75,22 @@ class ExperimentDispatchTests(test_workflow.WorkflowFixture):
         self.assertFalse(any(row.get('parent_issue_id') == main['id'] for row in self.db()['issues'].values()))
 
 
-class ExperimentDecisionTests(unittest.TestCase):
+class ExperimentFixture(unittest.TestCase):
     def setUp(self):
-        ws = self.ws = test_workflow.WorkflowFixture()
+        ws = self.ws = PausableWorkflow()
         self.addCleanup(ws.doCleanups)
         with patch.object(test_workflow, 'HTTPServer', wraps=test_workflow.HTTPServer) as server:
             ws.setUp()
         self.transport = server.call_args.args[1]
         config = ws.read_answers()
-        config['directions'] = [dict(name='trial', type='exp', questions=['Worth adopting?'])]
+        config['directions'] = [dict(name=d, type='exp', questions=['Worth adopting?']) for d in ('trial', 'alternate')]
         ws.write_answers(config)
         ws.installer_package = build('installation', ws.base / 'installer')
         ws.install()
-        self.paths = ws.experiment_paths()
-        request = dict(name='variant', request='Write an integer of at least 5 in score.', manual=False,
-                       experiment=self.paths)
+        self.paths = ws.experiment_paths(template='solution/alpha/')
+        self.score_path = self.paths['solution_template'] + 'score'
+        request = dict(name='alpha', direction='trial', module='Ranking', action='try alpha',
+                       request='Write an integer of at least 5 in score.', manual=False, experiment=self.paths)
         main, self.thread, name, self.main_env, path = ws.start_batch([request])
         self.main = main['id']
         ws.call(test_workflow.MULTICA, 'sop', 'run', name, 'refresh', '--config-file', str(path), env=self.main_env)
@@ -142,7 +144,7 @@ print(urlopen(request).read().decode())
             with tarfile.open(fileobj=BytesIO(body)) as archive:
                 self.members = archive.getnames()
                 self.files = {item.name: archive.extractfile(item).read() for item in archive if item.isfile()}
-            value = self.files['solution/variant/score'].decode()
+            value = self.files[self.score_path].decode()
             self.measurements.append(value)
             self.diagnostic = ('broken setup' if self.setup_fault else 'invalid format' if not value.isdecimal()
                                else 'target missed' if int(value) < 5 else 'pass')
@@ -168,7 +170,7 @@ print(urlopen(request).read().decode())
         released = status in ('done', 'cancelled')
         self.assertEqual(self.saved() is None, released)
         self.assertEqual(self.tree.exists(), not released)
-        self.assertEqual(bool(self.ws.call('git', 'branch', '--list', 'feat/trial/variant').stdout), not released)
+        self.assertEqual(bool(self.ws.call('git', 'branch', '--list', 'feat/trial/alpha').stdout), not released)
 
     def answer(self, event, author='member', ok=True, **inputs):
         command, actor = self.ws.batch_callback(SKILL, self.env, event, author, **inputs)
@@ -186,9 +188,9 @@ print(urlopen(request).read().decode())
             return self.step(*command[4:], actor=actor, ok=ok)
 
     def candidate(self, score):
-        (self.tree / 'solution/variant/score').write_text(str(score))
-        self.ws.call('git', 'add', 'solution/variant/score', cwd=self.tree)
-        self.ws.call('git', 'commit', '-m', 'feat(trial): variant', cwd=self.tree)
+        (self.tree / self.score_path).write_text(str(score))
+        self.ws.call('git', 'add', self.score_path, cwd=self.tree)
+        self.ws.call('git', 'commit', '-m', 'exp(Ranking): try alpha', cwd=self.tree)
         self.answer('candidate_ready', 'agent', summary='Public checks passed.')
 
     def report(self, score):
@@ -221,6 +223,8 @@ print(urlopen(request).read().decode())
         self.assertEqual(self.ws.call('git', 'rev-parse', 'main', cwd=self.ws.remote).stdout.strip(), state['base'])
         return state
 
+
+class ExperimentDecisionTests(ExperimentFixture):
     def test_setup_fault_before_development(self):
         reason = 'The mate-cad gitlink needs a read-only dependency.'
         self.step('setup_fault', '--reason', reason)
@@ -241,14 +245,14 @@ print(urlopen(request).read().decode())
         self.ws.call('git', 'push', 'origin', 'main')
         self.prepare()
         db = self.ws.db()
-        self.assertIn('Scope: solution/variant/', db['issues'][self.child]['description'])
-        self.assertEqual((self.tree / 'solution/variant/score').read_text(), '0')
+        self.assertIn('Scope: solution/alpha/', db['issues'][self.child]['description'])
+        self.assertEqual((self.tree / self.score_path).read_text(), '0')
         self.assertEqual(self.ws.call('git', 'status', '--porcelain', cwd=self.tree).stdout, '')
-        self.ws.call('git', 'commit', '--allow-empty', '-m', 'feat(trial): variant', cwd=self.tree)
+        self.ws.call('git', 'commit', '--allow-empty', '-m', 'exp(Ranking): try alpha', cwd=self.tree)
         empty = self.answer('candidate_ready', 'agent', summary='No changes.', ok=False)
         self.assertIn('actual changes', empty['error']['message'])
         (self.tree / 'message.txt').write_text('Unrelated change')
-        self.ws.call('git', 'commit', '-am', 'feat(trial): variant', cwd=self.tree)
+        self.ws.call('git', 'commit', '-am', 'exp(Ranking): try alpha', cwd=self.tree)
         unrelated = self.answer('candidate_ready', 'agent', summary='Unrelated change.', ok=False)
         self.assertIn('actual changes', unrelated['error']['message'])
         self.assertIn('judge', (self.tree / entry).read_text())
@@ -289,7 +293,7 @@ print(urlopen(request).read().decode())
         self.setup_fault = True
         failed('broken setup')
         self.setup_fault = False
-        (self.tree / 'solution/variant/score').write_text('0')
+        (self.tree / self.score_path).write_text('0')
         (self.tree / 'edits.json').write_text('{}')
         self.ws.call('git', 'commit', '-am', 'later work', cwd=self.tree)
         self.assertEqual(self.step('measure')['status'], 'report')
@@ -345,6 +349,17 @@ print(urlopen(request).read().decode())
         self.assertEqual(publish, ['integrate', '--issue', self.issue])
         self.assertIn(second['commit'], handoff['content'])
         self.assertIn('MAIN', self.step('integrate', ok=False)['error']['message'])
+        hook = ws.repo / '.git/hooks/pre-push'
+        hook.write_text(f'#!/bin/sh\nmultica issue update {self.issue} --title "rev-exp(Other): moved" --no-start\n')
+        hook.chmod(0o755)
+        self.assertIn('EXP approval changed', self.step(*publish, actor=self.main_env, ok=False)['error']['message'])
+        hook.unlink()
+        self.assertEqual(self.step(*publish, actor=self.main_env)['status'], 'manual_approve')
+        self.assert_pair('in_review')
+        self.assertEqual(ws.db()['issues'][self.child]['title'], 'dev-exp(Ranking): try alpha')
+        self.assertEqual(ws.call('git', 'rev-parse', 'main', cwd=ws.remote).stdout.strip(), second['base'])
+        self.answer('approve', question=second['questionnaire']['que_comment_id'], ok=False)
+        self.answer('approve')
         with lock_installation(ws.repo, ws.ids['project'], switching=True):
             blocked = self.step(*publish, actor=self.main_env, ok=False)
             self.assertIn('Stage activation in progress', blocked['error']['message'])
@@ -377,9 +392,14 @@ print(urlopen(request).read().decode())
         (ws.base / 'repaired').touch()
         self.step(*publish, actor=self.main_env, ok=False)
         self.assert_pair('in_review')
-        self.assertEqual(ws.call('git', 'show', 'main:solution/variant/score', cwd=ws.remote).stdout, '7')
+        self.assertEqual(ws.call('git', 'show', 'main:' + self.score_path, cwd=ws.remote).stdout, '7')
         ws.call('git', 'config', '--unset', 'remote.origin.uploadpack')
         published = self.saved()['integrated']
+        ws.call('multica', 'issue', 'update', self.issue, '--title', 'rev-exp(Ranking): moved again')
+        self.assertIn('Restore', self.step(*publish, actor=self.main_env, ok=False)['error']['message'])
+        evidence = config_ref(ws.db()['issues'][self.issue], 'featssship.experiment_evaluation')
+        self.assertEqual((evidence['approved_module'], evidence['integrated']), ('Other', published))
+        ws.call('multica', 'issue', 'update', self.issue, '--title', 'rev-exp(Other): moved')
         other = ws.base / 'other'
         ws.call('git', 'clone', str(ws.remote), str(other))
         ws.call('git', 'revert', '--no-edit', 'HEAD', cwd=other)
@@ -392,8 +412,9 @@ print(urlopen(request).read().decode())
         self.assert_pair('done')
         evidence = config_ref(ws.db()['issues'][self.issue], 'featssship.experiment_evaluation')
         self.assertEqual(evidence['integrated'], published)
+        self.assertEqual(evidence['approved_module'], 'Other')
         ws.call('git', 'merge-base', '--is-ancestor', published, 'main', cwd=ws.remote)
-        self.assertEqual(ws.call('git', 'show', 'main:solution/variant/score', cwd=ws.remote).stdout, '7')
+        self.assertEqual(ws.call('git', 'show', 'main:' + self.score_path, cwd=ws.remote).stdout, '7')
         self.assertEqual(ws.call('git', 'show', 'main:message.txt', cwd=ws.remote).stdout, 'concurrent main\n')
         self.step(*publish, actor=self.main_env)
         self.assertEqual((ws.base / 'pushes').read_text().splitlines(), ['attempt'] * 2)

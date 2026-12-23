@@ -61,6 +61,8 @@ def main():
         result = db.get('active_runs', {}).get(args[2], [])
     elif args[:2] == ['issue', 'get']:
         result = db['issues'][args[2]]
+    elif args[:2] == ['issue', 'timeline']:
+        result = db.get('timeline', {}).get(args[2], [])
     elif args[:2] == ['issue', 'children']:
         children = [row for row in db['issues'].values() if row.get('parent_issue_id') == args[2]]
         result = {'unstaged': children, 'total': len(children), 'stages': []}
@@ -104,7 +106,7 @@ def main():
         else:
             raise ValueError('Unsupported metadata action')
     elif args[:2] == ['issue', 'create']:
-        result = {'id': new(), 'title': option('title'), 'description': text('description'),
+        result = {'id': new(), 'revision': 1, 'title': option('title'), 'description': text('description'),
                   'number': len(db['issues']) + 1, 'creator_id': os.environ['MULTICA_AGENT_ID'],
                   'project_id': option('project'), 'workspace_id': db['workspace_id'],
                   'parent_issue_id': option('parent'), 'assignee_id': option('assignee-id'),
@@ -118,6 +120,7 @@ def main():
             result['project_id'] = option('project')
         if option('title'):
             result['title'] = option('title')
+            result['revision'] = result.get('revision', 0) + 1
         if option('status'):
             result['status'] = option('status')
         if '--description-stdin' in args:

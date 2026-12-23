@@ -5,7 +5,7 @@ from pathlib import Path
 
 from featssship import (DELEGATION_KEY, bind_direction, check_feature_diff, check_main, check_repo, check_subject,
                        clean, cli, comment, config_ref, feature_config, git, index_worktree, link_config, mention, repo_root)
-from adoption import EVALUATION_KEY, finish
+from adoption import EVALUATION_KEY, finish, locked_issue, reserve
 from shipping import approval_options, require_replay
 from thread import deliver_handoff as artifacts, handoff_on_save, require_member_answer
 from score import evaluate
@@ -20,7 +20,7 @@ DEVELOPER_REPLY_GUIDANCE = (
 
 
 def observed(context):
-    issue = cli('issue', 'get', context['issue_id'])
+    issue = context.get('issue') or locked_issue(context)
     state, args = context['state'], context['args']
     if not state and (issue['status'] in ('done', 'cancelled') or EVALUATION_KEY in issue['metadata']):
         raise Completed('Experiment already closed. End this turn silently.', target=Workflow.FINISHED)
@@ -291,7 +291,7 @@ def human(context):
 
 def decide(args, context):
     """```dot
-    digraph decide { failed_review -> rework; member -> approve -> MAIN; member -> rework -> Developer;
+    digraph decide { failed_review -> rework; member -> approve -> reserve -> MAIN; member -> rework -> Developer;
         member -> cancel -> release; }
     ```"""
     state, binding = context['state'], context['binding']
@@ -301,6 +301,7 @@ def decide(args, context):
     else:
         require_member_answer(context, state)
     if args.event == 'approve':
+        reserve(context)
         return handoff_on_save(context, binding['delegator_id'],
                                f"Publish approved variant {state['variant']} at `{state['commit']}` on this issue pair.",
                                issue_id=binding['main_issue_id'], parent=binding['dispatch_thread'])
@@ -317,8 +318,7 @@ def decide(args, context):
 workflow = Workflow(
     State('ready', 'Prepare one Developer child from MAIN’s pinned base. Never fetch or manage submodules. '
           'For missing dependencies, gitlink recovery or unavailable evaluation, send setup_fault to MAIN. '
-          'Keep the benchmark script, data and diagnostics private.',
-          initial=True, precheck=observed, owner=reviewer),
+          'Keep the benchmark script, data and diagnostics private.', initial=True, precheck=observed, owner=reviewer),
     Option('prepare', 'Address development to Developer.', prepare),
     Option('setup_fault', 'Request project setup from MAIN before development.', setup_fault,
            params=(Parameter('--reason', 'Public setup problem. Omit private inputs and logs.'),)),
@@ -334,7 +334,7 @@ workflow = Workflow(
           view=report, preview='Explain the measured comparison and tradeoff.'),
     Option('submit', 'Send the conclusion and original route to MAIN.', submit,
            params=(Parameter('--review', 'One conclusion-first measured comparison and tradeoff paragraph'),)),
-    State('manual_approve', 'Adopt this experiment?', precheck=observed, owner=human),
+    State('manual_approve', 'Adopt this variant and cancel its module competitors after integration?', precheck=observed, owner=human),
     *approval_options('approve', decide, decide),
     State('integration', 'MAIN: integrate the approved candidate. Preserve the experiment on failure and retry integrate.',
           precheck=observed),
@@ -344,7 +344,7 @@ workflow = Workflow(
            ('review', 'measure'), ('measure', 'review'), ('review', 'rework'), ('measure', 'report'),
            ('report', 'submit'), ('submit', 'manual_approve'),
            ('manual_approve', 'approve'), ('approve', 'integration'), ('integration', 'integrate'),
-           ('integrate', Workflow.FINISHED), ('manual_approve', 'rework'), ('rework', 'develop'),
-           ('manual_approve', 'cancel'), ('cancel', Workflow.FINISHED)),
+           ('integrate', Workflow.FINISHED), ('integrate', 'manual_approve'), ('manual_approve', 'rework'),
+           ('rework', 'develop'), ('manual_approve', 'cancel'), ('cancel', Workflow.FINISHED)),
     params=(Parameter('--thread', 'Reviewer experiment thread from its issue description', required=False),),
 )

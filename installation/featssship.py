@@ -152,24 +152,24 @@ def request_config(batch, installed=None, *, index):
                   questions=selected.get('questions', []))
     result['developer_id'] = selected.get('developer_id', result['developer_id'])
     result.update(config, docs_direction=docs, prerequisites=selected.get('prerequisites', []), type=selected.get('type', 'dev'))
-    if selected:
+    if selected and result['type'] == 'dev':
         title = re.sub(r'^(?:(?:dev-|rev-|Develop:)\s*)+', '', ' '.join(config.get('title', '').splitlines()).strip())
         prefix = re.fullmatch(r'([a-z]+)(?:\([^()]*\))?:\s*(.*)', title)
         kind, action = prefix.groups() if prefix else ('feat', title)
         if subject := action or config.get('name', '').replace('-', ' '):
             result['title'] = f'{kind}({name}): {subject}'
-        if result['type'] == 'dev' and (profiles := installed.get('review_question_profiles')):
+        if profiles := installed.get('review_question_profiles'):
             default = 'simplify' if kind in ('refactor', 'simplify') else 'minimal'
-            profile = config.get('review_question_profile', default)
-            if profile not in profiles:
+            if (profile := config.get('review_question_profile', default)) not in profiles:
                 raise ValueError('Select a configured review question profile.')
             questions = list(dict.fromkeys([profiles[profile], *result['questions']]))
             result.update(review_question_profile=profile, questions=questions)
     if result['type'] == 'exp':
+        module, action = result.pop('module', ''), result.pop('action', '')
+        result['title'] = f'exp({module}): {action}' if module.strip() and action.strip() else ''
         result.pop('review_question_profile', None)
-        result['questions'] = config.get('questions') or [
-            'HARD GATE: Did a clean solution pass the locked test within five submissions without modifying or bypassing it, '
-            'or did all five submissions fail?']
+        result['questions'] = config.get('questions') or ['HARD GATE: Did a clean solution pass the locked test within five '
+                                                         'submissions without modifying or bypassing it, or did all five submissions fail?']
         experiment = {**selected.get('experiment', {}), **EXP_INPUTS, **config.get('experiment', {})}
         entry, template = experiment['test_entry'], experiment['solution_template']
         if not isinstance(entry, str) or not isinstance(template, str):

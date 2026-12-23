@@ -9,7 +9,7 @@ from test_workflow import MULTICA, WorkflowFixture
 from featssship import DELEGATION_KEY, config_ref
 
 
-class HotpatchTests(WorkflowFixture):
+class PausableWorkflow(WorkflowFixture):
     @contextmanager
     def paused(self, command, env, pause, ok=True):
         with ThreadPoolExecutor(1) as pool, socket.socket() as gate:
@@ -25,6 +25,8 @@ class HotpatchTests(WorkflowFixture):
                 signal.unlink()
                 yield result
 
+
+class HotpatchTests(PausableWorkflow):
     def assert_thread_locked(self, thread):
         lock = self.repo / '.git/featsship/locks' / ('thread-' + thread)
         with lock.open() as probe, self.assertRaises(BlockingIOError):

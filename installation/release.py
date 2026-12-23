@@ -35,6 +35,7 @@ PATHS = {
     ),
     'split-feature': (
         'ready prepare develop candidate_ready review measure report submit manual_approve approve integration integrate FINISHED',
+        'integrate manual_approve',
         'ready setup_fault ready', 'measure review rework', 'manual_approve rework develop', 'manual_approve cancel FINISHED',
     ),
 }
@@ -100,15 +101,17 @@ def check_experiment(workflow, context, repo, remote, cli):
     integrate = workflow.options['integrate'].action
     args = SimpleNamespace(event='integrate')
     state = context['state']
-    measured = dict(base=git(repo, 'rev-parse', 'HEAD'), commit=state['commit'])
+    context['issue'].update(id=context['issue_id'], title='rev-exp(trial): test', parent_issue_id='main')
+    measured = dict(base=git(repo, 'rev-parse', 'HEAD'), commit=state['commit'], approved_module='trial')
     context['issue']['metadata'][adoption.EVALUATION_KEY] = measured
-    context.update(phase='integration', agent_id='delegator', native_issue_id='main')
+    context.update(phase='integration', agent_id='delegator', native_issue_id='main', skill='split-feature')
     state.update(base=measured['base'], developer_issue_id='child')
-    with patch('adoption.cli', cli), patch('adoption.link_config') as evidence:
+    with (patch('adoption.cli', cli), patch('adoption.link_config') as evidence,
+          patch('adoption.variants', return_value=(context['issue'], [])), patch('adoption.prepare_hook', return_value=None)):
         with patch('shipping.push_parent') as lost_push:
             with TestCase().assertRaises(ValueError, msg='EXP integration bypassed publication or remote verification.'):
                 integrate(args, context)
-            lost_push.assert_called_once_with(repo, 'main', measured['commit'], '--no-recurse-submodules')
+            lost_push.assert_called_once_with(repo, 'main', measured['commit'], '--no-recurse-submodules', hooks=None)
         if evidence.called or not Path(state['worktree']).exists() or any(call.args[1] in ('update', 'status') for call in cli.call_args_list):
             raise ValueError('EXP closed before verifying publication.')
         integrate(args, context)
@@ -161,7 +164,8 @@ def check_approval(role, workflow):
         raise ValueError(f'{role}: {gate} must address the human request thread.')
     events = {'split-feature': ('approve', 'rework', 'cancel'), 'delegation': ('confirm',)}
     for event in events.get(role, ()):
-        with TestCase().assertRaisesRegex(ValueError, 'Only a human answer', msg=f'{role}: {event} bypassed the human answer.'):
+        with patch('controller.reserve', create=True), TestCase().assertRaisesRegex(
+                ValueError, 'Only a human answer', msg=f'{role}: {event} bypassed the human answer.'):
             workflow.options[event].action(SimpleNamespace(event=event), context)
     if 'feature' in role:
         check_shipping(role, workflow, context)

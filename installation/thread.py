@@ -1,9 +1,19 @@
 """Native thread replies and handoffs after the SoP saves its destination."""
+import fcntl
 import json
 from pathlib import Path
 import tempfile
+from urllib.parse import quote
 
 from featssship import cli, comment, mention
+
+
+def dispatch_lock(common, name):
+    locks = Path(common) / 'featsship' / 'locks'
+    locks.mkdir(parents=True, exist_ok=True)
+    lock = (locks / quote(name, safe='')).open('a')
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    return lock
 
 
 def require_member_answer(context, state):

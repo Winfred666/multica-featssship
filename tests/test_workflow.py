@@ -39,12 +39,12 @@ class BranchNamingTests(unittest.TestCase):
                                     {'name': 'base', 'type': 'exp', 'questions': ['stored?']}]}
         title = 'Develop: rev-refactor(old): reduce'
         batch = {'issues': [dict(title=title, direction='ui', questions=['usable?']),
-                            dict(title=title, direction='base', review_question_profile='minimal')]}
+                            dict(title=title, direction='base', module='曲线 (A/B)', action='clip:  high peaks', review_question_profile='minimal')]}
         dev, exp = delegation_config(installed, batch, {}, 'main', 'thread')['resolved']
         self.assertEqual((dev['type'], dev['title']), ('dev', 'refactor(ui): reduce'))
         self.assertEqual(dev['questions'], ['less?', 'usable?'])
         self.assertEqual(dev['prerequisites'], ['api'])
-        self.assertEqual((exp['type'], exp['title']), ('exp', 'refactor(base): reduce'))
+        self.assertEqual((exp['type'], exp['title']), ('exp', 'exp(曲线 (A/B)): clip:  high peaks'))
         self.assertNotIn('review_question_profile', exp)
         self.assertEqual(exp['questions'], ['HARD GATE: Did a clean solution pass the locked test within five submissions '
                                            'without modifying or bypassing it, or did all five submissions fail?'])
@@ -158,6 +158,21 @@ class WorkflowFixture(unittest.TestCase):
                 self.send_header('Content-Type', 'application/json')
                 self.end_headers()
                 self.wfile.write(json.dumps(rows).encode())
+            def do_PUT(self):
+                issue = self.path.removeprefix('/api/issues/')
+                update = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                db = fixture.db()
+                row = db['issues'][issue]
+                if update.get('expected_revision') != row['revision']:
+                    return self.send_error(409)
+                row.update(status=update['status'], revision=row['revision'] + 1)
+                actor = db['issues'][row['parent_issue_id']]['assignee_id']
+                db.setdefault('timeline', {})[issue] = [dict(actor_id=actor, details=dict(to=row['status']))]
+                fixture.db_path.write_text(json.dumps(db))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(row).encode())
+
             def do_POST(self):
                 if self.path == '/api/upload-file':
                     body = self.rfile.read(int(self.headers['Content-Length']))
@@ -219,8 +234,9 @@ class WorkflowFixture(unittest.TestCase):
         self.call('git', 'add', 'message.txt')
         self.call('git', 'commit', '-m', message)
 
-    def experiment_paths(self, checker="import os\nos.execlp('judge', 'judge', 'submit')\n", name='check score.py'):
-        entry, template = 'benchmark/scripts/rev/' + name, 'solution/variant/'
+    def experiment_paths(self, checker="import os\nos.execlp('judge', 'judge', 'submit')\n", name='check score.py',
+                         template='solution/variant/'):
+        entry = 'benchmark/scripts/rev/' + name
         (self.repo / entry).write_text(checker)
         (self.repo / template).mkdir()
         (self.repo / template / 'score').write_text('0')
