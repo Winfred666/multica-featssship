@@ -63,7 +63,7 @@ class ReusedInstallationTests(WorkflowFixture):
 
 
 class ExperimentInstallationTests(WorkflowFixture):
-    trial = dict(name='trial', type='exp', scope='solution/', questions=['Better?'], test_command='judge')
+    trial = dict(name='trial', type='exp', questions=['Better?'])
     template = 'featssship.exp.json'
     policy = dict(read_only_paths=['benchmark/data/dev/', 'benchmark/scripts/dev/'],
                   deny_paths=['benchmark/data/rev/', 'benchmark/scripts/rev/', 'benchmark/results/rev/'])
@@ -82,6 +82,8 @@ class ExperimentInstallationTests(WorkflowFixture):
         item, = json.loads(self.git('show', 'HEAD:' + self.template))['issues']
         self.assertEqual(item['sandbox'], self.policy)
         self.assertEqual(item['experiment']['solution'], 'solution/')
+        for key in ('test_entry', 'solution_template'):
+            self.assertEqual(item['experiment'][key], '')
         for folder in ['solution/', *self.policy['read_only_paths'], *self.policy['deny_paths']]:
             self.assertEqual(self.git('cat-file', '-t', 'HEAD:' + folder.rstrip('/')), 'tree')
         *_, draft = self.start_batch([item])
@@ -102,14 +104,17 @@ class ExperimentInstallationTests(WorkflowFixture):
         self.git('add', 'installation', cwd=upstream)
         self.git('commit', '-m', 'Release EXP installer', cwd=upstream)
 
-        changes = json.dumps(dict(directions=[*self.read_answers()['directions'], self.trial]))
+        trial = dict(self.trial, scope='solution/', test_command='judge')
+        changes = json.dumps(dict(directions=[*self.read_answers()['directions'], trial]))
         patch = subprocess.check_output([sys.executable, upstream / 'installation/exp_layout.py'],
                                         input=changes, text=True, env=self.env)
         self.assertNotIn('Update stopped', self.installer('update', '--patch', patch)['instruction'])
         self.assertEqual(self.read_answers()['sandbox'], self.policy)
         self.assertEqual(json.loads(self.git('show', 'HEAD:' + self.template))['issues'][0]['sandbox'], self.policy)
         main, *_, draft = self.start_batch([{'direction': 'trial'}])
-        self.assertEqual(json.loads(draft.read_text())['resolved'][0]['sandbox'], self.policy)
+        batch = json.loads(draft.read_text())
+        self.assertEqual(batch['resolved'][0]['sandbox'], self.policy)
+        self.assertEqual(batch['issues'][0]['experiment'], dict(test_entry='', solution_template=''))
         head = self.git('rev-parse', 'HEAD')
         self.assertNotIn('Update stopped', self.installer('update')['instruction'])
         self.assertEqual(self.git('rev-parse', 'HEAD'), head)

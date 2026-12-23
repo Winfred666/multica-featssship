@@ -270,8 +270,17 @@ class NextStageTests(WorkflowFixture):
             for index, direction in enumerate(directions):
                 item = request_config(new_batch, index=index)
                 self.assertEqual(item['repository'], https)
-                for key in ('type', 'scope', 'test_command'):
-                    self.assertEqual(item[key], direction[key])
+                self.assertEqual(item['type'], direction['type'])
+                if direction['type'] == 'dev':
+                    for key in ('scope', 'test_command'):
+                        self.assertEqual(item[key], direction[key])
+                    continue
+                self.assertEqual(item['experiment'], dict(test_entry='', solution_template=''))
+                self.assertEqual((item['scope'], item['test_command']), ('', ''))
+                entry, template = 'benchmark/scripts/rev/check.py', 'solution/trial/'
+                new_batch['issues'][index]['experiment'] = dict(test_entry=entry, solution_template=template)
+                resolved = request_config(new_batch, index=index)
+                self.assertEqual((resolved['scope'], resolved['test_command']), (template, 'python3 ' + entry))
 
     def test_dispatch_blocked_through_renewal_and_rollback(self):
         hook = self.installer_package / 'project.py'

@@ -18,7 +18,9 @@ FIELDS = {**dict.fromkeys(('name', 'request', 'direction', 'title', 'scope', 'gi
           'manual': bool, 'experiment': dict, 'sandbox': dict, 'questions': list}
 DRAFT_PROMPT = ('Read <file path>. Edit only issues offline. Use refresh --config-file PATH for human confirmation '
                 'or hotpatch for one explicitly requested short patch. '
-                'For EXP, prepare the project’s read-only dependencies and benchmark API before dispatch. '
+                'For EXP, set experiment.test_entry (benchmark/scripts/rev/ checker, tar on stdin, exit 0 passes) '
+                'and experiment.solution_template (solution/ folder) to committed paths. State filenames, '
+                'submission format and pass criteria in request. Prepare read-only dependencies. '
                 'Route only explicitly requested documentation to DEV direction "<docs direction>". Split mixed requests into separate '
                 'code and docs issues. No other direction may write Markdown. Keep READMEs brief and link to detailed docs.')
 OUTER_PROMPT = 'Only a human can confirm. A human or MAIN can request changes.'
@@ -213,6 +215,7 @@ def refresh(args, context):
     row = publish(context, Path(context['config_path']).name, config)
     context['attachment'] = row
     context['state']['attachment_id'] = row['id']
+    context['state'].pop('exp_bases', None)
     context['state'].pop('draft', None)
     context['state'].pop('change_request', None)
     context['argv'] = []

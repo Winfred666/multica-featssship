@@ -68,8 +68,10 @@ def validate(config):
     for direction in config['directions']:
         if direction.get('type', 'dev') not in ('dev', 'exp'):
             raise ValueError('Direction type must be dev or exp.')
-        for key in ('name', 'scope', 'test_command'):
-            required(direction, key)
+        required(direction, 'name')
+        if direction.get('type', 'dev') == 'dev':
+            required(direction, 'scope')
+            required(direction, 'test_command')
         if 'developer_id' in direction:
             required(direction, 'developer_id')
         questions = direction.get('questions')

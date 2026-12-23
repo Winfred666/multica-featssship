@@ -1,5 +1,6 @@
 """Send the submitted Git blobs to the Reviewer's protected benchmark client."""
 import os
+from pathlib import Path
 import shlex
 import subprocess
 import tarfile
@@ -35,11 +36,18 @@ def export(state, output):
 
 
 def evaluate(context):
+    state = context['state']
+    *launcher, entry = shlex.split(context['binding']['test_command'])
     try:
-        with tempfile.TemporaryFile() as candidate:
-            export(context['state'], candidate)
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as candidate:
+            script = Path(directory) / Path(entry).name
+            script.write_bytes(subprocess.check_output(
+                ['git', '--no-replace-objects', '-C', state['worktree'], 'cat-file', 'blob', state['base'] + ':' + entry],
+                stderr=subprocess.DEVNULL))
+            script.chmod(0o700)
+            export(state, candidate)
             candidate.seek(0)
-            result = subprocess.run(shlex.split(context['binding']['test_command']), cwd='/', stdin=candidate,
+            result = subprocess.run([*launcher, script], cwd='/', stdin=candidate,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except (OSError, ValueError, subprocess.CalledProcessError):
         raise context['error']('benchmark_setup', 'Cannot submit to the private benchmark.',

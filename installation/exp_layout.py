@@ -3,12 +3,12 @@ import json
 from pathlib import Path
 import sys
 
-from featssship import git
+from featssship import EXP_INPUTS, EXP_SCRIPTS, EXP_SOLUTION, git
 
 PATHS = {
-    'solution': 'solution/',
+    'solution': EXP_SOLUTION,
     'data': {'dev': 'benchmark/data/dev/', 'rev': 'benchmark/data/rev/'},
-    'scripts': {'dev': 'benchmark/scripts/dev/', 'rev': 'benchmark/scripts/rev/'},
+    'scripts': {'dev': 'benchmark/scripts/dev/', 'rev': EXP_SCRIPTS},
     'results': {'rev': 'benchmark/results/rev/'},
 }
 POLICY = {
@@ -34,15 +34,18 @@ def defaults(config):
         if any(source.get('sandbox', POLICY) != POLICY for source in (settings, experiment)):
             raise ValueError('Keep the EXP Bubblewrap read-only and denied paths.')
     config['sandbox'] = {key: paths.copy() for key, paths in POLICY.items()}
-    return [{'issues': [dict(direction=d['name'], scope=PATHS['solution'], experiment=PATHS, sandbox=POLICY)]}
+    return [{'issues': [dict(direction=d['name'], scope=PATHS['solution'], experiment={**PATHS, **EXP_INPUTS}, sandbox=POLICY)]}
             for d in directions]
 
 
 def check_template(source, content, templates):
     try:
-        if json.loads(content) in templates:
+        document = json.loads(content)
+        for item in document['issues']:
+            item['experiment'].update(EXP_INPUTS)
+        if document in templates:
             return
-    except ValueError:
+    except (ValueError, KeyError, TypeError, AttributeError):
         pass
     raise ValueError(f'Restore the default EXP template at {source}.')
 

@@ -229,6 +229,16 @@ class WorkflowFixture(unittest.TestCase):
         self.call('git', 'add', 'message.txt')
         self.call('git', 'commit', '-m', message)
 
+    def experiment_paths(self, checker="import os\nos.execlp('judge', 'judge', 'submit')\n", name='check score.py'):
+        entry, template = 'benchmark/scripts/rev/' + name, 'solution/variant/'
+        (self.repo / entry).write_text(checker)
+        (self.repo / template).mkdir()
+        (self.repo / template / 'score').write_text('0')
+        self.call('git', 'add', entry, template)
+        self.call('git', 'commit', '-m', 'Prepare experiment')
+        self.call('git', 'push', 'origin', 'main')
+        return dict(test_entry=entry, solution_template=template)
+
     def db(self):
         return json.loads(self.db_path.read_text())
 

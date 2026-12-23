@@ -255,10 +255,11 @@ class DelegationTests(WorkflowFixture):
             'runtime_id': self.ids['runtime'], 'workspace_id': self.ids['workspace']}
         self.db_path.write_text(json.dumps(db))
         self.install()
+        paths = self.experiment_paths()
         main, thread, name, env, path = self.start_batch([
             {'name': 'repair', 'request': 'Repair benchmark.', 'direction': 'message',
              'title': 'fix(old): Repair benchmark', 'github_issue': 'https://github.com/owner/repo/issues/1'},
-            {'name': 'clip-curves', 'request': 'Develop a variant.', 'direction': 'base'}])
+            {'name': 'clip-curves', 'request': 'Develop a variant.', 'direction': 'base', 'experiment': paths}])
         reviewer_id = config_ref(main)['installed_reviewer_id']
         for revision in ('initial', 'edited'):
             draft = json.loads(path.read_text())
@@ -272,7 +273,9 @@ class DelegationTests(WorkflowFixture):
             self.assertEqual((owner['issue_id'], owner['thread'], owner['id']), (main['id'], thread, None))
             row = published['attachments'][-1]
             self.assertIn(urlsplit(row['markdown_url']).path, guidance)
-            resolved = json.loads(row['data'])['resolved'][0]
+            resolved, experiment = json.loads(row['data'])['resolved']
+            self.assertEqual(shlex.split(experiment['test_command']), ['python3', paths['test_entry']])
+            self.assertEqual(experiment['scope'], paths['solution_template'])
             self.assertEqual(resolved['request'], revision)
             self.assertTrue(resolved['manual'])
             self.assertNotIn(resolved['questions'][0], guidance)
@@ -336,8 +339,8 @@ class DelegationTests(WorkflowFixture):
         self.call('git', 'commit', '--allow-empty', '-m', 'Empty experiment', cwd=tree)
         empty = self.call('git', 'rev-parse', 'HEAD', cwd=tree).stdout.strip()
         self.assertIn('actual changes', json.loads(candidate(empty).stdout)['error']['message'])
-        (tree / 'pipeline.txt').write_text('source -> output\n' * 1024)
-        self.call('git', 'add', 'pipeline.txt', cwd=tree)
+        (tree / 'solution/variant/pipeline.txt').write_text('source -> output\n' * 1024)
+        self.call('git', 'add', 'solution/variant/pipeline.txt', cwd=tree)
         command = next(part for part in developer['description'].split('`') if part.startswith('git commit '))
         self.call(*shlex.split(command), cwd=tree)
         self.assertEqual(self.call('git', 'log', '-1', '--format=%s', cwd=tree).stdout.strip(), 'feat(base): clip curves')

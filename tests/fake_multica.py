@@ -92,7 +92,9 @@ def main():
         result = {'ok': True}
     elif args[:2] == ['issue', 'metadata']:
         if args[2] == 'set' and os.environ.get('FEATSSSHIP_FAIL_KEY') == option('key'):
-            raise ValueError('Interrupted before metadata write')
+            writes = sum(call[:3] == args[:3] and call[4:6] == args[4:6] for call in db['calls'])
+            if 'FEATSSSHIP_FAIL_AT' not in os.environ or writes == int(os.environ['FEATSSSHIP_FAIL_AT']):
+                raise ValueError('Interrupted before metadata write')
         result = db['issues'][args[3]]
         metadata = result.setdefault('metadata', {})
         if args[2] == 'set':
@@ -121,6 +123,8 @@ def main():
         if '--description-stdin' in args:
             result['description'] = text('description')
     elif args[:2] == ['issue', 'status']:
+        if os.environ.get('FEATSSSHIP_FAIL_STATUS') == args[3]:
+            raise ValueError('Interrupted before status change')
         result = db['issues'][args[2]]
         result.update(status=args[3], status_category=args[3])
     elif args[:3] == ['issue', 'comment', 'add']:

@@ -7,7 +7,7 @@ import shutil
 from featssship import (DELEGATION_KEY, bind_direction, check_repo, cli, config_ref, docs_work, entry_command,
                        git, has_manual, index_worktree, link_config, read_config)
 from github_issue import issue_link
-from experiment import dispatch_experiment
+from experiment import dispatch_experiment, validate_experiment
 from environment import prepare_environment
 from thread import deliver_handoff as artifacts, require_member_answer
 from batch import (batch_children, batch_config, configured, dispatch_lock, hotpatch_filename, lock_main, outer_owner,
@@ -18,9 +18,11 @@ from wrapper import delete_state, save_state
 SOP_DISPLAY_NAME = 'multica-featssship-delegation'
 
 
-def validate_requests(batch, installed):
+def validate_requests(batch, installed, state):
     directions = {direction['name'] for direction in installed['directions']}
     for index, request in enumerate(batch):
+        if request['type'] == 'exp':
+            validate_experiment(request, state.setdefault('exp_bases', {}))
         missing = [key for key in ('name', 'request', 'direction', 'scope') if not (request.get(key) or '').strip()]
         if missing or request['direction'] not in directions:
             raise ValueError('issues[' + str(index) + '] needs an installed direction and: ' + ', '.join(missing))
@@ -44,12 +46,12 @@ def hotpatch(args, context):
         context['installed'] = read_config(source)
     context.update(thread=thread, source=source)
     config = batch_config(batch, context, hotpatch=True)
-    validate_requests(config['resolved'], context['installed'])
     if row:
         if original['issues'] != config['issues']:
             raise ValueError('Retry this hotpatch unchanged or use a new request thread.')
         config = original
     else:
+        validate_requests(config['resolved'], context['installed'], {})
         row = publish(context, hotpatch_filename(thread), config)
     context['attachment'] = row
     dispatch_requests(context, config['resolved'])
@@ -63,7 +65,7 @@ def dispatch(args, context):
     ```"""
     require_member_answer(context, context['initial'])
     batch = context['config']['resolved']
-    validate_requests(batch, context['installed'])
+    validate_requests(batch, context['installed'], context['batch_state'])
     dispatch_requests(context, batch)
 
 

@@ -1,6 +1,33 @@
 """Dispatch a Reviewer-owned experiment child."""
 from pathlib import Path
-from featssship import cli, comment, git
+from featssship import EXP_SCRIPTS, EXP_SOLUTION, check_repo, cli, comment, git
+
+
+def validate_experiment(request, bases):
+    settings = request.get('experiment', {})
+    entry = settings.get('test_entry', '')
+    template = settings.get('solution_template', '').rstrip('/')
+    if not entry.startswith(EXP_SCRIPTS) or '..' in Path(entry).parts or entry != str(Path(entry)):
+        raise ValueError(f'Set experiment.test_entry to a checker script under {EXP_SCRIPTS}.')
+    if not (template + '/').startswith(EXP_SOLUTION) or '..' in Path(template).parts or template != str(Path(template)):
+        raise ValueError(f'Set experiment.solution_template to a directory in {EXP_SOLUTION}.')
+
+    repo = Path(git(Path(__file__).resolve().parent, 'rev-parse', '--show-toplevel'))
+    check_repo(repo, request)
+    branch = request['parent_branch']
+    if branch not in bases:
+        parent = 'refs/remotes/origin/' + branch
+        git(repo, 'fetch', '--no-recurse-submodules', '--no-write-fetch-head', 'origin', '+refs/heads/' + branch + ':' + parent)
+        bases[branch] = git(repo, 'rev-parse', parent + '^{commit}')
+    base = request['git_base_commit'] = bases[branch]
+    rows = git(repo, '--no-replace-objects', '--literal-pathspecs', 'ls-tree', '-z',
+               '--format=%(path) %(objectmode)', base, '--', entry, template)
+    modes = dict(row.rsplit(' ', 1) for row in rows.split('\0') if row)
+    if modes.get(entry) not in ('100644', '100755') or not (
+            entry.endswith('.py') or git(repo, '--no-replace-objects', 'cat-file', 'blob', base + ':' + entry).startswith('#!')):
+        raise ValueError('experiment.test_entry must be a committed Python or shebang script on ' + branch + '.')
+    if modes.get(template) != '040000':
+        raise ValueError('experiment.solution_template must be a committed directory on ' + branch + '.')
 
 
 def exp_label(issue_id):
@@ -12,6 +39,9 @@ def exp_label(issue_id):
 
 
 def dispatch_experiment(child, request):
+    if not (child.get('metadata') or {}).get('git_base_commit'):
+        cli('issue', 'metadata', 'set', child['id'], '--key', 'git_base_commit',
+            '--value', request['git_base_commit'], '--type', 'string')
     exp_label(child['id'])
     message = '/note Experiment review thread.'
     roots = cli('issue', 'comment', 'list', child['id'], '--roots-only')

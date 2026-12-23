@@ -11,7 +11,7 @@ from score import evaluate
 from sop import Completed, Option, Parameter, State, Workflow
 
 DEVELOPER_REPLY_GUIDANCE = (
-    'Freely improve only the scoped variant through the benchmark API. Use dependencies read-only. '
+    'Edit the scoped solution template in place. Use dependencies read-only. '
     'Leave infrastructure and gitlink recovery to MAIN. Commit on the prepared branch. No Markdown writes. '
     'Update any linked image in place. Answer candidate_ready with --summary only. MAIN receives your short '
     'paragraph on the method and public checks verbatim. Omit pipeline source, paths and links. '
@@ -91,15 +91,15 @@ def prepare(args, context):
     link_config(child_id, config_ref(context['issue'], DELEGATION_KEY), DELEGATION_KEY)
     common = Path(git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'))
     worktree = common / 'featsship' / child_id
+    base = context['issue']['metadata']['git_base_commit']
     if not worktree.exists():
-        git(repo, 'fetch', '--no-recurse-submodules', 'origin', binding['parent_branch'])
-        git(repo, 'worktree', 'add', '-b', binding['branch'], str(worktree), 'FETCH_HEAD')
+        git(repo, 'worktree', 'add', '-b', binding['branch'], str(worktree), base)
     if git(worktree, 'branch', '--show-current') != binding['branch']:
         raise ValueError('The candidate worktree belongs to another branch.')
     bind_direction(worktree, binding)
     index_worktree(worktree)
     state['worktree'] = str(worktree)
-    state.setdefault('base', git(worktree, 'rev-parse', 'HEAD'))
+    state['base'] = base
     settings = binding.get('experiment', {})
     requirements = []
     if settings.get('pipeline') or settings.get('require_pipeline'):
@@ -121,7 +121,7 @@ def developer(context):
     corrections = f"\n\nCorrections requested: {state['finding']}" if state.get('finding') else ''
     return {'id': binding['developer_id'], 'issue_id': state['developer_issue_id'], 'thread': state['developer_thread'],
             'content': f"{mention(binding['developer_id'])} {task} variant {binding['name']} in " +
-                       state['worktree'] + '.' + corrections + '\n\n' + DEVELOPER_REPLY_GUIDANCE}
+                       str(Path(state['worktree']) / binding['scope']) + '.' + corrections + '\n\n' + DEVELOPER_REPLY_GUIDANCE}
 
 
 def paragraph(text):
@@ -313,10 +313,9 @@ def decide(args, context):
 
 
 workflow = Workflow(
-    State('ready', 'Check that MAIN has prepared read-only dependencies and the benchmark API. '
-          'Never fetch or manage submodules. For missing dependencies, gitlink recovery or unavailable private '
-          'evaluation, send setup_fault to MAIN. Otherwise prepare one Developer child. '
-          'Reviewer sends tar to test_command on stdin. Keep the benchmark script, data and diagnostics private.',
+    State('ready', 'Prepare one Developer child from MAIN’s pinned base. Never fetch or manage submodules. '
+          'For missing dependencies, gitlink recovery or unavailable evaluation, send setup_fault to MAIN. '
+          'Keep the benchmark script, data and diagnostics private.',
           initial=True, precheck=observed, owner=reviewer),
     Option('prepare', 'Address development to Developer.', prepare),
     Option('setup_fault', 'Request project setup from MAIN before development.', setup_fault,

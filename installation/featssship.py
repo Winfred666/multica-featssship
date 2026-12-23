@@ -13,6 +13,9 @@ CONFIG_KEY = 'featssship.config'
 ROLE_IDS = {role: 'installed_' + role + '_id' for role in ('delegator', 'developer', 'reviewer')}
 DELEGATION_KEY = 'featssship.delegation'
 DISPATCH_KEY = 'featssship.dispatch'
+EXP_INPUTS = {'test_entry': '', 'solution_template': ''}
+EXP_SCRIPTS = 'benchmark/scripts/rev/'
+EXP_SOLUTION = 'solution/'
 
 
 def active_pair(repo, project):
@@ -174,7 +177,13 @@ def request_config(batch, installed=None, *, index):
             questions = list(dict.fromkeys([profiles[profile], *result['questions']]))
             result.update(review_question_profile=profile, questions=questions)
     if result['type'] == 'exp':
-        result['experiment'] = {**selected.get('experiment', {}), **config.get('experiment', {})}
+        experiment = {**selected.get('experiment', {}), **EXP_INPUTS, **config.get('experiment', {})}
+        entry = experiment['test_entry']
+        template = experiment['solution_template']
+        if not isinstance(entry, str) or not isinstance(template, str):
+            raise ValueError('EXP test_entry and solution_template must be paths.')
+        command = ['python3', entry] if entry.endswith('.py') else [entry]
+        result.update(experiment=experiment, scope=template, test_command=shlex.join(command) if entry else '')
     if result['type'] not in ('dev', 'exp'):
         raise ValueError('Direction type must be dev or exp.')
     if selected and result.get('name'):
@@ -188,6 +197,8 @@ def delegation_config(installed, batch, source, main_issue_id, dispatch_thread):
     for index, item in enumerate(document['issues']):
         resolved = request_config(document, installed, index=index)
         document['resolved'].append(resolved)
+        if resolved['type'] == 'exp':
+            item['experiment'] = {**EXP_INPUTS, **item.get('experiment', {})}
         for key in ('direction', 'branch', 'title'):
             if resolved.get(key):
                 item[key] = resolved[key]
