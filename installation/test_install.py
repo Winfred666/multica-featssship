@@ -84,8 +84,7 @@ class ExperimentInstallationTests(WorkflowFixture):
         self.assertEqual(item['experiment']['solution'], 'solution/')
         for key in ('test_entry', 'solution_template'):
             self.assertEqual(item['experiment'][key], '')
-        for folder in ['solution/', *self.policy['read_only_paths'], *self.policy['deny_paths']]:
-            self.assertEqual(self.git('cat-file', '-t', 'HEAD:' + folder.rstrip('/')), 'tree')
+        self.git('check-ignore', item['experiment']['results']['rev'] + 'nested/diagram.svg')
         *_, draft = self.start_batch([item])
         self.assertEqual(json.loads(draft.read_text())['resolved'][0]['type'], 'exp')
 

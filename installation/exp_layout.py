@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import sys
 
-from featssship import EXP_INPUTS, EXP_SCRIPTS, EXP_SOLUTION, git
+from featssship import EXP_INPUTS, EXP_SCRIPTS, EXP_SOLUTION, exclude_local, git
 
 PATHS = {
     'solution': EXP_SOLUTION,
@@ -15,14 +15,14 @@ POLICY = {
     'read_only_paths': [PATHS[k]['dev'] for k in ('data', 'scripts')],
     'deny_paths': [PATHS[k]['rev'] for k in ('data', 'scripts', 'results')],
 }
-FOLDERS = {Path(p) for p in [PATHS['solution'], *POLICY['read_only_paths'], *POLICY['deny_paths']]}
+FOLDERS = {Path(p) for p in [PATHS['solution'], *PATHS['data'].values(), *PATHS['scripts'].values()]}
 DIRECTORIES = sorted({p for folder in FOLDERS for p in (folder, *folder.parents) if p.parts})
 TEMPLATE = 'featssship.exp.json'
+SUBJECT = 'chore: initialize EXP layout'
 
 
 def defaults(config):
-    directions = [d for d in config.get('directions', []) if d.get('type') == 'exp']
-    if not directions:
+    if not (directions := [d for d in config.get('directions', []) if d.get('type') == 'exp']):
         return []
     for settings in (config, *directions):
         experiment = settings.get('experiment', {})
@@ -38,25 +38,13 @@ def defaults(config):
             for d in directions]
 
 
-def check_template(source, content, templates):
-    try:
-        document = json.loads(content)
-        for item in document['issues']:
-            item['experiment'].update(EXP_INPUTS)
-        if document in templates:
-            return
-    except (ValueError, KeyError, TypeError, AttributeError):
-        pass
-    raise ValueError(f'Restore the default EXP template at {source}.')
-
-
 def layout(repo, config, *, create=False):
-    templates = defaults(config)
-    if not templates:
+    if not (templates := defaults(config)):
         return
     head = git(repo, 'rev-parse', '--revs-only', 'HEAD')
+    legacy = PATHS['results']['rev'] + '.gitkeep'
     entries = git(repo, 'ls-tree', '-t', '-z', '--format=%(path) %(objectmode)',
-                  head, '--', *DIRECTORIES, TEMPLATE) if head else ''
+                  head, '--', *DIRECTORIES, TEMPLATE, legacy) if head else ''
     tracked = dict(entry.rsplit(' ', 1) for entry in entries.split('\0') if entry)
     files = {}
     for folder in DIRECTORIES:
@@ -71,29 +59,41 @@ def layout(repo, config, *, create=False):
                 raise ValueError(f'Move the conflicting EXP placeholder {marker}.')
             files[marker] = ''
     path = repo / TEMPLATE
-    if path.is_symlink() or (path.exists() or TEMPLATE in tracked) and not path.is_file():
+    if (path.is_symlink() or tracked.get(TEMPLATE, '100644') not in ('100644', '100755')
+            or (path.exists() or TEMPLATE in tracked) and not path.is_file()):
         raise ValueError(f'EXP requires a regular file at {path}.')
-    if path.exists():
-        check_template(path, path.read_bytes(), templates)
-    if TEMPLATE in tracked:
-        if tracked[TEMPLATE] not in ('100644', '100755'):
-            raise ValueError(f'EXP requires a regular file at HEAD:{TEMPLATE}.')
-        check_template('HEAD:' + TEMPLATE, git(repo, 'cat-file', 'blob', head + ':' + TEMPLATE), templates)
-    else:
-        files[path] = json.dumps(templates[0], indent=2) + '\n'
-    if not files:
-        return
-    if changes := git(repo, 'diff', '--name-only', '--', *files):
+    try:
+        documents = [json.loads(path.read_bytes())] if path.exists() else []
+        if TEMPLATE in tracked:
+            documents.append(json.loads(git(repo, 'cat-file', 'blob', head + ':' + TEMPLATE)))
+        else:
+            files[path] = json.dumps(templates[0], indent=2) + '\n'
+        for document in documents:
+            for item in document['issues']:
+                item['experiment'].update(EXP_INPUTS)
+            if document not in templates:
+                raise ValueError
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise ValueError(f'Restore the default EXP template at {path}.') from None
+    if files and (changes := git(repo, 'diff', '--name-only', '--', *files)):
         raise ValueError('Preserve pending EXP layout edits before installing: ' + changes)
     if not create:
         return
+    exclude_local(repo, ['/' + PATHS['results']['rev']])
     for path, content in files.items():
         if not path.exists():
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open('x') as output:
                 output.write(content)
-    git(repo, 'add', '--force', '--', *files)
-    git(repo, 'commit', '--only', '-m', 'chore: initialize EXP layout', '--', *files)
+    if (tracked.get(legacy) == '100644' and git(repo, 'cat-file', '-s', 'HEAD:' + legacy) == '0'
+            and (repo / legacy).is_file() and not (repo / legacy).lstat().st_size
+            and not git(repo, 'status', '--porcelain', '--', legacy)
+            and git(repo, 'log', '-1', '--format=%s', '--', legacy) == SUBJECT):
+        (repo / legacy).unlink()
+        files[repo / legacy] = None
+    if files:
+        git(repo, 'add', '--force', '--', *files)
+        git(repo, 'commit', '--only', '-m', SUBJECT, '--', *files)
 
 
 if __name__ == '__main__':
