@@ -95,6 +95,34 @@ def project_policy(repo):
     return policy.replace(condition, b'(' + condition + b' and not re.fullmatch(' + allowed + b', str(path)))')
 
 
+def push_python(repo):
+    """Prefer the base venv at 3.11+, otherwise rank candidates by sys.hexversion down to 3.10."""
+    return f'''venv={shlex.quote(str(repo.resolve() / '.venv/bin'))}
+python=
+best=0
+saved_ifs=$IFS
+IFS=:
+for dir in "$venv" $PATH; do
+    for candidate in "$dir"/python3 "$dir"/python "$dir"/python3.[0-9]*; do
+        test -x "$candidate" || continue
+        case "${{candidate##*/}}" in python3.*[!0-9]*) continue ;; esac
+        version=$("$candidate" -c 'import sys; print(sys.hexversion)' </dev/null 2>/dev/null) || continue
+        test "$version" -ge $((0x030a0000)) 2>/dev/null || continue
+        if test "$version" -gt "$best"; then
+            python=$candidate
+            best=$version
+        fi
+    done
+    if test "$dir" = "$venv" && test "$best" -ge $((0x030b0000)); then break; fi
+done
+IFS=$saved_ifs
+if test -z "$python"; then
+    echo 'Release rejected: Python 3.10+ required in the base checkout .venv or on PATH.' >&2
+    exit 1
+fi
+'''
+
+
 def activate(repo, managed, active, project, skills=()):
     entries = git(repo, 'worktree', 'list', '--porcelain', '-z').split('\0')
     paths = (Path(entry[9:]) for entry in entries if entry.startswith('worktree '))
@@ -114,12 +142,13 @@ def activate(repo, managed, active, project, skills=()):
             if path.name != 'pre-commit' and path.is_file() and os.access(path, os.X_OK) and not path.name.endswith('.sample'):
                 write(managed / path.name, (forward + delegate).encode(), True)
     if (repo / 'installation/release.py').is_file() and (repo / 'delegation/normal/dev-rev/controller.py').is_file():
-        write(managed / 'pre-push', (forward + 'exec python3.11 installation/release.py --pre-push "$hook" "$@"\n').encode(), True)
+        check = 'exec "$python" installation/release.py --pre-push "$hook" "$@"\n'
+        write(managed / 'pre-push', (forward + push_python(repo) + check).encode(), True)
     elif skills:
         origin = skills[0] / 'source.json'
         source = Path(json.loads(origin.read_text())['path']) / 'installation' if origin.is_file() else skills[0]
-        check = shlex.join(['python3.11', str(source / 'release.py'), '--installed', *map(str, skills)])
-        write(managed / 'pre-push', (forward + check + ' </dev/null || exit 1\n' + delegate).encode(), True)
+        check = '"$python" ' + shlex.join([str(source / 'release.py'), '--installed', *map(str, skills)])
+        write(managed / 'pre-push', (forward + push_python(repo) + check + ' </dev/null || exit 1\n' + delegate).encode(), True)
     check = '"$python" -I "$policy"'
     command = forward + f'''python={shlex.quote(str(python))}
 policy={shlex.quote(str(managed / 'policy.py'))}

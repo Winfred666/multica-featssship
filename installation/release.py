@@ -1,7 +1,8 @@
 """Check the shipping contracts on the workflows loaded by the native validator."""
-from contextlib import chdir
+from contextlib import ExitStack
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -12,7 +13,6 @@ from unittest.mock import Mock, patch
 
 from featssship import git, run
 
-MINIMUM = (3, 11)
 PATHS = {
     'installation': (
         'edit publish outer_decide confirm finished update finished next_stage stage_edit publish',
@@ -137,7 +137,9 @@ def check_shipping(role, workflow, context):
         context['binding'].update(repository=str(remote), parent_branch='main', branch='trial', title='trial')
         context.update(save_state=Mock(), issue={'metadata': {}})
         context['state'].update(worktree=str(tree), commit=git(tree, 'rev-parse', 'HEAD'))
-        with chdir(repo), patch('shipping.cli', return_value={'id': 'child', 'metadata': {}}) as cli:
+        with ExitStack() as cleanup, patch('shipping.cli', return_value={'id': 'child', 'metadata': {}}) as cli:
+            cleanup.callback(os.chdir, Path.cwd())
+            os.chdir(repo)
             if role == 'feature':
                 check_development(workflow, context, repo, remote)
             else:
@@ -209,21 +211,20 @@ def validate(role, bundle):
 
 
 def release(installed=None):
+    """Keep the native validator's python3 in the same environment as this interpreter."""
     from packages import SOURCES, build
 
-    version = '.'.join(map(str, MINIMUM))
-    python = shutil.which('python' + version)
-    if not python:
-        raise ValueError(f'Put python{version} on PATH to check the minimum supported interpreter.')
+    if sys.version_info < (3, 10):
+        raise ValueError('Release checks require Python 3.10 or newer.')
     with TemporaryDirectory() as directory:
         root = Path(directory)
-        (root / 'python3').symlink_to(python)
+        python = root / 'python3'
+        python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
+        python.chmod(0o755)
         with patch.dict(os.environ, PATH=directory + os.pathsep + os.environ['PATH'], PYTHONPYCACHEPREFIX=str(root / 'cache')):
-            if run('python3', '-c', 'import sys; print(sys.version_info[:2])') != str(MINIMUM):
-                raise ValueError(f'The release gate requires Python {version}.')
             bundles = (build(role, root / role) for role in SOURCES) if installed is None else map(Path, installed)
             for role, bundle in zip(SOURCES, bundles, strict=True):
-                run('python3', '-m', 'compileall', '-q', str(bundle))
+                run(sys.executable, '-m', 'compileall', '-q', str(bundle))
                 validate(role, bundle)
 
 

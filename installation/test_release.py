@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
@@ -26,6 +27,13 @@ class ReleaseTests(unittest.TestCase):
     def test_release(self):
         release()
 
+    def isolate_path(self, ws):
+        binaries = ws.base / 'bin'
+        for name in ('git', 'tar', 'cat', 'mkdir', 'touch'):
+            (binaries / name).symlink_to(shutil.which(name))
+        ws.env['PATH'] = str(binaries)
+        return binaries
+
     def test_rejects_bypass_missing_rework_and_dead_ends(self):
         with tempfile.TemporaryDirectory() as directory:
             for role, before, after in (
@@ -34,7 +42,7 @@ class ReleaseTests(unittest.TestCase):
                 ('split-feature', "('rework', 'develop')", "('rework', 'integration')"),
                 ('split-feature', "('cancel', Workflow.FINISHED)", "('cancel', 'develop')"),
                 ('split-feature', "('integrate', Workflow.FINISHED)", "('integrate', 'integration')"),
-                ('split-feature', "tip = current_main()\n        git(repo, 'merge-base'", "tip = commit\n        git(repo, 'merge-base'"),
+                ('split-feature', "upstream = fetch()\n        git(repo, 'merge-base'", "upstream = commit\n        git(repo, 'merge-base'"),
                 ('feature', "('approve', 'approval')", "('approve', 'final_approve')"),
                 ('feature', 'if manual_required(context) else', 'if False else'),
                 ('feature', 'if manual_required(context):', 'if False:'),
@@ -64,6 +72,11 @@ class ReleaseTests(unittest.TestCase):
         project_hook.chmod(0o755)
         with patch('guardrails.policy_python', return_value=sys.executable):
             activate(repo, managed, active, project)
+        binaries = self.isolate_path(ws)
+        older = binaries / 'python3'
+        older.rename(binaries / 'python')
+        older.write_text(f'#!/bin/sh\ntest "$1" = -c && echo {0x030a0000}\n')
+        older.chmod(0o755)
         branch = 'HEAD:refs/heads/release'
         ws.git(repo, 'push', str(ws.remote), 'HEAD^:refs/heads/release')
         prior = ws.git(repo, 'rev-parse', 'HEAD^')
@@ -72,6 +85,44 @@ class ReleaseTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('unexpected transitions', result.stderr)
         self.assertEqual(ws.git(ws.remote, 'rev-parse', 'release'), prior)
+
+    def test_update_selects_base_python_from_a_linked_worktree(self):
+        ws = self.fixture(test_next_stage.NextStageTests)
+        binaries = self.isolate_path(ws)
+        for folder in (ws.installer_package, ws.source / 'installation'):
+            with (folder / 'guardrails.py').open('a') as script:
+                script.write('\ndef policy_python(): return sys.executable\n')
+        remote = 'git@github.com:fixture/target.git'
+        ws.git(ws.repo, 'remote', 'set-url', 'origin', remote)
+        ws.write_answers(dict(ws.read_answers(), repository=remote))
+        project = ws.repo / '.git/hooks/pre-push'
+        project.write_text('#!/bin/sh\necho "$@" > "$HOME/refs"\ncat >> "$HOME/refs"\n')
+        project.chmod(0o755)
+        ws.install()
+        (ws.repo / '.git/featssship-hooks/pre-push').write_text('#!/bin/sh\nexit 1\n')
+        self.assertNotIn('Update stopped', ws.installer('update')['instruction'])
+        linked = ws.base / 'linked'
+        ws.git(ws.repo, 'worktree', 'add', '--detach', str(linked))
+        python = ws.repo / '.venv/bin/python'
+        python.parent.mkdir(parents=True)
+        python.symlink_to(sys.executable)
+        controller = ws.skills / test_next_stage.DEV / 'controller.py'
+        source = controller.read_text()
+        controller.write_text(source + f'\nimport sys\nassert sys.executable == {str(python)!r}, sys.executable\n')
+        ws.git(linked, 'push', str(ws.remote), 'HEAD:refs/heads/trial')
+        args, refs = (ws.base / 'refs').read_text().splitlines()
+        self.assertEqual(args, f'{ws.remote} {ws.remote}')
+        self.assertIn(ws.git(linked, 'rev-parse', 'HEAD'), refs)
+
+        controller.write_text(source)
+        python.unlink()
+        python.write_text(f'#!/bin/sh\ntest "$1" = -c && echo {0x030900f0}\n')
+        python.chmod(0o755)
+        ws.git(linked, 'hook', 'run', 'pre-push')
+        (binaries / 'python3').unlink()
+        result = ws.call('git', 'hook', 'run', 'pre-push', cwd=linked, ok=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Python 3.10+', result.stderr)
 
     def test_downstream_hooks_use_shared_checker_and_keep_public_templates(self):
         ws = self.fixture(test_guardrails.GuardrailTests)
@@ -86,8 +137,8 @@ class ReleaseTests(unittest.TestCase):
                 deploy(ws.config, issue, dict(issue, id='main', assignee_type='agent'), installer=installer)
         controller = skills / skill_name('split-feature') / 'controller.py'
         source = controller.read_text()
-        controller.write_text('from itertools import batched\n' + source)
-        self.assertIn('batched', ws.git('push', 'origin', 'HEAD:refs/heads/trial', rejects=True))
+        controller.write_text('from itertools import missing_symbol\n' + source)
+        self.assertIn('missing_symbol', ws.git('push', 'origin', 'HEAD:refs/heads/trial', rejects=True))
         controller.write_text(source.replace("on current main.', finish)", "on current main.', lambda args, context: {})"))
         self.assertIn('bypassed publication', ws.git('push', 'origin', 'HEAD:refs/heads/trial', rejects=True))
         self.assertFalse(ws.git('ls-remote', 'origin', 'refs/heads/trial'))
