@@ -92,13 +92,9 @@ def docs_direction(directions):
         if direction.get('type', 'dev') == 'dev' and direction.get('is_docs') is True:
             return name
         names.add(name)
-    if 'docs' not in names:
-        return 'docs'
-    name = 'docs-dev'
-    suffix = 2
+    name, suffix = ('docs' if 'docs' not in names else 'docs-dev'), 2
     while name in names:
-        name = f'docs-dev-{suffix}'
-        suffix += 1
+        name, suffix = f'docs-dev-{suffix}', suffix + 1
     return name
 
 
@@ -145,8 +141,7 @@ def request_config(batch, installed=None, *, index):
     """Resolve one batch item against its MAIN's confirmed settings."""
     config = {key: value for key, value in batch.items() if key not in ('issues', 'resolved')} | batch['issues'][index]
     installed = installed if installed is not None else read_config(config['source'])
-    directions = installed['directions']
-    docs = docs_direction(directions)
+    docs = docs_direction(directions := installed['directions'])
     project = [d['name'] for d in directions if d['name'] != docs]
     name = config.get('direction', project[0] if len(project) == 1 else None)
     selected = next((d for d in directions if d['name'] == name), {})
@@ -161,9 +156,8 @@ def request_config(batch, installed=None, *, index):
         title = re.sub(r'^(?:(?:dev-|rev-|Develop:)\s*)+', '', ' '.join(config.get('title', '').splitlines()).strip())
         prefix = re.fullmatch(r'([a-z]+)(?:\([^()]*\))?:\s*(.*)', title)
         kind, action = prefix.groups() if prefix else ('feat', title)
-        action = action or config.get('name', '').replace('-', ' ')
-        if action:
-            result['title'] = f'{kind}({name}): {action}'
+        if subject := action or config.get('name', '').replace('-', ' '):
+            result['title'] = f'{kind}({name}): {subject}'
         if result['type'] == 'dev' and (profiles := installed.get('review_question_profiles')):
             default = 'simplify' if kind in ('refactor', 'simplify') else 'minimal'
             profile = config.get('review_question_profile', default)
@@ -183,7 +177,11 @@ def request_config(batch, installed=None, *, index):
         scope = str(Path(template).with_name(config['name'])) + '/' if template and config.get('name') else template
         command = ['python3', entry] if entry.endswith('.py') else [entry]
         result.update(experiment=experiment, scope=scope, test_command=shlex.join(command) if entry else '')
-    if result['type'] not in ('dev', 'exp'):
+    elif result['type'] == 'dev':
+        result.pop('sandbox', None)
+        if 'experiment' in result:
+            result['experiment'] = {k: v for k, v in result['experiment'].items() if k != 'sandbox'}
+    else:
         raise ValueError('Direction type must be dev or exp.')
     if selected and result.get('name'):
         result.setdefault('branch', feature_branch(selected, result['name']))
@@ -194,17 +192,19 @@ def delegation_config(installed, batch, source, main_issue_id, dispatch_thread):
     document = {'source': source, 'main_issue_id': main_issue_id,
                 'dispatch_thread': dispatch_thread, 'issues': [dict(item) for item in batch['issues']], 'resolved': []}
     for index, item in enumerate(document['issues']):
-        resolved = request_config(document, installed, index=index)
-        document['resolved'].append(resolved)
+        document['resolved'].append(resolved := request_config(document, installed, index=index))
         if resolved['type'] == 'exp':
             item.update(questions=resolved['questions'], experiment={**EXP_INPUTS, **item.get('experiment', {})})
+        else:
+            item.pop('sandbox', None)
+            if 'experiment' in item:
+                item['experiment'] = resolved['experiment']
         item.update({key: resolved[key] for key in ('direction', 'branch', 'title') if resolved.get(key)})
     return document
 
 
 def feature_config(issue):
-    reference = config_ref(issue, DELEGATION_KEY)
-    if not reference:
+    if not (reference := config_ref(issue, DELEGATION_KEY)):
         raise ValueError('MAIN must link the delegation configuration before development.')
     config = request_config(read_config(reference), index=reference['index'])
     if not config['test_command'].strip():
