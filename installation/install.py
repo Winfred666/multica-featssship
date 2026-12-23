@@ -14,7 +14,7 @@ from role_tools import provision, runtime_path
 
 DUTIES = {'delegator': 'Draft and delegate features with the repository-local featssship skill and receive results. For human-approved experiments, run the MAIN integration handoff on the existing pair.',
           'developer': 'Own only development: implement, test, correct and submit via the selected repository-local workflow. In experiments, answer the addressed development questionnaire when finished; do not run the Reviewer SoP.',
-          'reviewer': 'Own review and completion via the selected repository-local workflow. Return shipping corrections to Developer. For experiments, measure each revision once and report to MAIN. Never integrate or push experiments to main.'}
+          'reviewer': 'Own review and completion via the selected repository-local workflow. Return shipping corrections to Developer. For experiments, diagnose failed checks and report passing submissions to MAIN. Never integrate or push experiments to main.'}
 
 ROLE_DEFAULTS = {
     'developer': {

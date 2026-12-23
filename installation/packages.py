@@ -43,7 +43,7 @@ def build(role, destination, *, name=None):
         from guardrails import POLICY, SOURCE
         (destination / POLICY.parent).mkdir(exist_ok=True)
         shutil.copyfile(SOURCE, destination / POLICY)
-        for filename in ('install.py', 'packages.py', 'role_tools.py', 'guardrails.py', 'stage.py', 'upgrade.py', 'uninstall.py', 'public_score.py'):
+        for filename in ('install.py', 'packages.py', 'role_tools.py', 'guardrails.py', 'stage.py', 'upgrade.py', 'uninstall.py'):
             shutil.copyfile(source / filename, destination / filename)
         if (ROOT.parent / '.git').exists():
             (destination / 'source.json').write_text(json.dumps({'path': str(ROOT.parent)}))
@@ -57,11 +57,10 @@ def build(role, destination, *, name=None):
     elif role == 'feature':
         shutil.copyfile(source / 'integration.py', destination / 'integration.py')
     elif role == 'split-feature':
-        shutil.copyfile(ROOT / 'public_score.py', destination / 'public_score.py')
-        with (destination / 'controller.py').open('a') as controller:
-            controller.write('\nfrom public_score import evaluate\n')
         for filename in ('score.py', 'adoption.py'):
             shutil.copyfile(source / filename, destination / filename)
+    if role in ('installation', 'split-feature'):
+        (destination / 'public_score.py').unlink(missing_ok=True)
     for filename in (*ENGINE_FILES, 'DEBUG.md', 'entry.py', 'commit_report.py', 'installation.json'):
         (destination / filename).unlink(missing_ok=True)
     if role in ('feature', 'split-feature'):

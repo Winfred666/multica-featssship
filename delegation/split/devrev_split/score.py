@@ -1,84 +1,46 @@
-"""Canonical score adapter. Private inputs are local to a dedicated Reviewer UID."""
-import json
-import math
+"""Send the submitted Git blobs to the Reviewer's protected benchmark client."""
 import os
-from pathlib import Path
-import stat
+import shlex
 import subprocess
+import tarfile
 import tempfile
 
-from featssship import cli
 
-POLICIES = Path('/etc/multica-featssship/split')
-
-
-def private_evaluator(binding):
-    # Runtime IDs alone are not isolation. An operator binds runtime accounts to
-    # distinct Unix UIDs in a root-owned policy, outside all issue attachments.
-    if os.name != 'posix' or not hasattr(os, 'getuid'):
-        raise ValueError('Private evaluation requires dedicated Unix runtime accounts.')
-    if binding['test_command'] != 'evaluate.py':
-        raise ValueError('Split direction test_command must name the canonical evaluate.py script.')
-    for path in (POLICIES.parent, POLICIES, POLICIES / (binding['reviewer_id'] + '.json')):
-        info = path.stat()
-        if info.st_uid != 0 or info.st_mode & 0o022 or path.is_symlink():
-            raise ValueError('Evaluation policy must be root-owned and not group/world writable.')
-    policy = json.loads(path.read_text())
-    uid = os.getuid()
-    if (uid == 0 or policy['reviewer_uid'] != uid or policy['developer_uid'] in (0, uid)
-            or policy['developer_id'] != binding['developer_id']):
-        raise ValueError('Reviewer and Developer require distinct, unprivileged Unix accounts.')
-    for role in ('reviewer', 'developer'):
-        agent = cli('agent', 'get', binding[role + '_id'])
-        if agent['runtime_id'] != policy[role + '_runtime_id']:
-            raise ValueError('Runtime/account policy no longer matches the selected agents.')
-    if policy['reviewer_runtime_id'] == policy['developer_runtime_id']:
-        raise ValueError('One shared runtime cannot provide the required Unix account boundary.')
-    directory = Path(policy['evaluators'][binding['direction']]).resolve()
-    info = directory.stat()
-    if info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o700:
-        raise ValueError('Private evaluator directory must be owned by Reviewer with mode 0700.')
-    script = directory / 'evaluate.py'
-    info = script.stat()
-    if script.is_symlink() or info.st_uid != uid or info.st_mode & 0o022:
-        raise ValueError('Private evaluate.py must be Reviewer-owned and not group/world writable.')
-    return script
-
-
-def numeric_score(output):
-    result = json.loads(output)
-    value = result.get('score') if isinstance(result, dict) else None
-    if (not isinstance(result, dict) or set(result) != {'score'} or type(value) not in (int, float)
-            or not math.isfinite(value)):
-        raise ValueError('Canonical evaluator must return only {"score": <finite number>}.')
-    return value
+def export(state, output):
+    """Read raw objects so .gitattributes cannot omit or rewrite the submission."""
+    git = ['git', '--no-replace-objects', '-C', state['worktree']]
+    entries = subprocess.check_output([*git, 'ls-tree', '-rz', state['commit']], stderr=subprocess.DEVNULL)
+    with tarfile.open(fileobj=output, mode='w') as archive, subprocess.Popen(
+            [*git, 'cat-file', '--batch'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as blobs:
+        for entry in entries.split(b'\0')[:-1]:
+            header, name = entry.split(b'\t', 1)
+            mode, kind, oid = header.split()
+            if kind != b'blob':
+                raise ValueError('Expected a committed file.')
+            blobs.stdin.write(oid + b'\n')
+            blobs.stdin.flush()
+            _, _, size = blobs.stdout.readline().split()
+            member = tarfile.TarInfo(os.fsdecode(name))
+            member.mode = int(mode, 8) & 0o777
+            if mode == b'120000':
+                member.type = tarfile.SYMTYPE
+                member.linkname = os.fsdecode(blobs.stdout.read(int(size)))
+            else:
+                member.size = int(size)
+            archive.addfile(member, blobs.stdout)
+            if blobs.stdout.read(1) != b'\n':
+                raise ValueError('Incomplete submission.')
 
 
 def evaluate(context):
-    state, binding = context['state'], context['binding']
-    if state.get('evaluation_attempted'):
-        raise ValueError('Evaluation already attempted. No rerun is permitted; no score is invented after failure.')
     try:
-        script = private_evaluator(binding)
-    except (OSError, KeyError, ValueError):
-        raise ValueError('Private evaluation unavailable. Supply the canonical evaluate.py, real hidden inputs and '
-                         'root-owned runtime/Unix-account policy. See docs/workflow.md#private-evaluation-boundary.') from None
-    # Export exactly the submitted object, not the mutable Developer worktree.
-    with tempfile.TemporaryDirectory(prefix='candidate-', dir=script.parent) as temporary:
-        candidate = Path(temporary) / 'candidate.tar'
-        with candidate.open('wb') as output:
-            subprocess.run(['git', '-C', state['worktree'], 'archive', '--format=tar', state['commit']],
-                           stdout=output, stderr=subprocess.DEVNULL, check=True)
-        state['evaluation_attempted'] = True
-        context['save_state']()
-        # Trusted evaluator owns any execution sandbox for candidate code. Never
-        # execute candidate code with Reviewer privileges or hidden files mounted.
-        result = subprocess.run(['python3', str(script), '--candidate', str(candidate)],
-                                cwd=script.parent, text=True, capture_output=True)
-        if result.returncode:
-            raise ValueError('Canonical evaluation failed. Private stdout/stderr withheld; no rerun permitted.')
-        try:
-            state['score'] = numeric_score(result.stdout)
-        except (ValueError, OverflowError):
-            raise ValueError('Canonical evaluation returned invalid score JSON. Private output withheld; no rerun permitted.') from None
-        context['save_state']()
+        with tempfile.TemporaryFile() as candidate:
+            export(context['state'], candidate)
+            candidate.seek(0)
+            result = subprocess.run(shlex.split(context['binding']['test_command']), cwd='/', stdin=candidate,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except (OSError, ValueError, subprocess.CalledProcessError):
+        raise context['error']('benchmark_setup', 'Cannot submit to the private benchmark.',
+                               'Repair setup and retry measure on this commit without changing rules, data or solution. '
+                               'If blocked, report the benchmark fault and leave review pending.') from None
+    return result.returncode == 0

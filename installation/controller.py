@@ -14,8 +14,8 @@ from upgrade import checkouts, sync
 
 PROMPT = ('Revise the shared featssship-config.json attachment with publish --patch. Objects merge, arrays replace and null removes a field. '
           'Supply the Git URL and each direction’s scope, questions and test_command. The docs DEV direction is included automatically. '
-          'For exp use evaluate.py '
-          'for private evaluation or a trusted public scorer that ends stdout with a JSON object containing only a numeric score field. '
+          'For EXP give only the client command for the existing protected benchmark. It reads a tar stream on stdin '
+          'and exits 0 only on a pass. Keep scripts, data, credentials and diagnostics off the shared runtime. '
           'Optional verify_command reads settings as JSON on stdin and must pass before local hooks are installed. '
           'Set role.id to reuse a live agent or remove it to create one. Reviewer must be distinct from MAIN and Developer. '
           'Use mcp_config: {} to opt out of default tools. Keep secrets and private experiments out of this attachment. '

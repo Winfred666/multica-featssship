@@ -12,29 +12,11 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'installation'), str(ROOT / 'delegation/common'),
                 str(ROOT / 'delegation/split/devrev_split'), str(ROOT / 'delegation/normal/dev-rev')]
-from score import numeric_score, evaluate
 from packages import build
 from featssship import git, request_config
 
 
 class SplitContractTests(unittest.TestCase):
-    def test_score_contract(self):
-        self.assertEqual(numeric_score('{"score": 0}'), 0)
-        for output in ('{"score":true}', '{"score":NaN}', '{"score":Infinity}',
-                       '{"score":1,"hidden":"not public"}', '[]'):
-            with self.assertRaises(ValueError):
-                numeric_score(output)
-        with self.assertRaisesRegex(ValueError, 'already attempted'):
-            evaluate({'state': {'evaluation_attempted': True}, 'binding': {}})
-
-    def test_missing_private_policy_does_not_attempt_or_expose_inputs(self):
-        context = {'state': {}, 'binding': {}}
-        with patch('score.private_evaluator', side_effect=PermissionError('private path/inputs')):
-            with self.assertRaisesRegex(ValueError, 'Private evaluation unavailable') as result:
-                evaluate(context)
-        self.assertNotIn('private path/inputs', str(result.exception))
-        self.assertEqual(context['state'], {})
-
     def test_rebuilt_installer_removes_old_routing_only(self):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / 'installer'
@@ -158,30 +140,23 @@ class ExperimentTests(unittest.TestCase):
         child['metadata']['pipeline'] = 'design.txt'
         with self.assertRaisesRegex(ValueError, 'image'):
             submit(args, context)
-        child['attachments'] = [{'id': 'attached'}]
-        self.actions['run'] = Mock(return_value=json.dumps(dict(content_type='image/png', markdown_url='/attached')))
+        child['attachments'] = [dict(id='attached', issue_id='beta', content_type='image/png', markdown_url='/attached')]
         submit(args, context)
         self.assertEqual(context['state']['visual']['id'], 'attached')
         self.assertNotIn('design.txt', json.dumps(context['state']))
 
-    def test_missing_baseline_and_interrupted_report_reuse_score_and_note(self):
+    def test_interrupted_report_reuses_pass_and_note(self):
         _, args, context = self.variant('resume')
         actions, state, issue = self.actions, context['state'], context['issue']
         state.update(commit='a' * 40, variant='resume', route=args.summary, submission='./resume#comment-answer',
-                     visual=None, score=6, evaluation_attempted=True)
+                     visual=None, passed=True)
         issue.update(status='in_progress', assignee_id='reviewer')
         context.update(agent_id='reviewer', args=SimpleNamespace(thread=None))
         actions['feature_config'] = Mock(return_value=context['binding'])
         actions['evaluate'] = Mock()
         metadata = issue['metadata']
         actions['link_config'] = lambda owner, value, key: metadata.update({key: json.dumps(value)})
-        with self.assertRaisesRegex(ValueError, 'baseline_score'):
-            actions['measure'](None, context)
-        actions['comment'].assert_not_called()
-        metadata['baseline_score'] = 0
         actions['measure'](None, context)
-        with self.assertRaisesRegex(ValueError, 'comparison'):
-            actions['submit'](SimpleNamespace(review='Resume scored 6.'), context)
         review = SimpleNamespace(review='Resume improved from 0 to 6 but took longer.')
         actions['comment'].return_value = {'id': 'posted'}
         update = Mock(side_effect=[TimeoutError('status update failed'), 'in_review'])
@@ -206,26 +181,19 @@ class ExperimentTests(unittest.TestCase):
 
     def test_pinned_variants_measure_before_report_and_retry_once(self):
         actions = self.actions
-        script = self.repo / 'evaluate.py'
-        script.write_text("import sys, tarfile\nwith tarfile.open(sys.argv[2]) as archive:\n"
-                          "    print(archive.extractfile('result').read().decode())\n")
-        with patch('score.private_evaluator', return_value=script) as evaluator:
+        with patch.dict(actions, evaluate=Mock(return_value=True)):
             for name, score in [('first', 7), ('second', 9)]:
                 tree, args, context = self.variant(name, pipeline='flow.txt', baseline_score=4)
                 metadata = context['issue']['metadata']
-                actions['cli'].return_value['metadata']['independent_artifacts'] = json.dumps([name])
-                actions['run'] = Mock(return_value=json.dumps(dict(content_type='image/png', markdown_url='/' + name)))
+                actions['cli'].return_value['attachments'] = [
+                    dict(id=name, issue_id=name, content_type='image/png', markdown_url='/' + name)]
                 (tree / 'flow.txt').write_text('source -> output\n' * 1024)
-                (tree / 'result').write_text(json.dumps({'score': score}))
                 git(tree, 'add', '.')
                 git(tree, 'commit', '-m', context['binding']['title'])
                 head = git(tree, 'rev-parse', 'HEAD')
                 actions['submitted'](args, context)
                 prompt = actions['review'](context)['instruction']
                 self.assertIn(head, prompt)
-                (tree / 'flow.txt').write_text('later pipeline')
-                (tree / 'result').write_text('not the submitted score')
-                git(tree, 'commit', '-am', 'later work')
                 conclusion = f'{name} improved quality from 4 to {score} but ran slower.'
                 review = SimpleNamespace(review=conclusion)
                 with self.assertRaisesRegex(ValueError, 'Measure'):
@@ -237,11 +205,11 @@ class ExperimentTests(unittest.TestCase):
                 actions['measure'](None, context)
                 actions['measure'](None, context)
                 evidence = json.loads(metadata[actions['EVALUATION_KEY']])
-                self.assertEqual((evidence['variant'], evidence['commit'], evidence['score']), (name, head, score))
+                self.assertEqual((evidence['variant'], evidence['commit'], evidence['baseline_score']), (name, head, 4))
                 instruction = actions['report'](context)['instruction']
-                self.assertIn(f'Baseline 4 → candidate {score}', instruction)
+                self.assertIn('Baseline 4', instruction)
                 self.assertIn('What changed?', instruction)
-                for invalid in ('Looks good.', conclusion + '\n\nextra'):
+                for invalid in ('', conclusion + '\n\nextra'):
                     with self.assertRaises(ValueError):
                         actions['submit'](SimpleNamespace(review=invalid), context)
                 if name == 'first':
@@ -263,8 +231,7 @@ class ExperimentTests(unittest.TestCase):
                 actions['cli'].return_value = [dict(id='posted', parent_id=thread, content=note)]
                 actions['submit'](review, context)
                 actions['submit'](review, context)
-                actions['run'].assert_called_once_with('multica', 'attachment', 'get', name)
-        self.assertEqual(evaluator.call_count, 2)
+            self.assertEqual(actions['evaluate'].call_count, 2)
         self.assertEqual(actions['comment'].call_count, 2)
         self.assertEqual(git(self.repo, 'rev-parse', 'main'), self.base)
         self.assertFalse(any(call.args[1] in ('merge', 'push', 'rebase') for call in actions['git'].call_args_list))

@@ -1,6 +1,4 @@
 """Reviewer measures a candidate. Only MAIN can publish a human-approved result."""
-import json
-import re
 import shlex
 from pathlib import Path
 
@@ -9,7 +7,7 @@ from featssship import (DELEGATION_KEY, bind_direction, check_feature_diff, chec
 from adoption import EVALUATION_KEY, finish
 from shipping import approval_options, require_replay
 from thread import deliver_handoff as artifacts, handoff_on_save, require_member_answer
-from score import evaluate, numeric_score
+from score import evaluate
 from sop import Completed, Option, Parameter, State, Workflow
 
 DEVELOPER_REPLY_GUIDANCE = (
@@ -27,6 +25,8 @@ def observed(context):
     binding = feature_config(issue)
     if binding['type'] != 'exp' or issue['assignee_id'] != binding['reviewer_id']:
         raise ValueError('Use the assigned Reviewer experiment issue.')
+    if binding['developer_id'] == binding['reviewer_id']:
+        raise ValueError('Choose a Developer distinct from the Reviewer.')
     if state.get('status') == 'integration':
         main = cli('issue', 'get', binding['main_issue_id'])
         if (context['native_issue_id'] != main['id'] or
@@ -189,51 +189,53 @@ def review(context):
     details = [state['variant'] + ' @ ' + state['commit'], state['route']]
     if state['visual']:
         details.append(state['visual']['url'])
-    return {'instruction': '\n'.join([*details, *context['binding']['questions'],
-            'Inspect the pinned candidate without editing. Run measure before writing your conclusion.'])}
+    details.extend(context['binding']['questions'])
+    if state.get('passed') is False:
+        details.append('EXP command failed. Inspect the protected benchmark logs. Fix setup and retry measure on this '
+                       'commit without changing the rules, data or solution. If blocked, report the benchmark fault '
+                       'and leave review pending. For an invalid submission or missed competition target, use '
+                       'rework --finding with a public reason. Never disclose private inputs or logs.')
+    else:
+        details.append('Inspect the pinned candidate without editing. Run measure. Only exit 0 passes.')
+    return {'instruction': '\n'.join(details)}
 
 
 def measure(args, context):
     """```dot
-    digraph measure { policy -> evaluate_once -> save_evidence; }
+    digraph measure { pinned_archive -> test_command -> save_pass; test_command -> diagnose_failure; }
     ```"""
     state = context['state']
+    if not state.get('passed'):
+        state['passed'] = evaluate(context)
+        if not state['passed']:
+            return {'phase': 'review'}
+        context['save_state']()
+    evidence = {key: state[key] for key in ('variant', 'base', 'commit', 'route', 'submission', 'visual', 'passed')}
     settings = context['binding'].get('experiment', {})
     baseline = context['issue']['metadata'].get('baseline_score', settings.get('baseline_score'))
-    if baseline is None:
-        raise ValueError('Supply a measured baseline_score on the Reviewer issue before reporting.')
-    state['baseline_score'] = numeric_score(json.dumps({'score': baseline}))
-    if 'score' not in state:
-        evaluate(context)
-    evidence = {key: state[key] for key in ('variant', 'base', 'commit', 'route', 'submission',
-                                            'visual', 'score', 'baseline_score')}
+    if baseline is not None:
+        state['baseline_score'] = evidence['baseline_score'] = baseline
     link_config(context['issue_id'], evidence, EVALUATION_KEY)
-    return {}
-
-
-def comparison(state):
-    return f"Baseline {state['baseline_score']} → candidate {state['score']}"
+    return {'phase': 'report'}
 
 
 def report(context):
     state = context['state']
-    return {'instruction': '\n'.join([state['variant'] + ' @ ' + state['commit'], comparison(state), state['route'],
+    details = [state['variant'] + ' @ ' + state['commit'], state['route']]
+    if 'baseline_score' in state:
+        details.append(f"Baseline {state['baseline_score']}")
+    return {'instruction': '\n'.join([*details,
             *context['binding']['questions'], 'Answer the questions in one self-contained, conclusion-first paragraph. '
-            'Name the variant, strongest measured baseline-to-candidate comparison and material tradeoff. '
-            'Use the measured values; disclose missing evidence rather than inventing it. Do not repeat the route.'])}
+            'Use the protected results to give the strongest measured comparison and material tradeoff. '
+            'Disclose missing evidence. Omit private inputs, raw output and the Developer route.'])}
 
 
 def delivery(conclusion, context):
     state = context['state']
     evidence = config_ref(context['issue'], EVALUATION_KEY)
-    if not evidence or any(evidence[key] != state[key] for key in ('commit', 'variant', 'score')):
+    if not evidence or not evidence.get('passed') or any(evidence[key] != state[key] for key in ('commit', 'variant')):
         raise ValueError('Measure this candidate before reporting.')
-    if 'baseline_score' not in evidence:
-        raise ValueError('A measured baseline_score is required before reporting.')
     paragraph(conclusion)
-    numbers = [float(value) for value in re.findall(r'(?<![\w.])-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?', conclusion)]
-    if any(evidence[key] not in numbers for key in ('score', 'baseline_score')):
-        raise ValueError('Include the measured comparison: ' + comparison(evidence))
     reviewer = context['issue'].get('identifier') or context['issue_id']
     links = [f"[candidate {evidence['commit'][:12]}](./{reviewer})"]
     if evidence['visual']:
@@ -279,10 +281,15 @@ def human(context):
 
 def decide(args, context):
     """```dot
-    digraph decide { member -> approve -> MAIN; member -> rework -> Developer; member -> cancel -> release; }
+    digraph decide { failed_review -> rework; member -> approve -> MAIN; member -> rework -> Developer;
+        member -> cancel -> release; }
     ```"""
     state, binding = context['state'], context['binding']
-    require_member_answer(context, state)
+    if context['phase'] == 'review':
+        if args.event != 'rework' or state.get('passed') is not False:
+            raise ValueError('Only return a failed submission for rework after measurement.')
+    else:
+        require_member_answer(context, state)
     if args.event == 'approve':
         return handoff_on_save(context, binding['delegator_id'],
                                f"Publish approved variant {state['variant']} at `{state['commit']}` on this issue pair.",
@@ -291,15 +298,17 @@ def decide(args, context):
         pair_status(context, 'in_progress')
         state['previous_commit'] = state.pop('commit')
         state['finding'] = args.finding
-        for key in ('score', 'evaluation_attempted', 'baseline_score', 'delivered', 'publishing',
-                    'submission', 'route', 'visual'):
+        for key in ('passed', 'baseline_score', 'delivered', 'publishing', 'submission', 'route', 'visual'):
             state.pop(key, None)
         return {'this_round_reply_guidance': 'End this turn silently.'}
     return finish(args, context)
 
 
 workflow = Workflow(
-    State('ready', 'Prepare one Developer experiment child.', initial=True, precheck=observed, owner=reviewer),
+    State('ready', 'Use the configured test_command to submit a tar stream on stdin to the protected benchmark. '
+          'Keep the fixed script, data and diagnostics on the benchmark side, inaccessible to Developer. '
+          'If that access boundary is unavailable, report the setup fault. Otherwise prepare one Developer child.',
+          initial=True, precheck=observed, owner=reviewer),
     Option('prepare', 'Address development to Developer.', prepare),
     State('develop', DEVELOPER_REPLY_GUIDANCE, precheck=observed, owner=developer),
     Option('candidate_ready', 'Submit the committed candidate and public route.', submitted,
@@ -308,9 +317,9 @@ workflow = Workflow(
                    Parameter('--visual-attachment', 'Disambiguate linked image', required=False))),
     State('review', 'Inspect the pinned variant.', precheck=observed, owner=reviewer,
           view=review, preview='Inspect {variant}, its route and questions before measurement.'),
-    Option('measure', 'Evaluate the pinned candidate once.', measure),
+    Option('measure', 'Run the Reviewer command on the pinned candidate.', measure),
     State('report', 'Write the measured conclusion.', precheck=observed, owner=reviewer,
-          view=report, preview='Compare {baseline_score} to {score} and explain the tradeoff.'),
+          view=report, preview='Explain the measured comparison and tradeoff.'),
     Option('submit', 'Send the conclusion and original route to MAIN.', submit,
            params=(Parameter('--review', 'One conclusion-first measured comparison and tradeoff paragraph'),)),
     State('manual_approve', 'Adopt this experiment?', precheck=observed, owner=human),
@@ -319,7 +328,8 @@ workflow = Workflow(
           precheck=observed),
     Option('integrate', 'Publish and verify the approved candidate on current main.', finish),
     edges=(('ready', 'prepare'), ('prepare', 'develop'), ('develop', 'candidate_ready'), ('candidate_ready', 'review'),
-           ('review', 'measure'), ('measure', 'report'), ('report', 'submit'), ('submit', 'manual_approve'),
+           ('review', 'measure'), ('measure', 'review'), ('review', 'rework'), ('measure', 'report'),
+           ('report', 'submit'), ('submit', 'manual_approve'),
            ('manual_approve', 'approve'), ('approve', 'integration'), ('integration', 'integrate'),
            ('integrate', Workflow.FINISHED), ('manual_approve', 'rework'), ('rework', 'develop'),
            ('manual_approve', 'cancel'), ('cancel', Workflow.FINISHED)),

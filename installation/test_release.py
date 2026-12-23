@@ -104,14 +104,14 @@ class ReleaseTests(unittest.TestCase):
         ws.git('add', '.env.example')
         self.assertIn('credentials', ws.git('hook', 'run', 'pre-commit', rejects=True))
 
-    def test_update_keeps_verification_and_public_scoring(self):
+    def test_update_keeps_verification_and_reviewer_command(self):
         ws = self.fixture(test_next_stage.NextStageTests)
         verify = ws.base / 'verify.py'
         verify.write_text("import json, sys\nsettings = json.load(sys.stdin)\n"
                           "with open('../verified', 'a') as log: print(settings['main_issue_id'], file=log)\n")
         config = dict(ws.read_answers(), verify_command='python3 ../verify.py')
         config['directions'].append(dict(name='grid', type='exp', branch_prefix='feat/grid', scope='.', questions=['Improved?'],
-                                         test_command='make grid', experiment={'baseline_score': 1}))
+                                         test_command='check-grid'))
         ws.write_answers(config)
         ws.install()
         self.assertEqual(ws.read_answers()['directions'][:-1], config['directions'])
@@ -138,16 +138,19 @@ class ReleaseTests(unittest.TestCase):
         db = ws.db()
         state = config_ref(db['issues'][exp['id']], 'sop.' + skill)
         tree = Path(state['worktree'])
-        make = tree / 'Makefile'
-        make.write_text('grid:\n\t@echo \'{"score": 8}\'\n')
-        ws.git(tree, 'add', 'Makefile')
+        (tree / 'result').write_text('8')
+        ws.git(tree, 'add', 'result')
         ws.git(tree, 'commit', '-m', db['issues'][state['developer_issue_id']]['title'].removeprefix('dev-'))
         command, reply = ws.batch_callback(skill, actor, 'candidate_ready', 'agent')
         ws.call(*command, env=reply)
-        make.write_text('grid:\n\tfalse\n')
+        missing = ws.call(*exp_run, 'measure', env=actor, ok=False)
+        self.assertEqual(json.loads(missing.stdout)['error']['code'], 'benchmark_setup')
+        client = ws.base / 'bin/check-grid'
+        client.write_text('#!/bin/sh\ntar -tf - result\n')
+        client.chmod(0o755)
         ws.call(*exp_run, 'measure', env=actor)
         state = config_ref(ws.db()['issues'][exp['id']], 'sop.' + skill)
-        self.assertEqual(state['score'], 8)
+        self.assertEqual(state['status'], 'report')
 
 
 if __name__ == '__main__':

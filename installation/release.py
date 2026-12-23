@@ -35,7 +35,7 @@ PATHS = {
     ),
     'split-feature': (
         'ready prepare develop candidate_ready review measure report submit manual_approve approve integration integrate FINISHED',
-        'manual_approve rework develop', 'manual_approve cancel FINISHED',
+        'measure review rework', 'manual_approve rework develop', 'manual_approve cancel FINISHED',
     ),
 }
 
