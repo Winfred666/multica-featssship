@@ -15,7 +15,7 @@ from role_tools import provision, runtime_path
 
 DUTIES = {'delegator': 'Draft and delegate features with the repository-local featssship skill and receive results. For human-approved experiments, run the MAIN integration handoff on the existing pair.',
           'developer': 'Own only development: implement, test, correct and submit via the selected repository-local workflow. In experiments, answer the addressed development questionnaire when finished; do not run the Reviewer SoP.',
-          'reviewer': 'Own review and completion via the selected repository-local workflow. Return shipping corrections to Developer. For experiments, diagnose failed checks and report passing submissions to MAIN. Never integrate or push experiments to main.'}
+          'reviewer': 'Own review and completion via the selected repository-local workflow. Return shipping corrections to Developer. For experiments, diagnose failed checks and report passing submissions to MAIN. Never accept tampering as a pass. Never integrate or push experiments to main.'}
 
 ROLE_DEFAULTS = {
     'developer': {
@@ -66,17 +66,17 @@ def validate(config):
     config['directions'] = with_docs(config['directions'])
     names = set()
     for direction in config['directions']:
-        if direction.get('type', 'dev') not in ('dev', 'exp'):
-            raise ValueError('Direction type must be dev or exp.')
         required(direction, 'name')
         if direction.get('type', 'dev') == 'dev':
             required(direction, 'scope')
             required(direction, 'test_command')
+            questions = direction.get('questions')
+            if not isinstance(questions, list) or not questions or any(not isinstance(q, str) or not q.strip() for q in questions):
+                raise ValueError('DEV questions must be a nonempty list of strings.')
+        elif direction['type'] != 'exp':
+            raise ValueError('Direction type must be dev or exp.')
         if 'developer_id' in direction:
             required(direction, 'developer_id')
-        questions = direction.get('questions')
-        if not isinstance(questions, list) or not questions or any(not isinstance(q, str) or not q.strip() for q in questions):
-            raise ValueError('Direction questions must be a nonempty list of strings.')
         direction.setdefault('branch_prefix', 'feat/' + direction['name'])
         feature_branch(direction, 'example')
         if direction['name'] in names:

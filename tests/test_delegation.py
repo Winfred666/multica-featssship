@@ -246,9 +246,7 @@ class DelegationTests(WorkflowFixture):
     def test_split_questionnaire_uses_child_threads_and_direction_developer(self):
         config = self.read_answers()
         direction_developer = str(uuid.uuid4())
-        config['directions'].append({'name': 'base', 'type': 'exp', 'scope': '.',
-                                     'questions': ['Is the variant valid?'], 'test_command': 'evaluate.py',
-                                     'developer_id': direction_developer})
+        config['directions'].append(dict(name='base', type='exp', developer_id=direction_developer))
         self.write_answers(config)
         db = self.db()
         db['agents'][direction_developer] = {'id': direction_developer, 'name': 'Direction Developer',
@@ -264,6 +262,8 @@ class DelegationTests(WorkflowFixture):
         for revision in ('initial', 'edited'):
             draft = json.loads(path.read_text())
             draft['issues'][0]['request'] = revision
+            if revision == 'edited':
+                draft['issues'][1]['questions'][:] = ['Is the variant valid?', 'What changed?']
             path.write_text(json.dumps(draft))
             result = self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', str(path), env=env)
             guidance = json.loads(result.stdout)['instruction']
@@ -362,7 +362,7 @@ class DelegationTests(WorkflowFixture):
         self.assertNotIn('pipeline', saved)
         self.assertNotIn('source -> output', saved)
         self.assertIn('/image', state['output']['instruction'])
-        self.assertIn('Is the variant valid?', state['output']['instruction'])
+        self.assertIn('Is the variant valid?\nWhat changed?', state['output']['instruction'])
 
     def test_retry_before_child_link_and_repeated_completion(self):
         self.install()

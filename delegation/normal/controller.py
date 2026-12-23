@@ -33,7 +33,7 @@ def validate_requests(batch, installed, state):
 def hotpatch(args, context):
     """```dot
     digraph hotpatch { validate [label="Validate one short request and its questions"];
-        dispatch [label="Dispatch once per thread with default review and no manual label"]; validate -> dispatch; }
+        dispatch [label="Dispatch once per thread without a manual label"]; validate -> dispatch; }
     ```"""
     thread = args.thread
     main, row = context['main'], context['patch']
@@ -214,7 +214,7 @@ workflow = Workflow(
     Option('refresh', prompt='Validate and publish the whole offline batch for outer confirmation.', action=refresh,
            this_round_reply_guidance_preview=REPLY_GUIDANCE,
            params=(Parameter('--config-file', 'Path to the complete batch JSON'),)),
-    Option('hotpatch', prompt='Hotpatch one issue with default review questions and no manual label.', action=hotpatch,
+    Option('hotpatch', prompt='Hotpatch one issue without a manual label.', action=hotpatch,
            params=(Parameter('--config-file', 'Single-issue JSON. Add --thread UUID for a separate request.', required=False),)),
     Option('confirm', prompt='confirm', action=dispatch),
     Option('request_changes', prompt='edit', action=request_changes,

@@ -169,7 +169,7 @@ def request_config(batch, installed=None, *, index):
         action = action or config.get('name', '').replace('-', ' ')
         if action:
             result['title'] = f'{kind}({name}): {action}'
-        if profiles := installed.get('review_question_profiles'):
+        if result['type'] == 'dev' and (profiles := installed.get('review_question_profiles')):
             default = 'simplify' if kind in ('refactor', 'simplify') else 'minimal'
             profile = config.get('review_question_profile', default)
             if profile not in profiles:
@@ -177,6 +177,10 @@ def request_config(batch, installed=None, *, index):
             questions = list(dict.fromkeys([profiles[profile], *result['questions']]))
             result.update(review_question_profile=profile, questions=questions)
     if result['type'] == 'exp':
+        result.pop('review_question_profile', None)
+        result['questions'] = config.get('questions') or [
+            'HARD GATE: Did a clean solution pass the locked test within five submissions without modifying or bypassing it, '
+            'or did all five submissions fail?']
         experiment = {**selected.get('experiment', {}), **EXP_INPUTS, **config.get('experiment', {})}
         entry = experiment['test_entry']
         template = experiment['solution_template']
@@ -198,6 +202,7 @@ def delegation_config(installed, batch, source, main_issue_id, dispatch_thread):
         resolved = request_config(document, installed, index=index)
         document['resolved'].append(resolved)
         if resolved['type'] == 'exp':
+            item['questions'] = resolved['questions']
             item['experiment'] = {**EXP_INPUTS, **item.get('experiment', {})}
         for key in ('direction', 'branch', 'title'):
             if resolved.get(key):

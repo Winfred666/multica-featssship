@@ -33,26 +33,24 @@ class BranchNamingTests(unittest.TestCase):
         self.assertEqual(draft['resolved'][0]['questions'], ['Works?'])
         self.assertEqual(delegation_config(installed, draft, {}, 'main', 'thread'), draft)
 
-    def test_experiment_title_uses_resolved_direction_before_role(self):
-        installed = {'directions': [{'name': 'base', 'type': 'exp'}],
-                     'review_question_profiles': {'minimal': 'small?', 'simplify': 'less?'}}
-        for title, kind, question in (('clip curves', 'feat', 'small?'), ('fix: clip curves', 'fix', 'small?'),
-                                      ('dev-refactor(old): clip curves', 'refactor', 'less?'),
-                                      ('Develop: rev-refactor(base): clip curves', 'refactor', 'less?')):
-            with self.subTest(title=title):
-                item = {'name': 'variant', 'title': title}
-                binding = request_config({'issues': [item]}, installed, index=0)
-                self.assertEqual(binding['title'], f'{kind}(base): clip curves')
-                self.assertEqual(binding['questions'], [question])
-
-    def test_installed_review_profile_and_direction(self):
+    def test_direction_types_and_review_questions(self):
         installed = {'review_question_profiles': {'minimal': 'small?', 'simplify': 'less?'},
-                     'directions': [{'name': 'ui', 'prerequisites': ['api'], 'questions': ['works?']}]}
-        item = {'title': 'refactor: reduce', 'questions': ['usable?']}
-        binding = request_config({'issues': [item]}, installed, index=0)
-        self.assertEqual(binding['title'], 'refactor(ui): reduce')
-        self.assertEqual(binding['questions'], ['less?', 'usable?'])
-        self.assertEqual(binding['prerequisites'], ['api'])
+                     'directions': [{'name': 'ui', 'prerequisites': ['api'], 'questions': ['works?']},
+                                    {'name': 'base', 'type': 'exp', 'questions': ['stored?']}]}
+        title = 'Develop: rev-refactor(old): reduce'
+        batch = {'issues': [dict(title=title, direction='ui', questions=['usable?']),
+                            dict(title=title, direction='base', review_question_profile='minimal')]}
+        dev, exp = delegation_config(installed, batch, {}, 'main', 'thread')['resolved']
+        self.assertEqual((dev['type'], dev['title']), ('dev', 'refactor(ui): reduce'))
+        self.assertEqual(dev['questions'], ['less?', 'usable?'])
+        self.assertEqual(dev['prerequisites'], ['api'])
+        self.assertEqual((exp['type'], exp['title']), ('exp', 'refactor(base): reduce'))
+        self.assertNotIn('review_question_profile', exp)
+        self.assertEqual(exp['questions'], ['HARD GATE: Did a clean solution pass the locked test within five submissions '
+                                           'without modifying or bypassing it, or did all five submissions fail?'])
+        installed['directions'][1]['type'] = 'other'
+        with self.assertRaisesRegex(ValueError, 'dev or exp'):
+            request_config(batch, installed, index=1)
 
     def test_direction_developer_precedence(self):
         installed = {'installed_developer_id': 'global', 'directions': [
@@ -91,14 +89,6 @@ class BranchNamingTests(unittest.TestCase):
             installed['manual'] = not manual
             item['manual'] = manual
             self.assertIs(request_config({'issues': [item]}, installed, index=0)['manual'], manual)
-
-    def test_direction_type_selection(self):
-        installed = {'directions': [{'name': 'repair'}, {'name': 'trial', 'type': 'exp'}]}
-        for name, expected in [('repair', 'dev'), ('trial', 'exp')]:
-            self.assertEqual(request_config({'issues': [{'direction': name}]}, installed, index=0)['type'], expected)
-        installed['directions'][1]['type'] = 'other'
-        with self.assertRaisesRegex(ValueError, 'dev or exp'):
-            request_config({'issues': [{'direction': 'trial'}]}, installed, index=0)
 
     def test_configured_short_branch_names(self):
         for prefix in ('feat/frontend', 'fix/cli'):

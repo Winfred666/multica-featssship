@@ -55,7 +55,7 @@ class ExperimentTests(unittest.TestCase):
 
     def variant(self, name, **settings):
         installed = {'installed_reviewer_id': 'reviewer', 'directions': [
-            {'name': 'study', 'type': 'exp', 'questions': ['What changed?'], 'experiment': settings}]}
+            {'name': 'study', 'type': 'exp', 'experiment': settings}]}
         batch = dict(main_issue_id='original-main', dispatch_thread='original-thread', issues=[dict(name=name)])
         binding = request_config(batch, installed, index=0)
         tree = self.repo / '.git/featsship' / name
@@ -208,7 +208,7 @@ class ExperimentTests(unittest.TestCase):
                 self.assertEqual((evidence['variant'], evidence['commit'], evidence['baseline_score']), (name, head, 4))
                 instruction = actions['report'](context)['instruction']
                 self.assertIn('Baseline 4', instruction)
-                self.assertIn('What changed?', instruction)
+                self.assertIn(context['binding']['questions'][0], instruction)
                 for invalid in ('', conclusion + '\n\nextra'):
                     with self.assertRaises(ValueError):
                         actions['submit'](SimpleNamespace(review=invalid), context)

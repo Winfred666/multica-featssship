@@ -95,7 +95,9 @@ def batch_config(batch, context, *, hotpatch=False):
     request, = config['resolved']
     if len(request.get('request', '').split()) > 80:
         raise context['error']('invalid_input', 'Shorten the hotpatch request to 80 words or fewer.')
-    if any(not isinstance(q, str) or len(q.split()) > 30 for q in supplied + request['questions']):
+    if request['type'] == 'exp' and supplied:
+        config['issues'][0]['questions'] = request['questions'] = supplied
+    if request['type'] == 'dev' and any(not isinstance(q, str) or len(q.split()) > 30 for q in supplied + request['questions']):
         raise context['error']('invalid_input', 'Shorten each hotpatch question to 30 words or fewer.')
     if request['developer_id'] == request['reviewer_id']:
         raise context['error']('invalid_input', 'Choose a Developer distinct from the Reviewer.')
@@ -103,9 +105,11 @@ def batch_config(batch, context, *, hotpatch=False):
 
 
 def publish(context, filename, config):
+    for request in config['resolved']:
+        if request['type'] == 'exp' and any(not isinstance(q, str) or not q.strip() for q in request['questions']):
+            raise context['error']('invalid_input', 'EXP questions must be nonblank strings.')
     target = {'issue_id': context['issue_id'], 'filename': filename}
-    comment = write_config(dict(context, state={}), target, config)
-    return comment['attachments'][0]
+    return write_config(dict(context, state={}), target, config)['attachments'][0]
 
 
 def load_batch(context, state):
