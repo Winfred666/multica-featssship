@@ -31,6 +31,8 @@ def evaluate(context):
             result = subprocess.run([*command, solution], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except (OSError, ValueError, RuntimeError):
         raise context['error']('benchmark_setup', 'Cannot submit to the private benchmark.',
-                               'Repair setup and retry measure on this commit without changing rules, data or solution. '
-                               'If blocked, report the benchmark fault and leave review pending.') from None
+                               'If repair is impossible or this was the retry, stop and report the exact setup error. '
+                               'Otherwise attempt one setup repair without changing rules, data or solution and retry '
+                               'measure once on the same commit. Never loop, wait silently, invent scores or disclose '
+                               'private inputs or logs.') from None
     return result.returncode == 0

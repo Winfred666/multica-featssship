@@ -201,12 +201,13 @@ def review(context):
         details.append(state['visual']['url'])
     details.extend(context['binding']['questions'])
     if state.get('passed') is False:
-        details.append('EXP command failed. Inspect the protected benchmark logs. Fix setup and retry measure on this '
-                       'commit without changing the rules, data or solution. If blocked, report the benchmark fault '
-                       'and leave review pending. For an invalid submission or missed competition target, use '
-                       'rework --finding with a public reason. Never disclose private inputs or logs.')
+        details.append('Measurement failed. Check protected logs for a benchmark fault. For a failed candidate, run rework --finding with a public reason this turn. '
+                       'Respect the five-submission limit. Report any block from rework and stop.\nFor setup faults, try one repair and retry measure once on the same commit '
+                       'without changing rules, data or solution. If repair is impossible or the retry fails, stop with the exact setup error. Keep inputs and logs private.')
     else:
-        details.append('Inspect the pinned candidate without editing. Run measure. Only exit 0 passes.')
+        details.append('Human confirmation at outer_decide authorizes private scoring. In every review, run measure (score.py) on the pinned candidate without editing it. '
+                       'Do not ask for scoring approval again or stop at an unmeasured comment. On pass (exit 0 only), continue through report and submit --review this turn.\n'
+                       'On candidate failure, run rework --finding now. Allow one setup repair and retry on this commit. Never loop, wait silently, invent scores or share private inputs or logs.')
     return {'instruction': '\n'.join(details)}
 
 
@@ -235,9 +236,8 @@ def report(context):
     if 'baseline_score' in state:
         details.append(f"Baseline {state['baseline_score']}")
     return {'instruction': '\n'.join([*details,
-            *context['binding']['questions'], 'Answer the questions in one self-contained, conclusion-first paragraph. '
-            'Use the protected results to give the strongest measured comparison and material tradeoff. '
-            'Disclose missing evidence. Omit private inputs, raw output and the Developer route.'])}
+            *context['binding']['questions'], 'Use protected results to answer in one self-contained, conclusion-first paragraph. Give the strongest measured comparison and material tradeoff. '
+            'Disclose gaps. Omit private inputs, logs, raw output and the Developer route. Run submit --review now to send MAIN the scored comparison artifact and manual_approve questionnaire.'])}
 
 
 def delivery(conclusion, context):
