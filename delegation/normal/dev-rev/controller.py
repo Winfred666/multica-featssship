@@ -5,8 +5,8 @@ import re
 
 from featssship import check_repo, check_subject, cli, feature_config, git, test
 from integration import amend, handoff, merge_approved, push, verdict, wake_recovery
-from shipping import (FINAL_DONE, approval_options, diff_report, feature_link, final_note, parent_worktrees,
-                      retained_rebase, shared_repo)
+from shipping import (COMPLETION_EDGES, FINAL_DONE, approval_options, completion_nodes, diff_report, feature_link,
+                      parent_worktrees, retained_rebase, shared_repo)
 from thread import deliver_handoff, handoff_on_save, post, reply_parent
 from sop import Branch, Completed, Option, Parameter, State, Workflow
 
@@ -27,8 +27,7 @@ def owner(role):
 def outer_owner(context):
     binding = context['binding']
     return {'issue_id': binding['main_issue_id'], 'thread': binding['dispatch_thread'],
-            'id': None, 'content': ('/note sub-issue DONE' if context['phase'] == 'done' else
-                                  'Resolve upstream versus incoming feature intent.' if context['phase'] == 'conflict_decide'
+            'id': None, 'content': ('Resolve upstream versus incoming feature intent.' if context['phase'] == 'conflict_decide'
                                   else 'Review passed. Approve integration or return corrections to Developer.')}
 
 
@@ -223,10 +222,6 @@ def recover(args, context):
     return merge_approved(args, context)
 
 
-def done_view(context):
-    return {'instruction': final_note(context) + '\n\nRequest rework only to revise this delivered feature.'}
-
-
 workflow = Workflow(
     State('develop', 'Developer: implement the issue request on MAIN’s feature branch in the current issue folder. '
           'Keep one feature commit; amend corrections, never merge. Continue any retained rebase, then submit. '
@@ -240,11 +235,9 @@ workflow = Workflow(
     State('integration_error', INTEGRATION_PROMPT, precheck=observed, view=integration_view, owner=owner('reviewer'), preview='Reviewer: diagnose integration failure and select recovery or rework.'),
     State('conflict_decide', 'Choose upstream, incoming or custom resolution.', precheck=observed,
           owner=outer_owner, view=conflict_view, preview='MAIN: decide unresolved upstream versus incoming feature intent.'),
-    State('done', 'Feature commit already pushed to the parent branch. Use amend to revise that pushed feature.',
-          precheck=observed, view=done_view, owner=outer_owner, preview='Feature pushed. Request rework only for this feature.'),
-    State('amending', 'Developer: minimal inline replacements within the delivered feature only; reject another feature. '
-          'Verify, then push for automatic replay/publication preserving newer main commits. No fresh review or approval.',
-          precheck=observed, owner=owner('developer')),
+    *completion_nodes(observed, amend, owner('developer'),
+                      'Developer: minimal inline replacements within the delivered feature only; reject another feature. '
+                      'Verify, then push for automatic replay/publication preserving newer main commits. No fresh review or approval.'),
     Option('submit', prompt='Request review. Map the three largest changed paths to behavior summaries in --changes JSON.', action=submit,
            params=(Parameter('--summary', 'Delivered behavior and evidence'),
                    Parameter('--changes', 'JSON object: changed file paths to behavior explanations'),
@@ -263,12 +256,9 @@ workflow = Workflow(
     Option('use_incoming', prompt='Keep incoming', action=choose_conflict),
     Option('custom_resolution', prompt='Custom resolution', action=choose_conflict,
            params=(Parameter('--steer', 'Resolution instructions for Reviewer'),)),
-    Option('amend', prompt='Request rework of the delivered feature.', action=amend,
-           params=(Parameter('--finding', 'Required corrections to the delivered feature'),)),
     Option('push', prompt='Publish the amendment. Map the three largest changed paths to behavior summaries in --changes JSON.', action=push,
            params=(Parameter('--changes', 'JSON object: changed file paths to behavior explanations'),)),
     Branch('approval', 'Child has the manual label?'),
-    Branch('merge_result', 'Publication successful?'),
     edges=(
         ('develop', 'submit'), ('develop', 'cancel'),
         ('submit', 'merge_result'),
@@ -277,15 +267,14 @@ workflow = Workflow(
         ('approval', 'manual_approve'), ('approval', 'final_approve'),
         ('manual_approve', 'final_approve'), ('manual_approve', 'rework'), ('manual_approve', 'cancel'),
         ('final_approve', 'merge_result'),
-        ('merge_result', 'integration_error'), ('merge_result', 'done'), ('merge_result', 'review'),
+        ('merge_result', 'integration_error'), ('merge_result', 'review'),
         ('integration_error', 'environment_repaired'), ('integration_error', 'rework'),
         ('integration_error', 'report_conflict'), ('report_conflict', 'conflict_decide'),
         ('conflict_decide', 'use_upstream'), ('conflict_decide', 'use_incoming'), ('conflict_decide', 'custom_resolution'),
         ('use_upstream', 'integration_error'), ('use_incoming', 'integration_error'), ('custom_resolution', 'integration_error'),
         ('environment_repaired', 'merge_result'),
         ('rework', 'develop'), ('cancel', Workflow.FINISHED),
-        ('done', 'amend'), ('amend', 'amending'),
-        ('amending', 'push'), ('push', 'merge_result'),
+        *COMPLETION_EDGES, ('push', 'merge_result'),
     ),
     params=(Parameter('--thread', 'Original child thread (optional)', required=False),),
 )

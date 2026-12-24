@@ -15,6 +15,7 @@ sys.path[:0] = [str(FEATURE.parents[2] / 'installation'), str(FEATURE)]
 from featssship import git as call
 
 with patch.dict(sys.modules, sop=Mock()):
+    from shipping import final_note
     controller = runpy.run_path(str(FEATURE / 'controller.py'))
 sop = controller['push'].__globals__
 
@@ -56,11 +57,12 @@ class AmendmentTest(unittest.TestCase):
                             call(other, 'commit', '-m', 'newer work')
                             call(other, 'push', 'origin', 'main')
                         return call(repo, *args)
-                    context = {'phase': 'amending', 'binding': {'parent_branch': 'main', 'test_command': 'true',
+                    context = {'phase': 'amending', 'agent_id': 'developer', 'binding': {'developer_id': 'developer',
+                               'parent_branch': 'main', 'test_command': 'true',
                                'repository': str(root / 'origin.git')}, 'state': {'integrated': base}}
                     with chdir(feature), patch.dict(sop, git=racing_git, shared_repo=lambda c: feature,
                             wake_recovery=lambda c: {'phase': 'integration_error'},
-                            finish=lambda c, commit: {'commit': commit, 'note': controller['final_note'](c)}):
+                            finish=lambda c, commit: {'commit': commit, 'note': final_note(c)}):
                         result = sop['push'](SimpleNamespace(changes=json.dumps({'b': 'Updates the delivered value.'})), context)
                         if conflict:
                             self.assertEqual(result['phase'], 'integration_error')

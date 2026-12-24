@@ -33,7 +33,7 @@ class SplitContractTests(unittest.TestCase):
 
 
 def split_controller():
-    with patch.dict(sys.modules, sop=Mock()):
+    with patch.dict(sys.modules, sop=Mock()), patch('featssship.cli'):
         module = runpy.run_path(str(ROOT / 'delegation/split/devrev_split/controller.py'))
     return module['submitted'].__globals__
 
@@ -51,7 +51,7 @@ class ExperimentTests(unittest.TestCase):
         git(self.repo, 'commit', '--allow-empty', '-m', 'baseline')
         self.base = git(self.repo, 'rev-parse', 'HEAD')
         self.actions = split_controller()
-        self.actions.update(cli=Mock(), comment=Mock(), git=Mock(wraps=git))
+        self.actions.update(comment=Mock(), git=Mock(wraps=git))
 
     def variant(self, name, **settings):
         installed = {'installed_reviewer_id': 'reviewer', 'directions': [

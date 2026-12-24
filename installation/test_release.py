@@ -33,7 +33,7 @@ class ReleaseTests(unittest.TestCase):
                 ('split-feature', '        require_member_answer(context, state)', '        pass'),
                 ('split-feature', "('rework', 'develop')", "('rework', 'integration')"),
                 ('split-feature', "('cancel', Workflow.FINISHED)", "('cancel', 'develop')"),
-                ('split-feature', "('integrate', Workflow.FINISHED)", "('integrate', 'integration')"),
+                ('split-feature', "('integrate', 'merge_result')", "('integrate', Workflow.FINISHED)"),
                 ('split-feature', "upstream = fetch()\n        git(repo, 'merge-base'", "upstream = commit\n        git(repo, 'merge-base'"),
                 ('feature', "('approve', 'approval')", "('approve', 'final_approve')"),
                 ('feature', 'if manual_required(context) else', 'if False else'),

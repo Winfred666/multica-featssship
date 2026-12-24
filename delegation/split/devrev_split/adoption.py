@@ -10,9 +10,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.request import Request, urlopen
 
-from featssship import DELEGATION_KEY, cli, config_ref, feature_config, git, link_config
+from featssship import DELEGATION_KEY, check_feature_diff, cli, config_ref, feature_config, git, link_config
 from project_python import main_root, runtime
-from thread import dispatch_lock
+from score import evaluate
+from thread import dispatch_lock, handoff_on_save, require_member_answer
 
 EVALUATION_KEY = 'featssship.experiment_evaluation'
 
@@ -56,6 +57,58 @@ def reserve(context):
             if other.get('approved_module') == module and (row['status'] != 'cancelled' or other.get('integrated')):
                 raise ValueError(f"EXP module {module} already has an approved variant on this MAIN.")
         link_config(issue['id'], dict(evidence, approved_module=module), EVALUATION_KEY)
+
+
+def pair_status(context, status):
+    for issue_id in (context['state']['developer_issue_id'], context['issue_id']):
+        cli('issue', 'update', issue_id, '--status', status, '--no-start')
+
+
+def request_integration(context):
+    state, binding = context['state'], context['binding']
+    return handoff_on_save(context, binding['delegator_id'],
+                           f"Publish approved variant {state['variant']} at `{state['commit']}` on this issue pair.",
+                           issue_id=binding['main_issue_id'], parent=binding['dispatch_thread'])
+
+
+def amend(args, context):
+    from shipping import reopen
+
+    state, binding = context['state'], context['binding']
+    require_member_answer(context, state)
+    tree = reopen(context, state['developer_issue_id'])
+    state.pop('closing', None)
+    state['worktree'] = str(tree)
+    pair_status(context, 'in_progress')
+    return handoff_on_save(context, binding['reviewer_id'],
+                           f"Amend {tree / binding['scope']}: {args.finding}", parent=state['review_thread'])
+
+
+def push(args, context):
+    """```dot
+    digraph push { Reviewer -> committed_amendment -> scorer -> MAIN; scorer -> amending [label="failed"]; }
+    ```"""
+    import shipping
+
+    state, binding = context['state'], context['binding']
+    base = state['integrated']
+    evidence = config_ref(context['issue'], EVALUATION_KEY)
+    with ExitStack() as cleanup:
+        cleanup.callback(os.chdir, Path.cwd())
+        tree = shipping.shared_repo(dict(context, issue_id=state['developer_issue_id']))
+        draft = git(tree, 'rev-parse', 'HEAD')
+        if not check_feature_diff(tree, binding, base, draft):
+            raise ValueError('Commit the amendment in the delivered variant folder.')
+        commit = shipping.amended_commit(tree, base, draft)
+    revision = dict(base=base, commit=commit)
+    if not evaluate(dict(context, state={**state, **revision})):
+        raise ValueError('The amended variant failed scoring. Correct it and retry push.')
+    evidence.pop('integrated', None)
+    link_config(context['issue_id'], {**evidence, **revision}, EVALUATION_KEY)
+    pair_status(context, 'in_review')
+    state.update(revision)
+    state.pop('integrated')
+    return request_integration(context)
 
 
 def prepare_hook(repo, directory, context, module):
@@ -164,15 +217,13 @@ def finish(args, context):
         close_reviewer -> release_and_close_developer; }
     ```"""
     import shipping
-    from sop import FINISHED
 
     state, cwd = context['state'], Path.cwd()
-    done = {'phase': FINISHED, 'this_round_reply_guidance': 'End this turn silently.'}
     child = cli('issue', 'get', state['developer_issue_id'])
     status = 'done' if args.event == 'integrate' else 'cancelled'
     if state.get('closing') == status and not Path(state['worktree']).exists():
         cli('issue', 'status', child['id'], status)
-        return done
+        return shipping.completion_result(status == 'cancelled')
     delivery = {**context, 'issue_id': child['id'], 'issue': child}
     try:
         tree = shipping.shared_repo(delivery)
@@ -197,6 +248,7 @@ def finish(args, context):
                 del evidence['approved_module']
                 link_config(context['issue_id'], evidence, EVALUATION_KEY)
                 return {'phase': 'manual_approve', 'instruction': f'The Reviewer moved to {module}. Approve for this module?'}
+            state['integrated'] = commit
             link_config(context['issue_id'], {**evidence, 'integrated': commit}, EVALUATION_KEY)
             cancel_competitors(context, approved)
         else:
@@ -204,10 +256,9 @@ def finish(args, context):
         cli('issue', 'update', context['issue_id'], '--status', status, '--no-start')
         state['closing'] = status
         context['save_state']()
-        shipping.finish(delivery, integrated=commit)
+        return shipping.finish(delivery, integrated=commit)
     finally:
         os.chdir(cwd)
-    return done
 
 
 if __name__ == '__main__':

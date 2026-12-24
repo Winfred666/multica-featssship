@@ -19,7 +19,7 @@ from test_workflow import MULTICA, WorkflowFixture
 class PackagedApprovalTests(WorkflowFixture):
     def test_dev_retry_after_checkpoint_write_failure(self):
         self.install()
-        main, _, name, env, path = self.start_batch([dict(name='repair', request='Repair message.', manual=False)])
+        main, thread, name, env, path = self.start_batch([dict(name='repair', request='Repair message.', manual=False)])
         self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', path, env=env)
         self.confirm(name, env)
         child, = [row for row in self.db()['issues'].values() if row.get('parent_issue_id') == main['id']]
@@ -49,6 +49,21 @@ class PackagedApprovalTests(WorkflowFixture):
         self.assertEqual(git(self.repo, 'rev-parse', 'main'), git(self.remote, 'rev-parse', 'main'))
         self.assertEqual(git(self.remote, 'rev-parse', 'main^'), upstream)
         self.assertEqual(git(self.remote, 'show', 'main:message.txt'), 'shipped')
+
+        done = config_ref(self.db()['issues'][child['id']], 'sop.' + skill)
+        finding = 'Correct the shipped message.'
+        command, actor = self.batch_callback(skill, env, 'amend', finding=finding)
+        self.call(*command, cwd=done['workdir'], env=actor)
+        db = self.db()
+        self.assertEqual(db['issues'][child['id']]['assignee_id'], child['assignee_id'])
+        self.assertTrue(any(row['issue_id'] == main['id'] and row['parent_id'] == thread and finding in row['content']
+                            for row in db['comments']))
+        self.assertIn('Developer', step('push', '--changes', '{}', ok=False)['error']['message'])
+        env['MULTICA_AGENT_ID'] = child['assignee_id']
+        (tree / 'message.txt').write_text('corrected\n')
+        self.call('git', 'commit', '--amend', '-a', '--no-edit', cwd=tree)
+        self.assertEqual(step('push', '--changes', '{"message.txt":"Correct the message."}')['status'], 'done')
+        self.assertEqual(git(self.remote, 'show', 'main:message.txt'), 'corrected')
 
 
 class ApprovedIntegrationTests(unittest.TestCase):

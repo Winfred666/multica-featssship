@@ -1,11 +1,13 @@
 """Review, integrate or amend a normal feature."""
 import json
 import os
+import shutil
 from pathlib import Path
 
-from featssship import bind_direction, check_repo, cli, git, has_manual, test
-from shipping import (FINAL_DONE, advance_parent, diff_report, feature_link, feature_repo, finish, integrate_approved,
-                      replay_tree, require_replay, retained_rebase, shared_repo, verify_approved_revision)
+from featssship import check_repo, cli, git, has_manual, test
+from shipping import (FINAL_DONE, advance_parent, amended_commit, diff_report, feature_link, feature_repo, finish,
+                      integrate_approved, reopen, replay_tree, require_replay, retained_rebase, shared_repo,
+                      verify_approved_revision)
 from thread import handoff_on_save
 
 
@@ -182,18 +184,13 @@ def merge_approved(args, context):
     return result
 
 
-def checkout(context, common, commit):
-    repo = common / 'featsship' / context['issue_id']
-    git(common, 'worktree', 'add', '-b', context['binding']['branch'], str(repo), commit)
-    bind_direction(repo, context['binding'])
-    os.chdir(repo)
-
-
 def amend(args, context):
-    repo = Path.cwd()
-    check_repo(repo, context['binding'])
-    common = Path(git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'))
-    checkout(context, common, context['state']['integrated'])
+    repo = reopen(context, context['issue_id'])
+    skill = context['sop_dir']
+    target = repo / '.agents/skills' / skill.name
+    if not target.exists():
+        shutil.copytree(skill, target, ignore=shutil.ignore_patterns('.state', '__pycache__', '.errors'))
+    os.chdir(repo)
     cli('issue', 'status', context['issue_id'], 'in_progress')
     return handoff_on_save(context, context['binding']['developer_id'], 'Amend the delivered feature: ' + args.finding)
 
@@ -201,6 +198,8 @@ def amend(args, context):
 def push(args, context):
     repo, binding, state = Path.cwd(), context['binding'], context['state']
     if context['phase'] == 'amending':
+        if context['agent_id'] != binding['developer_id']:
+            raise ValueError('Only Developer can submit the amendment.')
         state['changes'] = json.loads(args.changes)
     try:
         check_repo(repo, binding)
@@ -212,9 +211,7 @@ def push(args, context):
             diff_report(repo, binding, state['integrated'], state['changes'])
             state.update(amend_draft=commit, feature=feature_link(repo, binding, commit))
             base = state['integrated']
-            commit = git(repo, 'commit-tree', commit + '^{tree}', '-p', base,
-                         '-m', git(repo, 'log', '-1', '--format=%s', commit))
-            git(repo, 'reset', '--keep', commit)
+            amended_commit(repo, base, commit)
             state['amend_base'] = base
         ref = 'refs/heads/' + binding['parent_branch']
         while True:

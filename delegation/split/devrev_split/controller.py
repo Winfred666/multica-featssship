@@ -5,9 +5,9 @@ from pathlib import Path
 
 from featssship import (DELEGATION_KEY, bind_direction, check_feature_diff, check_main, check_repo, check_subject,
                        clean, cli, comment, config_ref, feature_config, git, index_worktree, link_config, mention, repo_root)
-from adoption import EVALUATION_KEY, finish, locked_issue, reserve
+from adoption import EVALUATION_KEY, amend, finish, locked_issue, pair_status, push, request_integration, reserve
 from exp_layout import public_checks
-from shipping import approval_options, require_replay
+from shipping import COMPLETION_EDGES, approval_options, completion_nodes, require_replay
 from thread import deliver_handoff as artifacts, handoff_on_save, require_member_answer
 from score import evaluate
 from sop import Completed, Option, Parameter, State, Workflow
@@ -277,11 +277,6 @@ def submit(args, context):
     return {'this_round_reply_guidance': 'End this turn silently.'}
 
 
-def pair_status(context, status):
-    for issue_id in (context['state']['developer_issue_id'], context['issue_id']):
-        cli('issue', 'update', issue_id, '--status', status, '--no-start')
-
-
 def human(context):
     binding, state = context['binding'], context['state']
     report = f"./{binding['main_issue_id']}#comment-{state['delivered']}"
@@ -294,7 +289,7 @@ def decide(args, context):
     digraph decide { failed_review -> rework; member -> approve -> reserve -> MAIN; member -> rework -> Developer;
         member -> cancel -> release; }
     ```"""
-    state, binding = context['state'], context['binding']
+    state = context['state']
     if context['phase'] == 'review':
         if args.event != 'rework' or state.get('passed') is not False:
             raise ValueError('Only return a failed submission for rework after measurement.')
@@ -302,9 +297,7 @@ def decide(args, context):
         require_member_answer(context, state)
     if args.event == 'approve':
         reserve(context)
-        return handoff_on_save(context, binding['delegator_id'],
-                               f"Publish approved variant {state['variant']} at `{state['commit']}` on this issue pair.",
-                               issue_id=binding['main_issue_id'], parent=binding['dispatch_thread'])
+        return request_integration(context)
     if args.event == 'rework':
         pair_status(context, 'in_progress')
         state['previous_commit'] = state.pop('commit')
@@ -339,12 +332,17 @@ workflow = Workflow(
     State('integration', 'MAIN: integrate the approved candidate. Preserve the experiment on failure and retry integrate.',
           precheck=observed),
     Option('integrate', 'Publish and verify the approved candidate on current main.', finish),
+    *completion_nodes(observed, amend, reviewer,
+                      'Reviewer: amend only the delivered variant outside Developer Bubblewrap. Commit the correction. '
+                      'Run push to score it directly and hand publication to MAIN.'),
+    Option('push', 'Score the committed amendment and request MAIN integration.', push),
     edges=(('ready', 'setup_fault'), ('setup_fault', 'ready'), ('ready', 'prepare'), ('prepare', 'develop'),
            ('develop', 'candidate_ready'), ('candidate_ready', 'review'),
            ('review', 'measure'), ('measure', 'review'), ('review', 'rework'), ('measure', 'report'),
            ('report', 'submit'), ('submit', 'manual_approve'),
            ('manual_approve', 'approve'), ('approve', 'integration'), ('integration', 'integrate'),
-           ('integrate', Workflow.FINISHED), ('integrate', 'manual_approve'), ('manual_approve', 'rework'),
+           ('integrate', 'merge_result'), ('merge_result', 'manual_approve'),
+           *COMPLETION_EDGES, ('push', 'integration'), ('manual_approve', 'rework'),
            ('rework', 'develop'), ('manual_approve', 'cancel'), ('cancel', Workflow.FINISHED)),
     params=(Parameter('--thread', 'Reviewer experiment thread from its issue description', required=False),),
 )

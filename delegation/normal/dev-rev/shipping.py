@@ -6,10 +6,11 @@ import re
 import sys
 from time import sleep
 
-from featssship import check_feature_diff, check_repo, clean, cli, comment, git, run
-from sop import Option, Parameter, Workflow
+from featssship import bind_direction, check_feature_diff, check_repo, clean, cli, comment, git, run
+from sop import Branch, Option, Parameter, State, Workflow
 
 FINAL_DONE = 'directly and silently end this turn'
+COMPLETION_EDGES = (('merge_result', 'done'), ('done', 'amend'), ('amend', 'amending'), ('amending', 'push'))
 
 
 def approval_options(approve_name, approve, respond, *, approve_params=()):
@@ -20,6 +21,53 @@ def approval_options(approve_name, approve, respond, *, approve_params=()):
         Option('cancel', 'Cancel', respond,
                params=(Parameter('--reason', 'Concrete cancellation blocker'),)),
     )
+
+
+def done_owner(context):
+    binding = context['binding']
+    return {'issue_id': binding['main_issue_id'], 'thread': binding['dispatch_thread'],
+            'id': None, 'content': '/note sub-issue DONE'}
+
+
+def done_view(context):
+    state = context['state']
+    if context['binding'].get('type') == 'exp':
+        note = f"Published {state['variant']} at `{state['integrated']}`."
+    else:
+        note = final_note(context)
+    return {'instruction': note + '\n\nUse amend only to revise this delivery.'}
+
+
+def completion_nodes(precheck, amend, editor, instructions):
+    return (
+        Branch('merge_result', 'Publication successful?'),
+        State('done', 'Already pushed to the parent branch. Use amend to request corrections.',
+              precheck=precheck, view=done_view, owner=done_owner, preview='Published. Request an amendment only for this delivery.'),
+        Option('amend', 'Request rework of the delivered change.', amend,
+               params=(Parameter('--finding', 'Required corrections to this delivery'),)),
+        State('amending', instructions, precheck=precheck, owner=editor),
+    )
+
+
+def reopen(context, issue_id):
+    """Restore the same issue branch at its verified publication after cleanup."""
+    binding, state = context['binding'], context['state']
+    check_repo(Path.cwd(), binding)
+    common = Path(git(Path.cwd(), 'rev-parse', '--path-format=absolute', '--git-common-dir'))
+    repo = common / 'featsship' / issue_id
+    git(common, 'worktree', 'add', '-b', binding['branch'], str(repo), state['integrated'])
+    bind_direction(repo, binding)
+    return repo
+
+
+def amended_commit(repo, base, draft):
+    """Turn a local commit --amend into a delta from the delivered revision for replay."""
+    if git(repo, 'rev-list', '--parents', '-1', draft).split() == [draft, base]:
+        return draft
+    commit = git(repo, 'commit-tree', draft + '^{tree}', '-p', base,
+                 '-m', git(repo, 'log', '-1', '--format=%s', draft))
+    git(repo, 'reset', '--keep', commit)
+    return commit
 
 
 def feature_repo(context):
@@ -284,5 +332,9 @@ def finish(context, integrated=None):
     cli('issue', 'status', context['issue_id'], 'cancelled' if cancelled else 'done')
     if not cancelled:
         context['pending_delivery_thread'] = binding['dispatch_thread']
+    return completion_result(cancelled)
+
+
+def completion_result(cancelled):
     return {'phase': Workflow.FINISHED if cancelled else 'done',
             'this_round_reply_guidance': FINAL_DONE}

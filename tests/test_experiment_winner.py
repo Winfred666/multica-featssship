@@ -117,7 +117,7 @@ class ExperimentWinnerTests(ExperimentFixture):
         ws.call('git', 'commit', '-am', 'preserve edits', cwd=edit.parent)
         move(gamma, 'ranking')
 
-        self.assertEqual(self.step(*publish, actor=self.main_env)['status'], 'FINISHED')
+        self.assertEqual(self.step(*publish, actor=self.main_env)['status'], 'done')
         self.answer('approve', question=alpha['questionnaire']['que_comment_id'])
         check('alpha', 'cancelled')
         check('beta', 'done')
