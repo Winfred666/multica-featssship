@@ -304,8 +304,5 @@ def deploy(config, issue, root, *, installer=None):
 
 if __name__ == '__main__':
     config, issue, main = json.load(sys.stdin)
-    if 'sandbox' not in config and exp_layout.defaults(config):
-        raise SystemExit('The installed updater cannot save EXP defaults. Include this field in the update patch: '
-                         + json.dumps({'sandbox': config['sandbox']}))
     installer = build('installation', repo_root() / '.agents/skills' / skill_name('installation'))
     deploy(config, issue, main, installer=installer)

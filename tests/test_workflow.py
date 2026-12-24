@@ -240,10 +240,15 @@ class WorkflowFixture(unittest.TestCase):
         (self.repo / entry).write_text(checker)
         (self.repo / template).mkdir(parents=True)
         (self.repo / template / 'score').write_text('0')
-        self.call('git', 'add', entry, template)
+        self.call('git', 'add', template)
         self.call('git', 'commit', '-m', 'Prepare experiment')
         self.call('git', 'push', 'origin', 'main')
         return dict(test_entry=entry, solution_template=template)
+
+    def assert_benchmark_links(self, tree):
+        for name in ('benchmark/data', 'benchmark/scripts/rev', 'benchmark/results/rev'):
+            self.assertTrue((tree / name).is_symlink())
+            self.assertTrue((tree / name).samefile(self.repo / name))
 
     def db(self):
         return json.loads(self.db_path.read_text())

@@ -7,7 +7,6 @@ from urllib.parse import quote
 import uuid
 
 from experiment import validate_experiment
-from exp_layout import public_checks
 from featssship import (DELEGATION_KEY, check_main, cli, config_ref, delegation_config, docs_direction,
                         download_config, git, link_config, read_config)
 
@@ -22,14 +21,12 @@ DRAFT_PROMPT = ('Read <file path>. Edit only issues offline. Use refresh --confi
                 'or hotpatch for one explicitly requested short patch. '
                 'EXP: reuse what fits across variants. If anything is missing or too broad, delegate one reviewed DEV to complete the set: '
                 '(1) small runnable baseline in a task-specific solution/ subdirectory (experiment.solution_template); '
-                '(2) Developer-owned configurable caller in benchmark/scripts/dev/<experiment>/ using benchmark/data/dev/ or read-only benchmark/data/common/; '
-                '(3) committed Reviewer driver under benchmark/scripts/rev/ (experiment.test_entry; '
+                '(2) Developer-owned configurable caller in benchmark/scripts/dev/<experiment>/ using local benchmark/data/dev/ or benchmark/data/common/; '
+                '(3) local Reviewer driver under benchmark/scripts/rev/ (experiment.test_entry; '
                 'argv[1] is the absolute solution directory; exit 0 passes). '
-                'Share the checker and helpers in benchmark/scripts/common/<experiment>/ and public fixtures in benchmark/data/common/. '
-                'MAIN and EXP-DEV use common read-only. Never import from REV in DEV or common. '
-                f'{public_checks()} '
-                'Keep private wiring, inputs and results off shared Git and the Developer runtime. '
-                'Before drafting EXP, MAIN verifies compatibility from commits. Never run private checks. '
+                'Commit shared helpers in benchmark/scripts/common/<experiment>/ and the solution. Never import from REV in DEV or common. '
+                'Keep benchmark data, Reviewer scripts and results local to MAIN. '
+                'Before drafting EXP, MAIN checks the local inputs and driver and the committed template. Never run private checks. '
                 'Supply exact shared module and variant action for exp(<module>): <action>. Live rev-exp titles group variants '
                 'across MAIN batches and directions. One winner per module. '
                 'Route only explicitly requested documentation to DEV direction "<docs direction>". Split mixed requests into separate '

@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import subprocess
 import sys
 
 from featssship import EXP_INPUTS, EXP_SCRIPTS, EXP_SOLUTION, exclude_local, git
@@ -13,23 +14,47 @@ PATHS = {
     'scripts': {'dev': 'benchmark/scripts/dev/', 'common': 'benchmark/scripts/common/', 'rev': EXP_SCRIPTS},
     'results': {'rev': 'benchmark/results/rev/'},
 }
-COMMON = (PATHS['data']['common'], PATHS['scripts']['common'])
+DATA = 'benchmark/data'
+LOCAL = (DATA, EXP_SCRIPTS.rstrip('/'), PATHS['results']['rev'].rstrip('/'))
 POLICY = {
-    'read_only_paths': [PATHS['data']['dev'], PATHS['scripts']['dev'], *COMMON],
+    'type': 'bubblewrap', 'role': 'developer',
+    'read_only_paths': [DATA + '/'],
     'deny_paths': [PATHS[k]['rev'] for k in ('data', 'scripts', 'results')],
 }
-FOLDERS = {Path(p) for p in [PATHS['solution'], *PATHS['data'].values(), *PATHS['scripts'].values()]}
+TRACKED = {Path(name) for name in (EXP_SOLUTION, PATHS['scripts']['dev'], PATHS['scripts']['common'])}
+FOLDERS = TRACKED | {Path(name) for name in (*LOCAL, *PATHS['data'].values())}
 DIRECTORIES = sorted({p for folder in FOLDERS for p in (folder, *folder.parents) if p.parts})
 TEMPLATE = 'featssship.exp.json'
 SUBJECT = 'chore: initialize EXP layout'
 
 
-def sandbox(*sources):
-    for source in sources:
-        policy = source.get('sandbox', POLICY)
-        if policy != POLICY and policy != dict(POLICY, read_only_paths=POLICY['read_only_paths'][:2]):
-            raise ValueError('Keep the EXP Bubblewrap read-only and denied paths.')
-    return {key: paths.copy() for key, paths in POLICY.items()}
+def main_checkout(worktree):
+    return Path(git(worktree, 'rev-parse', '--path-format=absolute', '--git-common-dir')).parent
+
+
+def link_benchmarks(worktree, destination=None):
+    """Share MAIN's ignored directories with a branch or a measurement directory."""
+    main = main_checkout(worktree)
+    for name in LOCAL:
+        source, target = main / name, (destination or worktree) / name
+        if not source.is_dir() or target.resolve() == source:
+            continue
+        if subprocess.run(['git', 'check-ignore', '-q', '--', name], cwd=main).returncode == 0:
+            if target.exists() or target.is_symlink():
+                raise ValueError(f'Preserve the existing {target} before linking MAIN’s benchmarks.')
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.symlink_to(source, target_is_directory=True)
+
+
+def driver_command(path):
+    if path.is_file() and not path.is_symlink():
+        if path.suffix == '.py':
+            return ['python3', path]
+        with path.open('rb') as script:
+            line = script.readline()
+        if line.startswith(b'#!') and line[2:].strip():
+            return [*os.fsdecode(line[2:]).strip().split(maxsplit=1), path]
+    raise ValueError('experiment.test_entry must be a local Python or shebang script in MAIN.')
 
 
 def shared_paths(experiment):
@@ -38,52 +63,37 @@ def shared_paths(experiment):
             experiment[key] = {'common': PATHS[key]['common'], **experiment[key]}
 
 
-def resolve(installed, selected, config):
+def resolve(selected, config):
     experiment = {**selected.get('experiment', {}), **EXP_INPUTS, **config.get('experiment', {})}
     shared_paths(experiment)
-    policy = sandbox(installed, selected, config, experiment)
     experiment.pop('sandbox', None)
     entry, template = experiment['test_entry'], experiment['solution_template']
     if not isinstance(entry, str) or not isinstance(template, str):
         raise ValueError('EXP test_entry and solution_template must be paths.')
     scope = str(Path(template).with_name(config['name'])) + '/' if template and config.get('name') else template
     command = ['python3', entry] if entry.endswith('.py') else [entry]
-    return dict(experiment=experiment, scope=scope, test_command=shlex.join(command) if entry else '', sandbox=policy)
+    return dict(experiment=experiment, scope=scope, test_command=shlex.join(command) if entry else '', sandbox=POLICY)
 
 
 def public_checks():
     launch = shlex.join(['python3', str(Path(__file__).resolve()), '--public'])
-    return f'Run public checks with `{launch} COMMAND ...`.'
-
-
-def prepare_public(worktree):
-    """Keep REV out of the Developer checkout, including tracked Reviewer drivers."""
-    git(worktree, 'sparse-checkout', 'set', '--no-cone', '/*', *('!/' + name for name in POLICY['deny_paths']))
-    for name in COMMON:
-        for path in (worktree / name).rglob('*'):
-            if not path.is_symlink() and path.is_file():
-                path.chmod(path.stat().st_mode & ~0o222)
+    return f'Run EXP Developer commands and public checks with `{launch} COMMAND ...`.'
 
 
 def public(command):
-    """Launch the public role and its shells with the installed checkout policy."""
+    """Use MAIN's real mount points so the same rules apply through branch links."""
+    main = main_checkout(Path(__file__).resolve().parent)
+    data = (main / DATA).resolve(strict=True)
     args = ['bwrap', '--die-with-parent', '--unshare-user', '--unshare-pid', '--cap-drop', 'ALL',
-            '--bind', '/', '/', '--proc', '/proc', '--dev', '/dev']
-    for row in git(Path(__file__).resolve().parent, 'worktree', 'list', '--porcelain', '-z').split('\0'):
-        if not row.startswith('worktree '):
-            continue
-        root = Path(row[9:])
-        for name in POLICY['deny_paths']:
-            if (path := root / name).exists():
-                args.extend(['--tmpfs', path, '--remount-ro', path])
-        for name in POLICY['read_only_paths']:
-            if (path := root / name).exists():
-                args.extend(['--ro-bind', path, path])
+            '--bind', '/', '/', '--proc', '/proc', '--dev', '/dev', '--ro-bind', data, data]
+    for name in POLICY['deny_paths']:
+        args.extend(['--tmpfs', (main / name).resolve(strict=True)])
     os.execvp('bwrap', [*args, '--', *command])
 
 
 def defaults(config):
     if not (directions := [d for d in config.get('directions', []) if d.get('type') == 'exp']):
+        config.pop('sandbox', None)
         return []
     for settings in (config, *directions):
         experiment = settings.get('experiment', {})
@@ -93,9 +103,9 @@ def defaults(config):
         for key, paths in PATHS.items():
             if experiment.get(key, paths) != paths:
                 raise ValueError(f'EXP experiment.{key} must use {paths}.')
-        for source in (settings, experiment):
-            if source is config or 'sandbox' in source:
-                source['sandbox'] = sandbox(source)
+        settings.pop('sandbox', None)
+        experiment.pop('sandbox', None)
+    config['sandbox'] = POLICY
     return [{'issues': [dict(direction=d['name'], scope=PATHS['solution'], experiment={**PATHS, **EXP_INPUTS}, sandbox=POLICY)]}
             for d in directions]
 
@@ -114,7 +124,7 @@ def layout(repo, config, *, create=False):
             raise ValueError(f'Commit a directory at HEAD:{folder} before installing EXP.')
         if path.is_symlink() or (path.exists() or str(folder) in tracked) and not path.is_dir():
             raise ValueError(f'EXP requires a real directory at {path}.')
-        if folder in FOLDERS and str(folder) not in tracked:
+        if folder in TRACKED and str(folder) not in tracked:
             marker = path / '.gitkeep'
             if marker.is_symlink() or marker.exists() and (not marker.is_file() or marker.stat().st_size):
                 raise ValueError(f'Move the conflicting EXP placeholder {marker}.')
@@ -131,8 +141,8 @@ def layout(repo, config, *, create=False):
             files[path] = path.read_text() if documents else json.dumps(templates[0], indent=2) + '\n'
         for document in documents:
             for item in document['issues']:
-                if item['sandbox'] != POLICY:
-                    item['sandbox'] = sandbox(item)
+                if item.get('sandbox') != POLICY:
+                    item['sandbox'] = POLICY
                     shared_paths(item['experiment'])
                     files[path] = json.dumps(document, indent=2) + '\n'
                 item['experiment'].update(EXP_INPUTS)
@@ -142,18 +152,26 @@ def layout(repo, config, *, create=False):
         raise ValueError(f'Restore the default EXP template at {path}.') from None
     if files and (changes := git(repo, 'status', '--porcelain', '--untracked-files=no', '--', *files)):
         raise ValueError('Preserve pending EXP layout edits before installing: ' + changes)
+    untrack = any(name in tracked for name in LOCAL)
+    if untrack and git(repo, 'diff', '--cached', '--name-only'):
+        raise ValueError('Preserve staged changes before untracking local benchmarks.')
     if not create:
         return
-    exclude_local(repo, ['/' + PATHS['results']['rev']])
+    exclude_local(repo, ['/' + name for name in LOCAL])
+    for folder in FOLDERS:
+        (repo / folder).mkdir(parents=True, exist_ok=True)
     for path, content in files.items():
         if path.name == TEMPLATE:
             path.write_text(content)
         elif not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
             with path.open('x') as output:
                 output.write(content)
     if files:
         git(repo, 'add', '--force', '--', *files)
+    if untrack:
+        git(repo, 'rm', '-r', '--cached', '--ignore-unmatch', '--', *LOCAL)
+        git(repo, 'commit', '-m', SUBJECT)
+    elif files:
         git(repo, 'commit', '--only', '-m', SUBJECT, '--', *files)
 
 

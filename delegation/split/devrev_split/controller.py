@@ -6,14 +6,14 @@ from pathlib import Path
 from featssship import (DELEGATION_KEY, bind_direction, check_feature_diff, check_main, check_repo, check_subject,
                        clean, cli, comment, config_ref, feature_config, git, index_worktree, link_config, mention, repo_root)
 from adoption import EVALUATION_KEY, finish, locked_issue, reserve
-from exp_layout import prepare_public, public_checks
+from exp_layout import public_checks
 from shipping import approval_options, require_replay
 from thread import deliver_handoff as artifacts, handoff_on_save, require_member_answer
 from score import evaluate
 from sop import Completed, Option, Parameter, State, Workflow
 
 DEVELOPER_REPLY_GUIDANCE = (
-    'Edit only the prepared variant folder. Run common code read-only. Never import from REV. '
+    f'Edit only the prepared variant folder. {public_checks()} Never import from REV. '
     'Leave infrastructure and gitlink recovery to MAIN. Commit on the prepared branch. No Markdown writes. '
     'Update any linked image in place. Answer candidate_ready with --summary only. MAIN receives your short '
     'paragraph on the method and public checks verbatim. Omit pipeline source, paths and links. '
@@ -64,7 +64,7 @@ def setup_fault(args, context):
     thread = f"./{context['issue_id']}#comment-{context['state']['review_thread']}"
     return handoff_on_save(context, binding['delegator_id'],
                            f"EXP setup for {binding['name']} is blocked. {args.reason}\n"
-                           "Handle any gitlink recovery in the project and prepare the read-only dependencies and benchmark API.",
+                           "Handle any gitlink recovery in the project and prepare the dependencies and local benchmark.",
                            issue_id=binding['main_issue_id'], parent=binding['dispatch_thread'],
                            resume=f"Once ready, notify Reviewer in the [experiment thread]({thread}) to retry `prepare`.")
 
@@ -93,7 +93,6 @@ def prepare(args, context):
         git(repo, 'worktree', 'add', '-b', binding['branch'], str(worktree), base)
     if git(worktree, 'branch', '--show-current') != binding['branch']:
         raise ValueError('The candidate worktree belongs to another branch.')
-    prepare_public(worktree)
     bind_direction(worktree, binding)
     folder, template = worktree / binding['scope'], worktree / (settings := binding['experiment'])['solution_template']
     if folder != template and (not state.get('worktree') or not folder.is_dir()):
@@ -104,7 +103,7 @@ def prepare(args, context):
     state.update(worktree=str(worktree), base=base)
     context['save_state']()
     index_worktree(worktree)
-    requirements = [public_checks()]
+    requirements = []
     if settings.get('pipeline') or settings.get('require_pipeline'):
         requirements.append('Commit the pipeline required by the project.')
     if settings.get('visual_attachment') or settings.get('require_visual'):
@@ -212,7 +211,7 @@ def review(context):
 
 def measure(args, context):
     """```dot
-    digraph measure { pinned_solution_dir -> base_checker -> save_pass; base_checker -> diagnose_failure; }
+    digraph measure { pinned_solution_dir -> local_driver -> save_pass; local_driver -> diagnose_failure; }
     ```"""
     state = context['state']
     if not state.get('passed'):

@@ -1,5 +1,7 @@
 """Dispatch a Reviewer-owned experiment child."""
 from pathlib import Path
+
+from exp_layout import PATHS, driver_command
 from featssship import EXP_SCRIPTS, EXP_SOLUTION, check_repo, cli, comment, git
 
 
@@ -15,19 +17,17 @@ def validate_experiment(request, bases):
 
     repo = Path(git(Path(__file__).resolve().parent, 'rev-parse', '--show-toplevel'))
     check_repo(repo, request)
+    driver_command(repo / entry)
+    for name in PATHS['data'].values():
+        if not (repo / name).is_dir():
+            raise ValueError(f'Restore the local {name} directory in MAIN.')
     branch = request['parent_branch']
     if branch not in bases:
         parent = 'refs/remotes/origin/' + branch
         git(repo, 'fetch', '--no-recurse-submodules', '--no-write-fetch-head', 'origin', '+refs/heads/' + branch + ':' + parent)
         bases[branch] = git(repo, 'rev-parse', parent + '^{commit}')
     base = bases[branch]
-    rows = git(repo, '--no-replace-objects', '--literal-pathspecs', 'ls-tree', '-z',
-               '--format=%(path) %(objectmode)', base, '--', entry, template)
-    modes = dict(row.rsplit(' ', 1) for row in rows.split('\0') if row)
-    if modes.get(entry) not in ('100644', '100755') or not (
-            entry.endswith('.py') or git(repo, '--no-replace-objects', 'cat-file', 'blob', base + ':' + entry).startswith('#!')):
-        raise ValueError('experiment.test_entry must be a committed Python or shebang script on ' + branch + '.')
-    if modes.get(template) != '040000':
+    if git(repo, '--no-replace-objects', '--literal-pathspecs', 'ls-tree', '--format=%(objectmode)', base, '--', template) != '040000':
         raise ValueError('experiment.solution_template must be a committed directory on ' + branch + '.')
     return base
 

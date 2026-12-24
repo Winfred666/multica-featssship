@@ -19,3 +19,6 @@ logs/
 .netrc
 id_rsa
 id_ed25519
+/benchmark/data
+/benchmark/scripts/rev
+/benchmark/results/rev

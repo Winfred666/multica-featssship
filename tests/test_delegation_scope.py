@@ -45,6 +45,8 @@ class DelegationScopeTests(WorkflowFixture):
                 self.assertIn('Scope: ' + expected, children[index]['description'])
                 self.assertEqual(feature_config(children[index]), resolved)
                 self.assertEqual(request_config(draft, index=index), resolved)
+                if experiments:
+                    self.assert_benchmark_links(self.repo / '.git/featsship' / children[index]['id'])
             for index, item in enumerate(experiments, start=2):
                 if 'sandbox' in item:
                     self.assertEqual(published['issues'][index]['sandbox'], POLICY)
@@ -52,4 +54,5 @@ class DelegationScopeTests(WorkflowFixture):
                 self.assertEqual(resolved['sandbox'], POLICY)
                 self.assertEqual(resolved['scope'], f"solution/{item['name']}/")
                 self.assertIn('Scope: ' + resolved['scope'], children[index]['description'])
+                self.assertNotIn('--public', children[index]['description'])
                 self.assertEqual(feature_config(children[index]), resolved)

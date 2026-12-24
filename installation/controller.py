@@ -15,8 +15,8 @@ from upgrade import checkouts, sync
 
 PROMPT = ('Revise the shared featssship-config.json attachment with publish --patch. Objects merge, arrays replace and null removes a field. '
           'Supply the Git URL. For each DEV direction, set scope, questions and test_command. The docs DEV direction is automatic. '
-          'MAIN sets the EXP checker and template paths. The checker takes the absolute solution directory as argv[1]. Exit 0 passes. '
-          'Keep private data, credentials and diagnostics off the shared runtime. '
+          'MAIN sets the local Reviewer driver and committed EXP template paths. The driver takes the absolute solution directory as argv[1]. Exit 0 passes. '
+          'Keep benchmark data, Reviewer scripts and Reviewer results local to MAIN. Only EXP Developer uses Bubblewrap. '
           'Optional verify_command reads settings as JSON on stdin and must pass before local hooks are installed. '
           'Set role.id to reuse a live agent or remove it to create one. Reviewer must be distinct from MAIN and Developer. '
           'Use mcp_config: {} to opt out of default tools. Keep secrets and private experiments out of this attachment. '

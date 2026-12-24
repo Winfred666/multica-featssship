@@ -17,14 +17,14 @@ SKILL = 'multica-featssship-devrev-split'
 
 class ExperimentDispatchTests(test_workflow.WorkflowFixture):
     def test_confirm_retry_keeps_saved_experiment_bases(self):
-        base, pending = self.retry_after_checker_rename(FEATSSSHIP_FAIL_STATUS='todo')
+        base, pending = self.retry_after_template_rename(FEATSSSHIP_FAIL_STATUS='todo')
         self.assertEqual(pending, [('backlog', base)] * 2)
 
     def test_confirm_retry_restores_second_experiment_base(self):
-        base, pending = self.retry_after_checker_rename(FEATSSSHIP_FAIL_KEY='git_base_commit', FEATSSSHIP_FAIL_AT='2')
+        base, pending = self.retry_after_template_rename(FEATSSSHIP_FAIL_KEY='git_base_commit', FEATSSSHIP_FAIL_AT='2')
         self.assertEqual(pending, [('todo', base), ('backlog', None)])
 
-    def retry_after_checker_rename(self, **failure):
+    def retry_after_template_rename(self, **failure):
         trial = dict(name='trial', type='exp', questions=['Pass?'])
         self.write_answers(dict(self.read_answers(), directions=[trial]))
         self.install()
@@ -42,8 +42,8 @@ class ExperimentDispatchTests(test_workflow.WorkflowFixture):
                     for row in self.db()['issues'].values() if row.get('parent_issue_id') == main['id']}
 
         pending = children()
-        self.call('git', 'mv', paths['test_entry'], 'benchmark/scripts/rev/renamed.py')
-        self.call('git', 'commit', '-m', 'Rename the checker before retry')
+        self.call('git', 'mv', paths['solution_template'], 'solution/renamed')
+        self.call('git', 'commit', '-m', 'Rename the template before retry')
         self.call('git', 'push', 'origin', 'main')
         self.call(*command, env=actor)
         self.assertEqual(children(), {child: ('todo', base) for child in pending})
@@ -58,9 +58,8 @@ class ExperimentDispatchTests(test_workflow.WorkflowFixture):
         item = dict(name='sample', module='score', action='sample', request='Write an integer of at least 5 in score.', experiment=paths)
         main, _, name, env, path = self.start_batch([item])
         run = (test_workflow.MULTICA, 'sop', 'run', name)
-        local = 'benchmark/scripts/rev/local.py'
-        (self.repo / local).write_text('exit(0)')
-        for key, value in [('test_entry', ''), ('solution_template', ''), ('test_entry', local),
+        missing = 'benchmark/scripts/rev/missing.py'
+        for key, value in [('test_entry', ''), ('solution_template', ''), ('test_entry', missing),
                            ('test_entry', 'benchmark/scripts/rev'), ('solution_template', paths['solution_template'] + 'score')]:
             with self.subTest(key=key, value=value):
                 path.write_text(json.dumps({'issues': [dict(item, experiment=dict(paths, **{key: value}))]}))
@@ -71,7 +70,7 @@ class ExperimentDispatchTests(test_workflow.WorkflowFixture):
         for key, invalid in [('experiment', dict(generic, solution_template='solution/')),
                              ('solution_template', dict(paths, solution_template='solution')),
                              ('test_entry', dict(paths, test_entry=generic['test_entry'])),
-                             ('test_entry', dict(paths, test_entry=local)),
+                             ('test_entry', dict(paths, test_entry=missing)),
                              ('solution_template', dict(paths, solution_template='solution/missing/'))]:
             with self.subTest(invalid=invalid):
                 path.write_text(json.dumps({'issues': [item, dict(second, experiment=invalid)]}))
@@ -93,6 +92,8 @@ class ExperimentDispatchTests(test_workflow.WorkflowFixture):
             self.call(test_workflow.MULTICA, 'sop', 'run', SKILL, '--thread', thread, env=actor)
             self.call(test_workflow.MULTICA, 'sop', 'run', SKILL, 'prepare', env=actor)
             state = config_ref(self.db()['issues'][review['id']], 'sop.' + SKILL)
+            self.assert_benchmark_links(Path(state['worktree']))
+            self.assertIn('--public', self.db()['issues'][state['developer_issue_id']]['description'])
             folder = Path(state['worktree']) / 'solution/ranking' / variant
             self.assertEqual(list(folder.iterdir()), [folder / 'score'])
             self.assertEqual((folder / 'score').read_text(), '0')
@@ -264,10 +265,6 @@ class ExperimentDecisionTests(ExperimentFixture):
         self.assertEqual(self.saved()['status'], 'develop')
 
     def test_shared_runtime_review(self):
-        entry = self.paths['test_entry']
-        (self.ws.repo / entry).write_text('raise SystemExit(1)\n')
-        self.ws.call('git', 'commit', '-am', 'Change checker after dispatch')
-        self.ws.call('git', 'push', 'origin', 'main')
         self.prepare()
         db = self.ws.db()
         self.assertIn('Scope: solution/ranking/alpha/', db['issues'][self.child]['description'])
@@ -280,7 +277,6 @@ class ExperimentDecisionTests(ExperimentFixture):
         self.ws.call('git', 'commit', '-am', 'exp(Ranking): try alpha', cwd=self.tree)
         unrelated = self.answer('candidate_ready', 'agent', summary='Unrelated change.', ok=False)
         self.assertIn('actual changes', unrelated['error']['message'])
-        self.assertFalse((self.tree / entry).exists())
         agents = [db['issues'][key]['assignee_id'] for key in (self.issue, self.child)]
         self.assertNotEqual(*agents)
         self.assertEqual({db['agents'][agent]['runtime_id'] for agent in agents}, {self.ws.ids['runtime']})

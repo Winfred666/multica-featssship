@@ -145,7 +145,7 @@ def request_config(batch, installed=None, *, index):
     project = [d['name'] for d in directions if d['name'] != docs]
     name = config.get('direction', project[0] if len(project) == 1 else None)
     selected = next((d for d in directions if d['name'] == name), {})
-    result = {key: installed[key] for key in ('repository', 'sandbox') if key in installed}
+    result = {'repository': installed['repository']} if 'repository' in installed else {}
     result.update(parent_branch=installed.get('parent_branch', 'main'), manual=installed.get('manual', True),
                   **{role + '_id': installed.get(key) for role, key in ROLE_IDS.items()},
                   direction=name, scope=selected.get('scope', ''), test_command=selected.get('test_command', ''),
@@ -171,7 +171,7 @@ def request_config(batch, installed=None, *, index):
         result.pop('review_question_profile', None)
         result['questions'] = config.get('questions') or ['HARD GATE: Did a clean solution pass the locked test within five '
                                                          'submissions without modifying or bypassing it, or did all five submissions fail?']
-        result.update(resolve(installed, selected, config))
+        result.update(resolve(selected, config))
     elif result['type'] == 'dev':
         result.pop('sandbox', None)
         if 'experiment' in result:
@@ -255,6 +255,8 @@ def docs_work(binding):
 
 
 def bind_direction(worktree, binding):
+    from exp_layout import link_benchmarks
+    link_benchmarks(worktree)
     directory = Path(git(worktree, 'rev-parse', '--absolute-git-dir'))
     policy = {'allowed': docs_work(binding), 'docs_direction': binding['docs_direction']}
     (directory / 'featssship-markdown').write_text(json.dumps(policy))
@@ -268,8 +270,6 @@ def check_feature_diff(repo, binding, base, commit):
             if status != 'D' and path.lower().endswith(('.md', '.markdown')):
                 raise ValueError(f"{path!r} is a Markdown write. Move it to a separate {binding['docs_direction']} direction issue.")
     if binding.get('type') == 'exp' and binding['scope']:
-        if any(path.startswith(('benchmark/scripts/', 'benchmark/data/', 'benchmark/results/rev/')) for path in paths):
-            raise ValueError('Keep the EXP checker read-only.')
         scope, template = binding['scope'], binding['experiment']['solution_template'].rstrip('/') + '/'
         if template != scope and any(path.startswith(template) for path in paths):
             raise ValueError('Keep the reference unchanged. Edit ' + scope + ' instead.')
