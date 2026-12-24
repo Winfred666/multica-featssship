@@ -10,9 +10,15 @@ from shipping import (COMPLETION_EDGES, FINAL_DONE, approval_options, completion
 from thread import deliver_handoff, handoff_on_save, post, reply_parent
 from sop import Branch, Completed, Option, Parameter, State, Workflow
 
-REVIEW_PROMPT = ('Reviewer: inspect the submitted diff in this issue\'s shared folder and branch '
-                 'without source edits or tests. '
-                 'Answer the selected review questions in --finding. Approve or return corrections.')
+REVIEW_PROMPT = (
+    'Reviewer: inspect the submitted diff in this issue\'s shared folder and branch without source edits or tests. '
+    'Answer the selected review questions in --finding. Approve or return corrections.\n'
+    'Before approve, attach one self-contained HTML page linking to the submitted commit. '
+    'Link the attachment alongside your findings in the review comment and --finding. '
+    'If available in a SiYuan notebook or the skill hub, run `multica sop run one-page-report`; '
+    'otherwise write the page directly. In either case, lead with the achievement, show visual evidence, '
+    'then compare the adopted solution with plausible alternatives in a textual code-route table. '
+    'Cite a mainstream reference and explain why the chosen route is the cleanest viable approach.')
 
 INTEGRATION_PROMPT = ('Reviewer, preserve interrupted Git operations, main edits and stashes. '
                       'Repair within your authority without editing tracked code or bypassing checks, then run environment_repaired. '
@@ -33,6 +39,7 @@ def outer_owner(context):
 
 def review_view(context):
     return {'instruction': REVIEW_PROMPT +
+            '\nSubmitted commit: ' + context['state']['feature'] +
             '\nPrerequisites: ' + json.dumps(context['binding'].get('prerequisites', [])) + '\n\nReview questions:\n' + '\n'.join(f'Q{i}: {q}' for i, q in enumerate(context['binding']['questions'], 1))}
 
 
@@ -229,7 +236,7 @@ workflow = Workflow(
           'submission publishes main, rebases the feature and runs required checks before review.',
           initial=True, precheck=observed, view=enter_develop, owner=owner('developer'), preview='Developer: implement, test and submit the feature.'),
     State('review', REVIEW_PROMPT,
-          precheck=observed, owner=owner('reviewer'), view=review_view, preview='Reviewer: inspect the submitted revision and selected review questions.'),
+          precheck=observed, owner=owner('reviewer'), view=review_view, preview=REVIEW_PROMPT),
     State('manual_approve', 'Approve integration?',
           precheck=observed, owner=outer_owner),
     State('integration_error', INTEGRATION_PROMPT, precheck=observed, view=integration_view, owner=owner('reviewer'), preview='Reviewer: diagnose integration failure and select recovery or rework.'),

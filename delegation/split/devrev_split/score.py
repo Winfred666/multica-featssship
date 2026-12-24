@@ -15,12 +15,17 @@ REVIEW_GUIDANCE = (
     'outer_decide already authorized scoring. Inspect the pinned solution without editing it. Run measure. '
     f'{RESCUE} {REWORK_GUIDANCE} Keep private inputs, logs and results protected.')
 REPORT_GUIDANCE = (
+    'Before submit, attach one self-contained HTML page linking to the pinned submission by its full permalink. '
+    'If available in a SiYuan notebook or the skill hub, run `multica sop run one-page-report`; '
+    'otherwise write the page directly. In either case, lead with the conclusion, show visual evidence of '
+    'the measured baseline-to-candidate comparison and material tradeoff, then explain the Developer route.\n'
     'MAIN receives exactly two paragraphs: one self-contained, conclusion-first Reviewer paragraph with the '
     'strongest measured baseline-to-candidate comparison and material tradeoff; then the Developer route copied '
     'verbatim with traceable links. Do not dump raw score JSON, repeated branch/worktree identifiers or internal '
     'protocol records into the delivery prose.\n'
-    'Use the protected comparison to answer the questions. Submit only the Reviewer paragraph. '
-    'Keep private inputs and logs out. The SoP appends the linked Developer route.')
+    'Use the protected comparison to answer the questions. In --review, submit only the Reviewer paragraph '
+    'with an inline link to the attachment. Keep private inputs and logs out of both the page and the review. '
+    'The SoP appends the linked Developer route.')
 
 
 def needs_heal(state):
@@ -70,7 +75,7 @@ def evaluate(context):
 
 def report(context):
     state = context['state']
-    details = [state['variant'] + ' @ ' + state['commit'], state['route']]
+    details = [state['variant'] + ' @ ' + state['commit'], 'Submission: ' + state['submission'], state['route']]
     if 'baseline_score' in state:
         details.append(f"Baseline {state['baseline_score']}")
     return {'instruction': '\n'.join([*details, *context['binding']['questions'], REPORT_GUIDANCE])}
