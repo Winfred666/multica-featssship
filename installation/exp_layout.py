@@ -175,10 +175,6 @@ def layout(repo, config, *, create=False):
         git(repo, 'commit', '-m', SUBJECT)
     elif files:
         git(repo, 'commit', '--only', '-m', SUBJECT, '--', *files)
-    for folder in FOLDERS - TRACKED:
-        marker = repo / folder / '.gitkeep'
-        if not marker.is_symlink() and marker.is_file() and marker.stat().st_size == 0:
-            marker.unlink()
 
 
 if __name__ == '__main__' and sys.argv[1:2] in (['--public'], ['--public-python']):
