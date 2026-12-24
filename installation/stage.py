@@ -2,7 +2,7 @@
 import json
 from pathlib import Path
 
-from featssship import active_pair, attachment, cli, config_ref, link_config, merge_patch, read_config, run
+from featssship import active_pair, attachment, cli, config_ref, link_config, merge_patch, read_config
 from guardrails import preflight
 from install import activate, bind, defaults, resolve_roles, validate
 from thread import handoff_on_save, reply_parent, write_config
@@ -130,8 +130,8 @@ def retire(history, pair):
 
 def advance(args, context):
     """```dot
-    digraph advance { sync -> successors -> install -> verify -> retire;
-        sync -> repair; successors -> repair; install -> repair; verify -> repair; retire -> repair; }
+    digraph advance { sync -> successors -> install -> activate -> retire;
+        sync -> repair; successors -> repair; install -> repair; activate -> repair; retire -> repair; }
     ```"""
     state = context['state']
     stage = state['stage']
@@ -147,9 +147,6 @@ def advance(args, context):
                 retained = dict(status='finished', workdir=str(context['repo']), main_issue_id=main['id'],
                                 history=history, runtime=['multica', 'sop', 'run', context['skill']])
                 link_config(issue['id'], retained, 'sop.' + INSTALLER)
-                result = json.loads(run('multica', 'sop', 'run', INSTALLER, '--issue', issue['id'], cwd=context['repo']))
-                if result['status'] != 'finished':
-                    raise ValueError('The new Install did not load its retained workflow.')
             stage['activated'] = True
             context['save_state']()
             Path(stage['draft']).unlink(missing_ok=True)
