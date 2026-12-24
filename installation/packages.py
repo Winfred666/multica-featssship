@@ -25,7 +25,7 @@ def build(role, destination, *, name=None):
     if role == 'installation' and destination.parent.resolve() == (ROOT.parent / '.agents/skills').resolve():
         raise ValueError(SEPARATE_CHECKOUTS)
     destination.mkdir(parents=True, exist_ok=True)
-    for filename in ('config.json', 'featssship.py', 'thread.py'):
+    for filename in ('config.json', 'featssship.py', 'thread.py', 'exp_layout.py'):
         if filename == 'config.json' and (destination / filename).exists():
             continue
         shutil.copyfile(ROOT / filename, destination / filename)
@@ -43,7 +43,7 @@ def build(role, destination, *, name=None):
         from guardrails import POLICY, SOURCE
         (destination / POLICY.parent).mkdir(exist_ok=True)
         shutil.copyfile(SOURCE, destination / POLICY)
-        for filename in ('install.py', 'exp_layout.py', 'packages.py', 'role_tools.py', 'guardrails.py', 'stage.py', 'upgrade.py', 'uninstall.py'):
+        for filename in ('install.py', 'packages.py', 'role_tools.py', 'guardrails.py', 'stage.py', 'upgrade.py', 'uninstall.py'):
             shutil.copyfile(source / filename, destination / filename)
         if (ROOT.parent / '.git').exists():
             (destination / 'source.json').write_text(json.dumps({'path': str(ROOT.parent)}))

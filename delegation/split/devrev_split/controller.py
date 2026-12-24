@@ -6,13 +6,14 @@ from pathlib import Path
 from featssship import (DELEGATION_KEY, bind_direction, check_feature_diff, check_main, check_repo, check_subject,
                        clean, cli, comment, config_ref, feature_config, git, index_worktree, link_config, mention, repo_root)
 from adoption import EVALUATION_KEY, finish, locked_issue, reserve
+from exp_layout import prepare_public, public_checks
 from shipping import approval_options, require_replay
 from thread import deliver_handoff as artifacts, handoff_on_save, require_member_answer
 from score import evaluate
 from sop import Completed, Option, Parameter, State, Workflow
 
 DEVELOPER_REPLY_GUIDANCE = (
-    'Edit only the prepared variant folder. Use dependencies read-only. '
+    'Edit only the prepared variant folder. Run common code read-only. Never import from REV. '
     'Leave infrastructure and gitlink recovery to MAIN. Commit on the prepared branch. No Markdown writes. '
     'Update any linked image in place. Answer candidate_ready with --summary only. MAIN receives your short '
     'paragraph on the method and public checks verbatim. Omit pipeline source, paths and links. '
@@ -92,9 +93,9 @@ def prepare(args, context):
         git(repo, 'worktree', 'add', '-b', binding['branch'], str(worktree), base)
     if git(worktree, 'branch', '--show-current') != binding['branch']:
         raise ValueError('The candidate worktree belongs to another branch.')
+    prepare_public(worktree)
     bind_direction(worktree, binding)
-    settings = binding['experiment']
-    folder, template = worktree / binding['scope'], worktree / settings['solution_template']
+    folder, template = worktree / binding['scope'], worktree / (settings := binding['experiment'])['solution_template']
     if folder != template and (not state.get('worktree') or not folder.is_dir()):
         if folder.is_dir():
             shutil.rmtree(folder)
@@ -103,14 +104,13 @@ def prepare(args, context):
     state.update(worktree=str(worktree), base=base)
     context['save_state']()
     index_worktree(worktree)
-    requirements = []
+    requirements = [public_checks()]
     if settings.get('pipeline') or settings.get('require_pipeline'):
         requirements.append('Commit the pipeline required by the project.')
     if settings.get('visual_attachment') or settings.get('require_visual'):
         requirements.append('Link the required visual image to this issue.')
-    commit = shlex.join(['git', 'commit', '-m', binding['title']])
     description = (binding['request'] + '\n\nScope: ' + binding['scope'] + '\n\nVariant: ' + binding['name'] +
-                   f'\n\nWork in {folder} on the prepared branch. Commit with `{commit}`. '
+                   f'\n\nWork in {folder} on the prepared branch. Commit with `git commit -m {shlex.quote(binding["title"])}`. '
                    'No integration or push-to-main.\n\n' + '\n'.join([*requirements, DEVELOPER_REPLY_GUIDANCE]))
     cli('issue', 'update', child_id, '--description-stdin', '--no-start', input=description)
     cli('issue', 'update', child_id, '--status', 'in_progress', '--no-start')
@@ -317,7 +317,7 @@ def decide(args, context):
 
 workflow = Workflow(
     State('ready', 'Prepare one Developer child from MAIN’s pinned base. Never fetch or manage submodules. Keep the benchmark script, data and diagnostics private. '
-          'You may edit any project code to restore the lock-in gate at its original strength. Fix setup and run `prepare` this turn. '
+          'You may edit common and rev for setup. Preserve the lock-in gate. Run `prepare` this turn. '
           'If blocked, run `setup_fault --reason` now to tell MAIN in one short sentence what failed and what help you need.', initial=True, precheck=observed, owner=reviewer),
     Option('prepare', 'Address development to Developer.', prepare),
     Option('setup_fault', 'Request project setup from MAIN before development.', setup_fault,

@@ -280,9 +280,7 @@ class ExperimentDecisionTests(ExperimentFixture):
         self.ws.call('git', 'commit', '-am', 'exp(Ranking): try alpha', cwd=self.tree)
         unrelated = self.answer('candidate_ready', 'agent', summary='Unrelated change.', ok=False)
         self.assertIn('actual changes', unrelated['error']['message'])
-        self.assertIn('judge', (self.tree / entry).read_text())
-        (self.tree / entry).write_text('raise SystemExit(0)\n')
-        self.ws.call('git', 'add', entry, cwd=self.tree)
+        self.assertFalse((self.tree / entry).exists())
         agents = [db['issues'][key]['assignee_id'] for key in (self.issue, self.child)]
         self.assertNotEqual(*agents)
         self.assertEqual({db['agents'][agent]['runtime_id'] for agent in agents}, {self.ws.ids['runtime']})

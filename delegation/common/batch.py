@@ -7,6 +7,7 @@ from urllib.parse import quote
 import uuid
 
 from experiment import validate_experiment
+from exp_layout import public_checks
 from featssship import (DELEGATION_KEY, check_main, cli, config_ref, delegation_config, docs_direction,
                         download_config, git, link_config, read_config)
 
@@ -21,11 +22,13 @@ DRAFT_PROMPT = ('Read <file path>. Edit only issues offline. Use refresh --confi
                 'or hotpatch for one explicitly requested short patch. '
                 'EXP: reuse what fits across variants. If anything is missing or too broad, delegate one reviewed DEV to complete the set: '
                 '(1) small runnable baseline in a task-specific solution/ subdirectory (experiment.solution_template); '
-                '(2) Developer-owned configurable caller in benchmark/scripts/dev/<experiment>/ using only allowed DEV data; '
-                '(3) locked task-specific checker in benchmark/scripts/rev/<experiment>/ (experiment.test_entry; '
+                '(2) Developer-owned configurable caller in benchmark/scripts/dev/<experiment>/ using benchmark/data/dev/ or read-only benchmark/data/common/; '
+                '(3) committed Reviewer driver under benchmark/scripts/rev/ (experiment.test_entry; '
                 'argv[1] is the absolute solution directory; exit 0 passes). '
-                'DEV and REV share one correctness checker in REV, read-only to MAIN and EXP-DEV. '
-                'Keep private dataset wiring, inputs and results inaccessible to DEV. '
+                'Share the checker and helpers in benchmark/scripts/common/<experiment>/ and public fixtures in benchmark/data/common/. '
+                'MAIN and EXP-DEV use common read-only. Never import from REV in DEV or common. '
+                f'{public_checks()} '
+                'Keep private wiring, inputs and results off shared Git and the Developer runtime. '
                 'Before drafting EXP, MAIN verifies compatibility from commits. Never run private checks. '
                 'Supply exact shared module and variant action for exp(<module>): <action>. Live rev-exp titles group variants '
                 'across MAIN batches and directions. One winner per module. '

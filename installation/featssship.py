@@ -165,18 +165,13 @@ def request_config(batch, installed=None, *, index):
             questions = list(dict.fromkeys([profiles[profile], *result['questions']]))
             result.update(review_question_profile=profile, questions=questions)
     if result['type'] == 'exp':
+        from exp_layout import resolve
         module, action = result.pop('module', ''), result.pop('action', '')
         result['title'] = f'exp({module}): {action}' if module.strip() and action.strip() else ''
         result.pop('review_question_profile', None)
         result['questions'] = config.get('questions') or ['HARD GATE: Did a clean solution pass the locked test within five '
                                                          'submissions without modifying or bypassing it, or did all five submissions fail?']
-        experiment = {**selected.get('experiment', {}), **EXP_INPUTS, **config.get('experiment', {})}
-        entry, template = experiment['test_entry'], experiment['solution_template']
-        if not isinstance(entry, str) or not isinstance(template, str):
-            raise ValueError('EXP test_entry and solution_template must be paths.')
-        scope = str(Path(template).with_name(config['name'])) + '/' if template and config.get('name') else template
-        command = ['python3', entry] if entry.endswith('.py') else [entry]
-        result.update(experiment=experiment, scope=scope, test_command=shlex.join(command) if entry else '')
+        result.update(resolve(installed, selected, config))
     elif result['type'] == 'dev':
         result.pop('sandbox', None)
         if 'experiment' in result:
@@ -194,7 +189,9 @@ def delegation_config(installed, batch, source, main_issue_id, dispatch_thread):
     for index, item in enumerate(document['issues']):
         document['resolved'].append(resolved := request_config(document, installed, index=index))
         if resolved['type'] == 'exp':
-            item.update(questions=resolved['questions'], experiment={**EXP_INPUTS, **item.get('experiment', {})})
+            item.update(questions=resolved['questions'], sandbox=resolved['sandbox'],
+                        experiment={**EXP_INPUTS, **item.get('experiment', {})})
+            item['experiment'] = {k: resolved['experiment'][k] for k in item['experiment'] if k != 'sandbox'}
         else:
             item.pop('sandbox', None)
             if 'experiment' in item:
@@ -271,6 +268,8 @@ def check_feature_diff(repo, binding, base, commit):
             if status != 'D' and path.lower().endswith(('.md', '.markdown')):
                 raise ValueError(f"{path!r} is a Markdown write. Move it to a separate {binding['docs_direction']} direction issue.")
     if binding.get('type') == 'exp' and binding['scope']:
+        if any(path.startswith(('benchmark/scripts/', 'benchmark/data/', 'benchmark/results/rev/')) for path in paths):
+            raise ValueError('Keep the EXP checker read-only.')
         scope, template = binding['scope'], binding['experiment']['solution_template'].rstrip('/') + '/'
         if template != scope and any(path.startswith(template) for path in paths):
             raise ValueError('Keep the reference unchanged. Edit ' + scope + ' instead.')
