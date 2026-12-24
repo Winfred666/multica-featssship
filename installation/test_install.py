@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
 from test_workflow import WorkflowFixture
 from install import DUTIES, ROLE_DEFAULTS, agent, role_tools
 from featssship import config_ref, test as run_test
-from exp_layout import link_benchmarks
+from exp_layout import layout, link_benchmarks
 
 
 class RoleToolsTests(unittest.TestCase):
@@ -96,6 +96,10 @@ class ExperimentInstallationTests(WorkflowFixture):
             path = self.repo / 'benchmark' / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('fixture')
+        markers = [self.repo / 'benchmark' / name / '.gitkeep' for name in
+                   ('data', 'data/dev', 'data/common', 'data/rev', 'scripts/rev', 'results/rev')]
+        for marker in markers:
+            marker.touch()
         self.git('add', 'benchmark')
         self.git('commit', '-m', 'Existing benchmarks')
         sample = self.repo / 'benchmark/data/common/sample'
@@ -103,6 +107,8 @@ class ExperimentInstallationTests(WorkflowFixture):
         self.write_answers(dict(self.read_answers(), directions=[self.trial]))
         self.install()
         self.assertEqual(sample.read_text(), 'local edits')
+        for marker in markers:
+            self.assertFalse(marker.exists(), marker)
         for name in local:
             path = 'benchmark/' + name
             self.assertTrue((self.repo / path).is_file())
@@ -110,12 +116,42 @@ class ExperimentInstallationTests(WorkflowFixture):
         self.assertEqual(self.git('ls-files', 'benchmark').splitlines(), sorted('benchmark/' + name for name in shared))
         self.assertEqual(self.git('status', '--porcelain'), '')
 
+    def test_repair_ignored_placeholders(self):
+        self.write_answers(dict(self.read_answers(), directions=[self.trial]))
+        self.install()
+        head = self.git('rev-parse', 'HEAD')
+        benchmark = self.repo / 'benchmark'
+        folders = [benchmark / name for name in ('data/rev', 'scripts/rev', 'results/rev')]
+        for folder in folders:
+            (folder / '.gitkeep').touch()
+            self.git('check-ignore', folder / '.gitkeep')
+        marker = benchmark / 'data/dev/.gitkeep'
+        marker.write_text('keep')
+        link = benchmark / 'data/common/.gitkeep'
+        link.symlink_to(self.repo / 'solution/.gitkeep')
+        (self.repo / 'message.txt').write_text('pending')
+        self.git('add', 'message.txt')
+
+        layout(self.repo, self.read_answers(), create=True)
+        for folder in folders:
+            self.assertEqual(list(folder.iterdir()), [])
+        self.assertEqual(marker.read_text(), 'keep')
+        self.assertTrue(link.is_symlink())
+        self.git('ls-files', '--error-unmatch', 'solution/.gitkeep', 'benchmark/scripts/dev/.gitkeep',
+                 'benchmark/scripts/common/.gitkeep')
+        self.assertEqual(self.git('rev-parse', 'HEAD'), head)
+        self.assertEqual(self.git('status', '--porcelain'), 'M  message.txt')
+
     @unittest.skipUnless(shutil.which('bwrap'), 'Requires Bubblewrap')
     def test_developer_and_reviewer_access(self):
         python = self.python_project()
         self.write_answers(dict(self.read_answers(), directions=[self.trial]))
         self.install()
         self.assertEqual(self.read_answers()['sandbox'], self.policy)
+        driver_dir = self.repo / 'benchmark/scripts/rev'
+        (driver_dir / '.gitkeep').touch()
+        layout(self.repo, self.read_answers(), create=True)
+        self.assertEqual(list(driver_dir.iterdir()), [])
         entry = 'benchmark/scripts/rev/rank.py'
         checker = 'benchmark/scripts/common/check.py'
         sample = 'benchmark/data/common/score'
@@ -145,6 +181,9 @@ assert (Path(sys.argv[1]) / 'score').read_text() == Path('benchmark/data/rev/inp
 Path('benchmark/results/rev/output').write_text('measured')
 runpy.run_path('benchmark/scripts/common/check.py')
 """)
+        layout(self.repo, self.read_answers(), create=True)
+        link_benchmarks(tree)
+        self.assert_benchmark_links(tree)
         self.assertEqual(self.git('status', '--porcelain', cwd=tree), '')
         score = self.repo / '.agents/skills/multica-featssship-devrev-split'
         run = [python, '-E', score / 'exp_layout.py', '--public-python']
