@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -8,7 +9,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
 from test_workflow import WorkflowFixture
 from install import DUTIES, ROLE_DEFAULTS, agent, role_tools
-from featssship import config_ref
+from featssship import config_ref, test as run_test
 from exp_layout import link_benchmarks
 
 
@@ -111,6 +112,7 @@ class ExperimentInstallationTests(WorkflowFixture):
 
     @unittest.skipUnless(shutil.which('bwrap'), 'Requires Bubblewrap')
     def test_developer_and_reviewer_access(self):
+        python = self.python_project()
         self.write_answers(dict(self.read_answers(), directions=[self.trial]))
         self.install()
         self.assertEqual(self.read_answers()['sandbox'], self.policy)
@@ -122,8 +124,13 @@ class ExperimentInstallationTests(WorkflowFixture):
         (self.repo / sample).write_text('pass')
         (self.repo / private).write_text('pass')
         (self.repo / result).write_text('fixture')
-        (self.repo / checker).write_text("""from pathlib import Path
-import sys
+        (self.repo / checker).write_text(f"""from pathlib import Path
+import os, sys, tree_sitter
+from importlib.metadata import version
+venv = Path({str(python.parents[1])!r})
+assert sys.prefix == os.environ['VIRTUAL_ENV'] == str(venv)
+assert Path(sys.executable).parent == venv / 'bin'
+assert Path(tree_sitter.__file__).is_relative_to(venv) and version('tree-sitter') == '0.25.2'
 sys.exit(0 if (Path(sys.argv[1]) / 'score').read_text() == Path('benchmark/data/common/score').read_text() else 23)
 """)
         (self.repo / 'solution/score').write_text('pass')
@@ -139,10 +146,16 @@ Path('benchmark/results/rev/output').write_text('measured')
 runpy.run_path('benchmark/scripts/common/check.py')
 """)
         self.assertEqual(self.git('status', '--porcelain', cwd=tree), '')
-        skills = self.repo / '.agents/skills'
-        score = skills / 'multica-featssship-devrev-split'
-        run = [sys.executable, score / 'exp_layout.py', '--public']
-        self.call(*run, sys.executable, checker, tree / 'solution', cwd=tree)
+        score = self.repo / '.agents/skills/multica-featssship-devrev-split'
+        run = [python, '-E', score / 'exp_layout.py', '--public-python']
+        (self.base / 'bin/python3').write_text('#!/bin/sh\nexit 42\n')
+        (self.base / 'tree_sitter.py').write_text('raise ImportError("shadow")')
+        self.env['PYTHONPATH'] = str(self.base)
+        with patch.dict(os.environ, self.env, clear=True):
+            run_test(tree, dict(tech_stack='python', test_command=f'env -u PYTHONPATH python3 {checker} solution'))
+            run_test(tree, dict(tech_stack='python', test_command=f'PYTHONWARNINGS=error "python3" {checker} solution'))
+        self.call(*run, 'env', '-u', 'PYTHONPATH', 'python3', checker, tree / 'solution', cwd=tree)
+        self.call(*run, 'python3', checker, tree / 'solution', cwd=tree)
         self.call(*run, 'sh', '-ec', 'echo "raise SystemExit(1)" > "$1"; echo caller > benchmark/scripts/dev/caller; '
                   'echo fail > solution/score', 'dev', checker, cwd=tree)
         for root in (self.repo, tree):
@@ -157,7 +170,7 @@ for commit, passed in [('HEAD^', True), ('HEAD', False)]:
     binding = dict(scope='solution/', experiment=dict(test_entry=sys.argv[2]))
     assert evaluate(dict(state=state, binding=binding)) == passed
 """
-        self.call(sys.executable, '-c', code, tree, entry, cwd=score)
+        self.call(python, '-c', code, tree, entry, cwd=score)
         self.assertEqual((self.repo / result).read_text(), 'measured')
 
     def test_refuse_hidden_conflicts_and_retry_after_repair(self):

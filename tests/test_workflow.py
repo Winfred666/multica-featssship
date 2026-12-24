@@ -215,13 +215,13 @@ class WorkflowFixture(unittest.TestCase):
         script.write_text('#!' + sys.executable + '\nimport os, runpy, sys\nif sys.argv[1:2] == [\"sop\"]: os.execv(' + repr(MULTICA) + ', [' + repr(MULTICA) + ', *sys.argv[1:]])\nrunpy.run_path(' + repr(str(ROOT / 'tests/fake_multica.py')) + ", run_name='__main__')\n")
         script.chmod(0o755)
         python = binaries / 'python3'
-        python.write_text(f'#!/bin/sh\nexport MULTICA_CLI_PATH="{script}"\nexec "${{FEATSSSHIP_PYTHON:-{sys.executable}}}" "$@"\n')
+        python.write_text(f'#!/bin/sh\nexport MULTICA_CLI_PATH="{script}"\nexec "{sys.executable}" "$@"\n')
         python.chmod(0o755)
         self.env.update(PATH=str(binaries) + os.pathsep + os.environ['PATH'], FEATSSSHIP_FAKE_DB=str(self.db_path))
         config = {'repository': str(self.remote), 'delegator': {'name': 'Delegator', 'runtime_id': self.ids['runtime'], 'model': 'fixture', 'thinking_level': 'high'}, 'developer': {'name': 'Developer', 'runtime_id': self.ids['runtime'], 'model': 'fixture'},
                   'reviewer': {'name': 'Reviewer', 'runtime_id': self.ids['runtime'], 'model': 'fixture'},
                   'directions': [{'name': 'message', 'branch_prefix': 'feat/messages', 'scope': 'message.txt', 'questions': ['Does message.txt say shipped?'],
-                                  'test_command': 'python3 -c "from pathlib import Path; assert Path(\'message.txt\').exists()"'}]}
+                                  'test_command': 'test -f message.txt'}]}
         self.write_answers(config)
 
     def call(self, *words, cwd=None, env=None, ok=True):
@@ -234,8 +234,22 @@ class WorkflowFixture(unittest.TestCase):
         self.call('git', 'add', 'message.txt')
         self.call('git', 'commit', '-m', message)
 
+    def python_project(self):
+        (self.repo / 'pyproject.toml').write_text(
+            '[project]\nname="fixture"\nversion="1.0"\nrequires-python=">=3.11"\n'
+            'dependencies=["tree-sitter==0.25.2", "tree-sitter-language-pack==0.13.0"]\n'
+            '[tool.uv]\nrequired-version="==0.11.11"\n')
+        subprocess.run(['uv', 'sync', '--offline', '--python', sys.executable],
+                       cwd=self.repo, capture_output=True, check=True)
+        self.call('git', 'add', 'pyproject.toml', 'uv.lock')
+        self.call('git', 'commit', '-m', 'Lock Python requirements')
+        self.call('git', 'push', 'origin', 'main')
+        return self.repo / '.venv/bin/python'
+
     def experiment_paths(self, checker="import os, sys\nos.execlp('judge', 'judge', 'submit', sys.argv[1])\n", name='check score.py',
                          template='solution/variant/'):
+        if name.endswith('.py') and not (self.repo / 'uv.lock').exists():
+            self.python_project()
         entry = 'benchmark/scripts/rev/' + name
         (self.repo / entry).write_text(checker)
         (self.repo / template).mkdir(parents=True)

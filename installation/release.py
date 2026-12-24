@@ -2,7 +2,6 @@
 from contextlib import ExitStack
 import os
 from pathlib import Path
-import shlex
 import shutil
 import subprocess
 import sys
@@ -215,21 +214,13 @@ def validate(role, bundle):
 
 
 def release(installed=None):
-    """Keep the native validator's python3 in the same environment as this interpreter."""
     from packages import SOURCES, build
 
-    if sys.version_info < (3, 10):
-        raise ValueError('Release checks require Python 3.10 or newer.')
-    with TemporaryDirectory() as directory:
-        root = Path(directory)
-        python = root / 'python3'
-        python.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} "$@"\n')
-        python.chmod(0o755)
-        with patch.dict(os.environ, PATH=directory + os.pathsep + os.environ['PATH'], PYTHONPYCACHEPREFIX=str(root / 'cache')):
-            bundles = (build(role, root / role) for role in SOURCES) if installed is None else map(Path, installed)
-            for role, bundle in zip(SOURCES, bundles, strict=True):
-                run(sys.executable, '-m', 'compileall', '-q', str(bundle))
-                validate(role, bundle)
+    with TemporaryDirectory() as directory, patch.dict(os.environ, PYTHONPYCACHEPREFIX=directory + '/cache'):
+        bundles = (build(role, Path(directory) / role) for role in SOURCES) if installed is None else map(Path, installed)
+        for role, bundle in zip(SOURCES, bundles, strict=True):
+            run(sys.executable, '-m', 'compileall', '-q', str(bundle))
+            validate(role, bundle)
 
 
 def pre_push():

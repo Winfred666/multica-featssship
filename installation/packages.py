@@ -2,7 +2,8 @@
 import json
 from pathlib import Path
 import shutil
-from featssship import run
+from featssship import git, run
+from project_python import main_root
 
 ROOT = Path(__file__).resolve().parent
 DELEGATION = ROOT / 'delegation' if (ROOT / 'delegation').is_dir() else ROOT.parent / 'delegation'
@@ -17,15 +18,21 @@ def skill_name(role):
     return next(line[6:] for line in (SOURCES[role] / 'SKILL.md').read_text().splitlines() if line.startswith('name: '))
 
 
-def build(role, destination, *, name=None):
+def build(role, destination, *, name=None, settings=None):
     if role not in SOURCES:
         raise ValueError('Unknown bundle: ' + role)
     source = SOURCES[role]
     destination = Path(destination)
     if role == 'installation' and destination.parent.resolve() == (ROOT.parent / '.agents/skills').resolve():
         raise ValueError(SEPARATE_CHECKOUTS)
+    if role == 'installation' and destination.parent.parts[-2:] == ('.agents', 'skills'):
+        from guardrails import preflight
+        repo = main_root(destination.resolve().parents[2])
+        if settings is None:
+            settings = dict(repository=git(repo, 'config', '--default', '', '--get', 'remote.origin.url'))
+        preflight(repo, settings)
     destination.mkdir(parents=True, exist_ok=True)
-    for filename in ('config.json', 'featssship.py', 'thread.py', 'exp_layout.py'):
+    for filename in ('config.json', 'featssship.py', 'thread.py', 'exp_layout.py', 'project_python.py'):
         if filename == 'config.json' and (destination / filename).exists():
             continue
         shutil.copyfile(ROOT / filename, destination / filename)

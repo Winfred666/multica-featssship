@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 from urllib.request import Request, urlopen
 
 from featssship import DELEGATION_KEY, cli, config_ref, feature_config, git, link_config
+from project_python import main_root, runtime
 from thread import dispatch_lock
 
 EVALUATION_KEY = 'featssship.experiment_evaluation'
@@ -60,7 +61,7 @@ def reserve(context):
 def prepare_hook(repo, directory, context, module):
     """Run the project's checks first, then re-read the approval just before Git sends the update."""
     original = git(repo, 'rev-parse', '--path-format=absolute', '--git-path', 'hooks/pre-push')
-    check = shlex.join([sys.executable, str(Path(__file__).resolve()), context['issue_id'],
+    check = shlex.join([runtime(main_root(repo), context['binding']), '-E', str(Path(__file__).resolve()), context['issue_id'],
                         context['binding']['main_issue_id'], module, context['state']['commit']])
     hook = Path(directory) / 'pre-push'
     hook.write_text(f'#!/bin/sh\nset -e\noriginal={shlex.quote(original)}\n'

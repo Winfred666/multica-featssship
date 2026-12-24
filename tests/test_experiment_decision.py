@@ -93,10 +93,15 @@ class ExperimentDispatchTests(test_workflow.WorkflowFixture):
             self.call(test_workflow.MULTICA, 'sop', 'run', SKILL, 'prepare', env=actor)
             state = config_ref(self.db()['issues'][review['id']], 'sop.' + SKILL)
             self.assert_benchmark_links(Path(state['worktree']))
-            self.assertIn('--public', self.db()['issues'][state['developer_issue_id']]['description'])
+            description = self.db()['issues'][state['developer_issue_id']]['description']
+            launcher = next(part for part in description.split('`') if '--public' in part)
             folder = Path(state['worktree']) / 'solution/ranking' / variant
             self.assertEqual(list(folder.iterdir()), [folder / 'score'])
             self.assertEqual((folder / 'score').read_text(), '0')
+        (self.repo / '.venv/pyvenv.cfg').unlink()
+        (self.base / 'bin/python3').write_text('#!/bin/sh\nexit 42\n')
+        result = self.call(*shlex.split(launcher.removesuffix(' COMMAND ...')), 'python3', '-V', cwd=state['worktree'], ok=False)
+        self.assertIn('uv sync --locked', result.stderr)
 
 
 class ExperimentFixture(unittest.TestCase):

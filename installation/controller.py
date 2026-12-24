@@ -8,13 +8,15 @@ from sop import Option, Parameter, State, Workflow
 
 CACHE_VIEW = False
 
-from install import activate, create_main, defaults, deploy, installed_main, provisioning_path
+from guardrails import preflight
+from install import activate, create_main, defaults, installed_main, launch, provisioning_path
 import stage
 import uninstall
 from upgrade import checkouts, sync
 
 PROMPT = ('Revise the shared featssship-config.json attachment with publish --patch. Objects merge, arrays replace and null removes a field. '
-          'Supply the Git URL. For each DEV direction, set scope, questions and test_command. The docs DEV direction is automatic. '
+          'Assess the target project and set tech_stack (python, node or another stack). Supply the Git URL. '
+          'For each DEV direction, set scope, questions and test_command. The docs DEV direction is automatic. '
           'MAIN sets the local Reviewer driver and committed EXP template paths. The driver takes the absolute solution directory as argv[1]. Exit 0 passes. '
           'Keep benchmark data, Reviewer scripts and Reviewer results local to MAIN. Only EXP Developer uses Bubblewrap. '
           'Optional verify_command reads settings as JSON on stdin and must pass before local hooks are installed. '
@@ -42,9 +44,15 @@ def observed(context):
     if issue.get('project_id') and not context['state'].get('stage', {}).get('activated'):
         check_active(issue, 'install')
     reference = {'issue_id': issue['id'], 'filename': 'featssship-config.json'}
-    if context['phase'] == 'edit' and not any(row['filename'] == reference['filename'] for row in issue.get('attachments', [])):
-        write_config(context, reference, defaults(issue))
-        issue = cli('issue', 'get', issue['id'])
+    if context['phase'] == 'edit':
+        saved = any(row['filename'] == reference['filename'] for row in issue.get('attachments', []))
+        if saved and context['args'].event != 'publish':
+            preflight(context['repo'], read_config(reference, issue))
+        if not saved:
+            config = defaults(issue)
+            preflight(context['repo'], config)
+            write_config(context, reference, config)
+            issue = cli('issue', 'get', issue['id'])
     context.update(reference=reference, issue=issue)
 
 
@@ -70,6 +78,7 @@ def publish(args, context):
         ref = context['reference']
         config = merge_patch(read_config(ref, context['issue']), patch)
         config['directions'] = with_docs(config.get('directions'))
+        preflight(context['repo'], config)
         exp_layout.defaults(config)
         write_config(context, ref, config, context['state'].get('change_request', 'Installation settings.'))
         link_config(context['issue_id'], ref)
@@ -92,9 +101,10 @@ def confirm(args, context):
         return {'phase': 'finished'}
     issue = context['issue']
     config = read_config(context['reference'], issue)
+    preflight(context['repo'], config)
     root = create_main(context, config)
     try:
-        deploy(config, issue, root)
+        launch(context['repo'], context['sop_dir'] / 'install.py', config, issue, root, '--initial')
         activate(context, issue, root)
         cli('issue', 'status', context['issue_id'], 'done')
     except (ValueError, OSError, RuntimeError) as error:
@@ -120,6 +130,7 @@ def update(args, context):
         checkouts(context)
         current = read_config(ref, issue)
         config = merge_patch(current, json.loads(args.patch or '{}'))
+        preflight(context['repo'], config)
         main, previous = installed_main(context, config)
         with sync(context, lambda: (config, issue, main)) as (_, _, undo):
             owner = issue if config == current else write_config(context, ref, config, 'Updated installation settings.')

@@ -144,7 +144,7 @@ def merge_approved(args, context):
             return
         verify_approved_revision(repo, state['commit'], base, upstream, git(repo, 'rev-parse', 'HEAD'))
         stage = 'Required checks before rebase'
-        test(repo, binding['test_command'])
+        test(repo, binding)
         stage = 'Feature rebase'
         if published:
             check_replay(base, commit)
@@ -157,7 +157,7 @@ def merge_approved(args, context):
         shared_repo(context)
         state.update(feature=feature_link(repo, binding, revision), diff=diff_report(repo, binding, upstream, state['changes']))
         stage = 'Required checks after rebase'
-        test(repo, binding['test_command'])
+        test(repo, binding)
         stage = None
         return original
 
@@ -237,7 +237,7 @@ def push(args, context):
                 state['amend_base'] = upstream
                 git(repo, 'rebase', '--onto', upstream, base)
             commit = git(repo, 'rev-parse', 'HEAD')
-            test(repo, binding['test_command'])
+            test(repo, binding)
             amendment_diff = diff_report(repo, binding, upstream, state['changes'])
             try:
                 git(repo, 'push', '--force-with-lease=' + ref + ':' + remote, 'origin', commit + ':' + ref)

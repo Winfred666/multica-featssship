@@ -2,8 +2,6 @@ import json
 from pathlib import Path
 import shlex
 import shutil
-import sys
-from unittest.mock import patch
 from urllib.parse import urlsplit
 import uuid
 
@@ -138,11 +136,8 @@ class DelegationTests(WorkflowFixture):
         self.assertEqual(state['remote_lease'], state['commit'])
         command, actor = self.batch_callback(skill, env, 'final_approve')
         skills = self.repo / '.agents/skills'
-        with patch('guardrails.policy_python', return_value=sys.executable):
-            activate(self.repo, *hooks(self.repo), [ROOT / 'installation', skills / name, skills / skill,
-                                                   skills / 'multica-featssship-devrev-split'])
-        if python := shutil.which('python3.9'):
-            actor['FEATSSSHIP_PYTHON'] = python
+        activate(self.repo, *hooks(self.repo), dict(skills=[ROOT / 'installation', skills / name, skills / skill,
+                                                          skills / 'multica-featssship-devrev-split']))
         result = self.call(*command, cwd=state['workdir'], env=actor)
         saved = config_ref(self.db()['issues'][issue], 'sop.' + skill)
         self.assertEqual(json.loads(result.stdout)['status'], 'done', saved.get('integration_error'))
@@ -275,7 +270,7 @@ class DelegationTests(WorkflowFixture):
             row = published['attachments'][-1]
             self.assertIn(urlsplit(row['markdown_url']).path, guidance)
             resolved, experiment = json.loads(row['data'])['resolved']
-            self.assertEqual(shlex.split(experiment['test_command']), ['python3', paths['test_entry']])
+            self.assertEqual(shlex.split(experiment['test_command']), [str(self.repo / '.venv/bin/python'), paths['test_entry']])
             self.assertEqual(experiment['experiment']['solution_template'], paths['solution_template'])
             self.assertEqual(experiment['scope'], 'solution/clip-curves/')
             self.assertEqual(resolved['request'], revision)

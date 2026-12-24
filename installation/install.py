@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """README installer: edit one config, then install after human confirmation."""
 import json
 from pathlib import Path
@@ -8,8 +7,9 @@ import sys
 
 import exp_layout
 from featssship import (ROLE_IDS, active_pair, attachment, check_active, check_repo, cli, config_ref, exclude_local,
-                        feature_branch, git, link_config, read_config, repo_root, with_docs)
-from guardrails import equip
+                        feature_branch, git, link_config, read_config, repo_root, run, with_docs)
+from guardrails import equip, preflight
+from project_python import check_python, runtime
 from packages import build, skill_name
 from role_tools import provision, runtime_path
 
@@ -270,6 +270,10 @@ def bundles(project_id, config):
             **{role: (skill_name(role), skill_name(role)) for role in ('feature', 'split-feature')}}
 
 
+def launch(repo, script, config, issue, main, *args):
+    run(runtime(repo, config), '-E', str(script), *args, cwd=repo, input=json.dumps([config, issue, main]))
+
+
 def deploy(config, issue, root, *, installer=None):
     installation = installer or Path(__file__).parent
     hooks = project_hooks(config, installation)
@@ -289,7 +293,8 @@ def deploy(config, issue, root, *, installer=None):
         skills.append(build(role, repo / '.agents/skills' / folder, name=name if role == 'delegation' else None))
     settings = dict(config, install_issue_id=issue.get('id'), main_issue_id=root['id'])
     if command := config.get('verify_command'):
-        result = subprocess.run(shlex.split(command), cwd=repo, input=json.dumps(settings), text=True, capture_output=True)
+        result = subprocess.run(command, shell=True, cwd=repo, env=check_python(repo, config),
+                                input=json.dumps(settings), text=True, capture_output=True)
         if result.returncode:
             raise ValueError(f'Project verification failed (exit {result.returncode}).')
     equip(repo, dict(config, skills=skills))
@@ -304,5 +309,14 @@ def deploy(config, issue, root, *, installer=None):
 
 if __name__ == '__main__':
     config, issue, main = json.load(sys.stdin)
-    installer = build('installation', repo_root() / '.agents/skills' / skill_name('installation'))
+    repo = repo_root()
+    if sys.argv[1:] == ['--restore']:
+        if hooks := project_hooks(config, repo / '.agents/skills' / skill_name('installation')):
+            hooks.install(repo, dict(config, install_issue_id=issue, main_issue_id=main))
+        sys.exit()
+    if sys.argv[1:] == ['--initial']:
+        preflight(repo, config)
+        installer = None
+    else:
+        installer = build('installation', repo / '.agents/skills' / skill_name('installation'), settings=config)
     deploy(config, issue, main, installer=installer)

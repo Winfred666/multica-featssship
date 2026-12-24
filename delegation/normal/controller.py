@@ -9,6 +9,7 @@ from featssship import (DELEGATION_KEY, bind_direction, check_repo, cli, config_
 from github_issue import issue_link
 from experiment import dispatch_experiment, validate_experiment
 from environment import prepare_environment
+from project_python import main_root, python, uses_python
 from thread import deliver_handoff as artifacts, require_member_answer
 from batch import (batch_children, batch_config, configured, dispatch_lock, hotpatch_filename, lock_main, outer_owner,
                    outer_view, publish, reference, refresh, request_changes, view, DRAFT_PROMPT, OUTER_PROMPT, REPLY_GUIDANCE)
@@ -156,7 +157,7 @@ def dispatch_item(child, request):
     branch = request['branch']
     title = request['title']
     url = request.get('github_issue')
-    repo = Path(git(Path(__file__).resolve().parent, 'rev-parse', '--show-toplevel')).resolve()
+    repo = main_root()
     check_repo(repo, request)
     parent_branch = request['parent_branch']
     ref = 'refs/heads/' + branch
@@ -200,6 +201,7 @@ def dispatch_item(child, request):
                    '\n\n' + guidance +
                    '\n\nScope: ' + request['scope'] + f'\n\nFeature commit: `{commit}`' +
                    '\n\nTest: `' + request['test_command'] + '`' +
+                   (f'\n\nUse `{shlex.quote(python(repo))}` for Python in this worktree.' if uses_python(repo, request) else '') +
                    '\n\nBefore dependency changes/npm install, unlink a linked node_modules and run npm ci --include=dev for a private install. Never mutate the shared snapshot. Detach linked .env before branch-specific edits.' +
                    '\n\nUse the prepared feature worktree: ' + str(worktree) + '\n\n' +
                    entry_command('multica-featssship-develop-review'))

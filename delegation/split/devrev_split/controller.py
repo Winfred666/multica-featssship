@@ -13,7 +13,7 @@ from score import evaluate
 from sop import Completed, Option, Parameter, State, Workflow
 
 DEVELOPER_REPLY_GUIDANCE = (
-    f'Edit only the prepared variant folder. {public_checks()} Never import from REV. '
+    'Edit only the prepared variant folder. Never import from REV. '
     'Leave infrastructure and gitlink recovery to MAIN. Commit on the prepared branch. No Markdown writes. '
     'Update any linked image in place. Answer candidate_ready with --summary only. MAIN receives your short '
     'paragraph on the method and public checks verbatim. Omit pipeline source, paths and links. '
@@ -103,7 +103,7 @@ def prepare(args, context):
     state.update(worktree=str(worktree), base=base)
     context['save_state']()
     index_worktree(worktree)
-    requirements = []
+    requirements = [public_checks(binding)]
     if settings.get('pipeline') or settings.get('require_pipeline'):
         requirements.append('Commit the pipeline required by the project.')
     if settings.get('visual_attachment') or settings.get('require_visual'):
@@ -122,7 +122,8 @@ def developer(context):
     corrections = f"\n\nCorrections requested: {state['finding']}" if state.get('finding') else ''
     return {'id': binding['developer_id'], 'issue_id': state['developer_issue_id'], 'thread': state['developer_thread'],
             'content': f"{mention(binding['developer_id'])} {task} variant {binding['name']} in " +
-                       str(Path(state['worktree']) / binding['scope']) + '.' + corrections + '\n\n' + DEVELOPER_REPLY_GUIDANCE}
+                       str(Path(state['worktree']) / binding['scope']) + '.' + corrections + '\n\n' +
+                       public_checks(binding) + ' ' + DEVELOPER_REPLY_GUIDANCE}
 
 
 def paragraph(text):

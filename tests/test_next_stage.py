@@ -1,4 +1,5 @@
 """Installed CLI, isolated issue handoff and local target and featssship repositories."""
+from contextlib import chdir
 import json
 import os
 from pathlib import Path
@@ -279,8 +280,9 @@ class NextStageTests(WorkflowFixture):
                 self.assertEqual((item['scope'], item['test_command']), ('', ''))
                 entry, template = 'benchmark/scripts/rev/check.py', 'solution/trial/'
                 new_batch['issues'][index]['experiment'] = dict(test_entry=entry, solution_template=template)
-                resolved = request_config(new_batch, index=index)
-                self.assertEqual((resolved['scope'], resolved['test_command']), (template, 'python3 ' + entry))
+                with chdir(self.repo):
+                    resolved = request_config(new_batch, index=index)
+                self.assertEqual((resolved['scope'], resolved['test_command']), (template, f'{self.repo}/.venv/bin/python ' + entry))
 
     def test_dispatch_blocked_through_renewal_and_rollback(self):
         hook = self.installer_package / 'project.py'

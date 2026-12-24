@@ -5,13 +5,11 @@ import re
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 
 from featssship import exclude_local, git
 
 
 def runtime_path():
-    # Login shells can add tools which the MCP launcher cannot see.
     if not os.environ.get('MULTICA_TASK_ID'):
         return os.environ['PATH']
     pid = os.getppid()
@@ -43,12 +41,8 @@ def provision(repo, servers, path=None):
             reason = code[0].decode() if code else f'exit {result.returncode}'
             raise ValueError(f'{label} failed in the runtime user account ({reason}).')
 
-    node = root / 'node'
     if not all(map(find, ('node', 'npm', 'npx'))):
-        env['PATH'] = str(node / 'bin') + os.pathsep + env['PATH']
-        if not all(map(find, ('node', 'npm', 'npx'))):
-            run('Python venv for Node.js', sys.executable, '-m', 'venv', node)
-            run('Node.js and npx installation', node / 'bin/pip', 'install', 'nodejs-wheel==24.14.0')
+        raise ValueError('Install Node.js with npm and npx in the agent runtime before provisioning MCP tools.')
 
     resolved = {}
     for name, spec in servers.items():
@@ -83,6 +77,4 @@ def provision(repo, servers, path=None):
                     run('Playwright Chromium download', command, *prefix, 'install-browser', 'chromium', '--no-shell', '--no-remove')
                     args += ['--browser', 'chromium']
         resolved[name] = {'command': command, 'args': args}
-        if env['PATH'].startswith(str(node / 'bin') + os.pathsep):
-            resolved[name]['env'] = {'PATH': env['PATH']}
     return resolved

@@ -6,6 +6,7 @@ import shlex
 import subprocess
 import sys
 
+from project_python import check_python, main_root, python, python_script, uses_python
 from featssship import EXP_INPUTS, EXP_SCRIPTS, EXP_SOLUTION, exclude_local, git
 
 PATHS = {
@@ -28,13 +29,9 @@ TEMPLATE = 'featssship.exp.json'
 SUBJECT = 'chore: initialize EXP layout'
 
 
-def main_checkout(worktree):
-    return Path(git(worktree, 'rev-parse', '--path-format=absolute', '--git-common-dir')).parent
-
-
 def link_benchmarks(worktree, destination=None):
     """Share MAIN's ignored directories with a branch or a measurement directory."""
-    main = main_checkout(worktree)
+    main = main_root(worktree)
     for name in LOCAL:
         source, target = main / name, (destination or worktree) / name
         if not source.is_dir() or target.resolve() == source:
@@ -46,10 +43,10 @@ def link_benchmarks(worktree, destination=None):
             target.symlink_to(source, target_is_directory=True)
 
 
-def driver_command(path):
+def driver_command(repo, path):
     if path.is_file() and not path.is_symlink():
-        if path.suffix == '.py':
-            return ['python3', path]
+        if python_script(path):
+            return [python(repo), path]
         with path.open('rb') as script:
             line = script.readline()
         if line.startswith(b'#!') and line[2:].strip():
@@ -71,24 +68,29 @@ def resolve(selected, config):
     if not isinstance(entry, str) or not isinstance(template, str):
         raise ValueError('EXP test_entry and solution_template must be paths.')
     scope = str(Path(template).with_name(config['name'])) + '/' if template and config.get('name') else template
-    command = ['python3', entry] if entry.endswith('.py') else [entry]
+    command = [entry]
+    if entry and python_script((repo := main_root()) / entry):
+        command.insert(0, python(repo))
     return dict(experiment=experiment, scope=scope, test_command=shlex.join(command) if entry else '', sandbox=POLICY)
 
 
-def public_checks():
-    launch = shlex.join(['python3', str(Path(__file__).resolve()), '--public'])
+def public_checks(config):
+    repo = main_root()
+    executable, mode = (python(repo), '--public-python') if uses_python(repo, config) else (sys.executable, '--public')
+    launch = shlex.join([executable, '-E', str(Path(__file__).resolve()), mode])
     return f'Run EXP Developer commands and public checks with `{launch} COMMAND ...`.'
 
 
-def public(command):
+def public(command, *, require_python):
     """Use MAIN's real mount points so the same rules apply through branch links."""
-    main = main_checkout(Path(__file__).resolve().parent)
+    main = main_root()
+    env = check_python(main) if require_python else os.environ
     data = (main / DATA).resolve(strict=True)
     args = ['bwrap', '--die-with-parent', '--unshare-user', '--unshare-pid', '--cap-drop', 'ALL',
             '--bind', '/', '/', '--proc', '/proc', '--dev', '/dev', '--ro-bind', data, data]
     for name in POLICY['deny_paths']:
         args.extend(['--tmpfs', (main / name).resolve(strict=True)])
-    os.execvp('bwrap', [*args, '--', *command])
+    os.execvpe('bwrap', [*args, '--', *command], env)
 
 
 def defaults(config):
@@ -175,9 +177,5 @@ def layout(repo, config, *, create=False):
         git(repo, 'commit', '--only', '-m', SUBJECT, '--', *files)
 
 
-if __name__ == '__main__':
-    if sys.argv[1:2] == ['--public']:
-        public(sys.argv[2:])
-    patch = json.load(sys.stdin)
-    defaults(patch)
-    print(json.dumps(patch))
+if __name__ == '__main__' and sys.argv[1:2] in (['--public'], ['--public-python']):
+    public(sys.argv[2:], require_python=sys.argv[1] == '--public-python')

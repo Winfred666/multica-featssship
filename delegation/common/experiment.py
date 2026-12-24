@@ -2,6 +2,7 @@
 from pathlib import Path
 
 from exp_layout import PATHS, driver_command
+from project_python import check_python, main_root
 from featssship import EXP_SCRIPTS, EXP_SOLUTION, check_repo, cli, comment, git
 
 
@@ -15,12 +16,13 @@ def validate_experiment(request, bases):
     if not template.startswith(EXP_SOLUTION) or '..' in Path(template).parts or template != str(Path(template)):
         raise ValueError(f'Set experiment.solution_template to an experiment-specific baseline subdirectory of {EXP_SOLUTION}.')
 
-    repo = Path(git(Path(__file__).resolve().parent, 'rev-parse', '--show-toplevel'))
+    repo = main_root()
     check_repo(repo, request)
-    driver_command(repo / entry)
+    driver_command(repo, repo / entry)
     for name in PATHS['data'].values():
         if not (repo / name).is_dir():
             raise ValueError(f'Restore the local {name} directory in MAIN.')
+    check_python(repo, request)
     branch = request['parent_branch']
     if branch not in bases:
         parent = 'refs/remotes/origin/' + branch
@@ -49,7 +51,7 @@ def dispatch_experiment(child, request):
     roots = cli('issue', 'comment', 'list', child['id'], '--roots-only')
     thread = next((row for row in roots if row['content'] == message), None) or comment(child['id'], message)
     description = (request['request'] + '\n\nScope: ' + request['scope'] + '\n\nVariant: ' + request['name'] +
-                   '\n\nReviewer owns this experiment. From ' + str(Path(git(Path(__file__).resolve().parent, 'rev-parse', '--show-toplevel')).resolve()) +
+                   '\n\nReviewer owns this experiment. From ' + str(main_root()) +
                    ', run `multica sop run multica-featssship-devrev-split --thread ' + thread['id'] + '`. '
                    'No integration or push-to-main. Hidden inputs stay outside shared settings.\n\n' +
                    Path(__file__).with_name('PROJECT.md').read_text().strip())

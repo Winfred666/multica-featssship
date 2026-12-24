@@ -200,7 +200,7 @@ def prepare_review(args, context):
         if git(repo, 'rev-list', '--count', revisions) != '1' or git(repo, 'rev-list', '--merges', revisions):
             raise ValueError('Keep one feature commit; amend corrections. Do not create merge commits.')
         check_subject(repo, binding, feature)
-        test(repo, binding['test_command'])
+        test(repo, binding)
         if lease := state.get('remote_lease'):
             ref = 'refs/heads/' + binding['branch']
             git(repo, 'push', '--force-with-lease=' + ref + ':' + lease, 'origin', 'HEAD:' + ref)

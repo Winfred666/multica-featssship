@@ -1,3 +1,4 @@
+from contextlib import chdir
 import json
 import os
 from unittest.mock import patch
@@ -35,7 +36,7 @@ class DelegationScopeTests(WorkflowFixture):
         children = {config_ref(row, DELEGATION_KEY)['index']: row for row in self.db()['issues'].values()
                     if row.get('parent_issue_id') == main['id']}
         published = self.document(children[0], DELEGATION_KEY)
-        with patch.dict(os.environ, self.env, clear=True):
+        with chdir(self.repo), patch.dict(os.environ, self.env, clear=True):
             for index, expected in enumerate(('message.txt', scope)):
                 resolved = published['resolved'][index]
                 for settings in (published['issues'][index], resolved):

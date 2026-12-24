@@ -8,6 +8,7 @@ import re
 import shlex
 import subprocess
 import tempfile
+from project_python import check_python, main_root as repo_root
 
 CONFIG_KEY = 'featssship.config'
 ROLE_IDS = {role: 'installed_' + role + '_id' for role in ('delegator', 'developer', 'reviewer')}
@@ -145,7 +146,7 @@ def request_config(batch, installed=None, *, index):
     project = [d['name'] for d in directions if d['name'] != docs]
     name = config.get('direction', project[0] if len(project) == 1 else None)
     selected = next((d for d in directions if d['name'] == name), {})
-    result = {'repository': installed['repository']} if 'repository' in installed else {}
+    result = {key: installed[key] for key in ('repository', 'tech_stack') if key in installed}
     result.update(parent_branch=installed.get('parent_branch', 'main'), manual=installed.get('manual', True),
                   **{role + '_id': installed.get(key) for role, key in ROLE_IDS.items()},
                   direction=name, scope=selected.get('scope', ''), test_command=selected.get('test_command', ''),
@@ -209,8 +210,8 @@ def feature_config(issue):
     return config
 
 
-def run(*words, cwd=None, input=None):
-    result = subprocess.run(words, cwd=cwd, input=input, text=True, capture_output=True)
+def run(*words, cwd=None, input=None, env=None):
+    result = subprocess.run(words, cwd=cwd, env=env, input=input, text=True, capture_output=True)
     if result.returncode:
         message = result.stderr.strip() or result.stdout.strip() or str(words)
         if len(message.encode('utf-8')) > 1200:
@@ -235,10 +236,6 @@ def comment(issue_id, content, parent=None):
 def mention(agent_id):
     name = cli('agent', 'get', agent_id)['name']
     return f'[@{name}](mention://agent/{agent_id})'
-
-
-def repo_root():
-    return Path(run('git', 'rev-parse', '--show-toplevel')).resolve()
 
 
 def git(repo, *words):
@@ -328,16 +325,9 @@ def exclude_local(repo, patterns=('/.codegraph/', '/.multica/featssship/', '/.ag
             output.write(b'\n'.join(missing) + b'\n')
 
 
-def test(repo, command):
-    result = subprocess.run(command, shell=True, cwd=repo, text=True, capture_output=True)
-    evidence = {'command': command, 'exit_code': result.returncode,
-                'output': (result.stdout + result.stderr)[-4000:]}
-    if result.returncode:
-        raise ValueError('Configured check failed: ' + json.dumps(evidence))
-    if not result.returncode:
-        del evidence['output']
+def test(repo, binding):
+    run('/bin/sh', '-c', binding['test_command'], cwd=repo, env=check_python(repo_root(repo), binding))
     clean(repo)
-    return evidence
 
 
 def has_manual(issue):

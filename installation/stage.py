@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 
 from featssship import active_pair, attachment, cli, config_ref, link_config, merge_patch, read_config, run
+from guardrails import preflight
 from install import activate, bind, defaults, resolve_roles, validate
 from thread import handoff_on_save, reply_parent, write_config
 from upgrade import INSTALLER, checkouts, sync
@@ -39,6 +40,7 @@ def start(args, context):
     draft = {key: {field: issue.get(field) or '' for field in ('title', 'description')}
              for key, issue in (('install', context['issue']), ('main', main))}
     config = available_settings(context['issue'], context['reference']) or defaults(context['issue'])
+    preflight(context['repo'], config)
     path = active_pair(context['repo'], context['issue']['project_id']).with_suffix('.draft.json')
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(dict(draft, settings=config, stage=args.stage), ensure_ascii=False, indent=2))
@@ -66,6 +68,7 @@ def publish(context, patch):
     for key in ('install', 'main'):
         if not all(draft[key].get(field, '').strip() for field in ('title', 'description')):
             raise ValueError('Supply the title and description for ' + key + '.')
+    preflight(context['repo'], draft['settings'])
     validate(draft['settings'])
     ref = stage['reference']
     comment = write_config(context, ref, draft, context['state'].get('change_request', 'Proposed Install, MAIN and settings.'))
@@ -90,7 +93,7 @@ def repair(context):
 
 def successors(context):
     stage = context['state']['stage']
-    draft = read_config(stage['reference'])
+    draft = context['draft']
     config = draft['settings']
     saved = stage.get('roles')
     previous = config | saved if saved else context['previous']
@@ -135,6 +138,8 @@ def advance(args, context):
     history = [*state.get('history', []), dict(install=context['issue_id'], main=stage['previous'])]
     try:
         if not stage.get('activated'):
+            context['draft'] = read_config(stage['reference'])
+            preflight(context['repo'], context['draft']['settings'])
             context['previous'] = previous_settings(context['issue'])
             with sync(context, lambda: successors(context)) as (issue, main, undo):
                 activate(context, issue, main)

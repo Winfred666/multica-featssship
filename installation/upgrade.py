@@ -4,11 +4,11 @@ import json
 import os
 from pathlib import Path
 import shutil
-import sys
 from tempfile import TemporaryDirectory
 
-from featssship import active_pair, check_active, git, lock_installation, repo_root, run
-from install import bundles, project_hooks
+from featssship import active_pair, check_active, git, lock_installation, run
+from install import bundles, launch
+from project_python import main_root
 from packages import ROOT, SEPARATE_CHECKOUTS, skill_name
 
 INSTALLER = skill_name('installation')
@@ -16,7 +16,7 @@ SKILLS = Path('.agents/skills')
 
 
 def checkouts(context):
-    repo = repo_root()
+    repo = main_root('.')
     origin = repo / SKILLS / INSTALLER / 'source.json'
     source = Path(json.loads(origin.read_text())['path']).resolve() if origin.is_file() else None
     if source == repo:
@@ -59,12 +59,6 @@ def restore(source, tip, before):
     git(source, 'update-ref', 'HEAD', before, tip)
 
 
-def restore_resources(repo, config, installer, main):
-    hooks = project_hooks(config, repo / SKILLS / INSTALLER)
-    if hooks:
-        hooks.install(repo, dict(config, install_issue_id=installer, main_issue_id=main))
-
-
 @contextmanager
 def sync(context, prepare):
     repo, source = context['repo'], context['source']
@@ -91,8 +85,8 @@ def sync(context, prepare):
                 undo.callback(saved.rename, live)
             undo.callback(shutil.rmtree, live, ignore_errors=True)
         if context['previous']:
-            resources.callback(restore_resources, repo, context['previous'], context['issue_id'], main_id)
-        run(sys.executable, str(source / 'installation/install.py'), cwd=repo, input=json.dumps([config, issue, main]))
+            resources.callback(launch, repo, ROOT / 'install.py', context['previous'], context['issue_id'], main_id, '--restore')
+        launch(repo, source / 'installation/install.py', config, issue, main)
         discovered = {row['name']: Path(row['path']) for row in json.loads(run('multica', 'sop', 'list', cwd=repo))}
         for folder, name in names:
             if discovered.get(name) != skills / folder:

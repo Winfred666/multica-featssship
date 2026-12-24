@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Featssship staged policy. Runs from Git's working directory with its index."""
 from functools import cache
 import io
@@ -99,7 +98,8 @@ def parser(language):
         from tree_sitter_language_pack import get_parser
         return get_parser(language)
     except (ImportError, LookupError, ValueError, OSError):
-        sys.exit('Guardrail parser unavailable. Run the installer update to restore the local grammars.')
+        sys.exit(f'Guardrail parsers unavailable. Install tree-sitter-language-pack==0.13.0 for {sys.executable}. '
+                 'For Python projects run uv add tree-sitter-language-pack==0.13.0 && uv sync --locked.')
 
 
 def embedded_language(node):

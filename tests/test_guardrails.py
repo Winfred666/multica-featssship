@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'installation'))
 from featssship import bind_direction, check_feature_diff, request_config, with_docs
-from guardrails import POLICY, SOURCE, equip
+from guardrails import POLICY, equip
 
 
 class GuardrailTests(unittest.TestCase):
@@ -145,24 +145,6 @@ esac
         self.assertIn('bench/new.Md', self.git('hook', 'run', 'pre-commit', cwd=code, rejects=True))
         self.git('restore', '--staged', '--worktree', 'bench/new.Md', cwd=code)
         self.git('commit', '-m', 'remove guide', cwd=code)
-
-    def test_parser_setup_fails_before_activation_then_reuses_the_runtime_offline(self):
-        hook = self.git('rev-parse', '--git-path', 'hooks/pre-commit')
-        with patch('guardrails.RUNTIME', self.repo.parent / 'unavailable'), patch('guardrails.find_spec', return_value=None), \
-             patch('guardrails.urlopen', side_effect=OSError('private diagnostic')):
-            with self.assertRaisesRegex(ValueError, 'private guardrail environment') as failure:
-                equip(self.repo, self.config)
-        self.assertNotIn('private diagnostic', str(failure.exception))
-        self.assertEqual(self.git('rev-parse', '--git-path', 'hooks/pre-commit'), hook)
-        self.assertFalse(self.git('status', '--porcelain'))
-        self.assertFalse((self.repo / POLICY).exists())
-        equip(self.repo, self.config)
-        managed = self.repo / '.git/featssship-hooks/policy.py'
-        managed.unlink()
-        self.assertIn('installer update', self.git('hook', 'run', 'pre-commit', rejects=True))
-        with patch('guardrails.venv.create', side_effect=AssertionError), patch('guardrails.urlopen', side_effect=AssertionError):
-            equip(self.repo, self.config)
-        self.assertEqual(managed.read_bytes(), SOURCE.read_bytes())
 
     def test_staged_limits_accept_the_boundary_and_reject_one_extra_line(self):
         equip(self.repo, self.config)
