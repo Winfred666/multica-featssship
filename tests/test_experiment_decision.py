@@ -159,7 +159,8 @@ if len(sys.argv) == 3:
     data = (solution / 'score').read_bytes()
 request = Request(os.environ['MULTICA_SERVER_URL'] + '/judge/' + sys.argv[1], data,
                   {'Authorization': os.environ['FIXTURE_TICKET']})
-print(urlopen(request).read().decode())
+print('unpublished client output')
+sys.exit(int(urlopen(request).read()))
 """)
         client.chmod(0o755)
         post = self.transport.do_POST
@@ -169,19 +170,15 @@ print(urlopen(request).read().decode())
                 return post(request)
             if request.headers.get('Authorization') != self.env['FIXTURE_TICKET']:
                 return request.send_error(403)
-            if request.path == '/judge/diagnostics':
-                request.send_response(200)
-                request.end_headers()
-                return request.wfile.write(self.diagnostic.encode())
             if request.path != '/judge/submit':
                 return request.send_error(404)
             value = request.rfile.read(int(request.headers['Content-Length'])).decode()
             self.measurements.append(value)
-            self.diagnostic = ('broken setup' if self.setup_fault else 'invalid format' if not value.isdecimal()
-                               else 'target missed' if int(value) < 5 else 'pass')
-            request.send_response(200 if self.diagnostic == 'pass' else 422)
+            if self.setup_fault or not value.isdecimal():
+                return request.send_error(422)
+            request.send_response(200)
             request.end_headers()
-            request.wfile.write(b'unpublished client output')
+            request.wfile.write(b'0' if int(value) >= 5 else b'10')
 
         self.transport.do_POST = benchmark
 
@@ -290,34 +287,41 @@ class ExperimentDecisionTests(ExperimentFixture):
             denied = self.ws.call('judge', operation, env=worker, ok=False)
             self.assertIn('403', denied.stderr)
 
-        def failed(reason):
-            failure = self.step('measure')
-            self.assertEqual(self.ws.call('judge', 'diagnostics', env=self.env).stdout.strip(), reason)
-            self.assertIn('benchmark fault', failure['instruction'])
-            self.assertEqual(self.saved()['status'], 'review')
-            self.assertNotIn('featssship.experiment_evaluation', self.ws.db()['issues'][self.issue]['metadata'])
-            self.assertNotIn('unpublished client output', json.dumps([failure, self.ws.db()]))
-
-        for value, reason in [('bad', 'invalid format'), (2, 'target missed')]:
-            self.candidate(value)
-            failed(reason)
-            self.assertEqual(self.step('rework', '--finding', reason)['status'], 'develop')
-            self.assert_pair('in_progress')
-            self.assertTrue(any(reason in row['content'] and row['issue_id'] == self.child
-                                for row in self.ws.db()['comments']))
+        for count in range(1, 5):
+            self.candidate(count)
+            self.assertEqual(self.step('measure')['status'], 'review')
+            if count == 4:
+                self.assertEqual(self.step('measure')['status'], 'review')
+            self.assertEqual(self.saved()['failure_count'], count)
+            self.step('rework', '--finding', 'Improve the score.')
+        self.candidate(3)
+        self.setup_fault = True
+        self.assertEqual(self.step('measure')['status'], 'review')
+        self.assertEqual(self.saved()['failure_count'], 4)
+        self.setup_fault = False
+        self.assertEqual(self.step('measure')['status'], 'manual_heal')
+        state = self.saved()
+        self.assertEqual(state['failure_count'], 5)
+        self.assertNotIn('featssship.experiment_evaluation', self.ws.db()['issues'][self.issue]['metadata'])
+        rows = {row['id']: row for row in self.ws.db()['comments']}
+        card = rows[state['questionnaire']['que_comment_id']]
+        forward = rows[state['questionnaire']['forwarded_comment_id']]
+        self.assertEqual((forward['issue_id'], forward['parent_id']), (self.main, self.thread))
+        choices = json.loads(card['content'].split('\n', 1)[1])['next_step']
+        self.assertEqual([choice['instruction'] for choice in choices], ['Rework', 'Cancel'])
+        self.answer('rework', finding='Improve the score.')
+        self.assert_pair('in_progress')
 
         self.candidate(8)
         commit = self.saved()['commit']
-        self.setup_fault = True
-        failed('broken setup')
-        self.setup_fault = False
         (self.tree / self.score_path).write_text('0')
         self.ws.call('git', 'commit', '-am', 'later work', cwd=self.tree)
         (self.tree / self.score_path).write_text('1')
         (self.tree / self.score_path).with_name('untracked').touch()
         self.assertEqual(self.step('measure')['status'], 'report')
         self.assertEqual(self.saved()['commit'], commit)
-        self.assertEqual(self.measurements, ['bad', '2', '8', '8'])
+        self.assertEqual(self.saved()['failure_count'], 0)
+        self.assertEqual(self.measurements, ['1', '2', '3', '4', '3', '3', '8'])
         self.assertNotIn('unpublished client output', json.dumps(self.ws.db()))
 
     def test_cancel(self):

@@ -33,9 +33,10 @@ PATHS = {
         'done amend amending push merge_result',
     ),
     'split-feature': (
-        'ready prepare develop candidate_ready review measure report submit manual_approve approve integration integrate merge_result done',
+        'ready prepare develop candidate_ready review measure measurement report submit manual_approve approve integration integrate merge_result done',
         'merge_result manual_approve', 'done amend amending push integration',
-        'ready setup_fault ready', 'measure review rework', 'manual_approve rework develop', 'manual_approve cancel FINISHED',
+        'measurement manual_heal rework', 'manual_heal cancel',
+        'ready setup_fault ready', 'measurement review rework', 'manual_approve rework develop', 'manual_approve cancel FINISHED',
     ),
 }
 
@@ -196,9 +197,9 @@ def check_graph(role, workflow):
                 allowed = {'uninstall'} if inactive else targets - ({'uninstall'} if name != 'finished' else set())
                 if role != 'installation' or {choice.name for choice in choices} != allowed:
                     raise ValueError(f'{role}: invalid choices at {name}')
-    branches = {'feature': {'approval', 'merge_result'}, 'split-feature': {'merge_result'}}.get(role, set())
+    branches = {'feature': {'approval', 'merge_result'}, 'split-feature': {'measurement', 'merge_result'}}.get(role, set())
     if set(workflow.branches) != branches or any(branch.select for branch in workflow.branches.values()):
-        raise ValueError('Only the review and publication actions may select the next phase.')
+        raise ValueError('Only review, measurement and publication actions may select the next phase.')
     check_approval(role, workflow)
 
 

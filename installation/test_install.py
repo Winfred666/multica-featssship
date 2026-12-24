@@ -165,7 +165,7 @@ runpy.run_path('benchmark/scripts/common/check.py')
         self.git('commit', '-am', 'Fail the public fixture', cwd=tree)
         code = """from score import evaluate
 import sys
-for commit, passed in [('HEAD^', True), ('HEAD', False)]:
+for commit, passed in [('HEAD^', True), ('HEAD', None)]:
     state = dict(base='HEAD^', commit=commit, worktree=sys.argv[1])
     binding = dict(scope='solution/', experiment=dict(test_entry=sys.argv[2]))
     assert evaluate(dict(state=state, binding=binding)) == passed

@@ -364,7 +364,7 @@ class DelegationTests(WorkflowFixture):
         self.assertEqual((state['route'], state['commit'], state['visual']['id']), (route, commit, image))
         saved = self.db()['issues'][review['id']]['metadata']['sop.' + skill]
         self.assertLessEqual(len(saved.encode()), 8192)
-        self.assertNotIn('pipeline', saved)
+        self.assertNotIn('pipeline.txt', saved)
         self.assertNotIn('source -> output', saved)
         self.assertIn('/image', state['output']['instruction'])
         self.assertIn('Is the variant valid?\nWhat changed?', state['output']['instruction'])

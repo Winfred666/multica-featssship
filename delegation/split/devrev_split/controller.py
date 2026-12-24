@@ -9,8 +9,8 @@ from adoption import EVALUATION_KEY, amend, finish, locked_issue, pair_status, p
 from exp_layout import public_checks
 from shipping import COMPLETION_EDGES, approval_options, completion_nodes, require_replay
 from thread import deliver_handoff as artifacts, handoff_on_save, require_member_answer
-from score import evaluate
-from sop import Completed, Option, Parameter, State, Workflow
+from score import REPORT_GUIDANCE, REVIEW_GUIDANCE, evaluate, needs_heal, report, review
+from sop import Branch, Completed, Option, Parameter, State, Workflow
 
 DEVELOPER_REPLY_GUIDANCE = (
     'Edit only the prepared variant folder. Never import from REV. '
@@ -194,32 +194,25 @@ def submitted(args, context):
                            parent=state['review_thread'])
 
 
-def review(context):
-    state = context['state']
-    details = [state['variant'] + ' @ ' + state['commit'], state['route']]
-    if state['visual']:
-        details.append(state['visual']['url'])
-    details.extend(context['binding']['questions'])
-    if state.get('passed') is False:
-        details.append('EXP command failed. Inspect the protected benchmark logs. Fix setup and retry measure on this '
-                       'commit without changing the rules, data or solution. If blocked, report the benchmark fault '
-                       'and leave review pending. For an invalid submission or missed competition target, use '
-                       'rework --finding with a public reason. Never disclose private inputs or logs.')
-    else:
-        details.append('Inspect the pinned candidate without editing. Run measure. Only exit 0 passes.')
-    return {'instruction': '\n'.join(details)}
-
-
 def measure(args, context):
     """```dot
-    digraph measure { pinned_solution_dir -> local_driver -> save_pass; local_driver -> diagnose_failure; }
+    digraph measure { pinned_commit -> driver -> measurement;
+        measurement -> report [label="pass, reset count"];
+        measurement -> review [label="unscored halt or misses 1-4"];
+        measurement -> manual_heal [label="fifth or later miss"]; }
     ```"""
     state = context['state']
-    if not state.get('passed'):
+    if state.get('passed') is None:
         state['passed'] = evaluate(context)
-        if not state['passed']:
+        if state['passed'] is None:
             return {'phase': 'review'}
+        state['failure_count'] = 0 if state['passed'] else state.get('failure_count', 0) + 1
         context['save_state']()
+    if needs_heal(state):
+        pair_status(context, 'in_review')
+        return {'phase': 'manual_heal', 'this_round_reply_guidance': 'End this turn silently.'}
+    if not state['passed']:
+        return {'phase': 'review'}
     evidence = {key: state[key] for key in ('variant', 'base', 'commit', 'route', 'submission', 'visual', 'passed')}
     settings = context['binding'].get('experiment', {})
     baseline = context['issue']['metadata'].get('baseline_score', settings.get('baseline_score'))
@@ -227,17 +220,6 @@ def measure(args, context):
         state['baseline_score'] = evidence['baseline_score'] = baseline
     link_config(context['issue_id'], evidence, EVALUATION_KEY)
     return {'phase': 'report'}
-
-
-def report(context):
-    state = context['state']
-    details = [state['variant'] + ' @ ' + state['commit'], state['route']]
-    if 'baseline_score' in state:
-        details.append(f"Baseline {state['baseline_score']}")
-    return {'instruction': '\n'.join([*details,
-            *context['binding']['questions'], 'Answer the questions in one self-contained, conclusion-first paragraph. '
-            'Use the protected results to give the strongest measured comparison and material tradeoff. '
-            'Disclose missing evidence. Omit private inputs, raw output and the Developer route.'])}
 
 
 def delivery(conclusion, context):
@@ -279,9 +261,13 @@ def submit(args, context):
 
 def human(context):
     binding, state = context['binding'], context['state']
-    report = f"./{binding['main_issue_id']}#comment-{state['delivered']}"
+    if state.get('delivered'):
+        report = f"./{binding['main_issue_id']}#comment-{state['delivered']}"
+        content = f"/note [Review {state['variant']}]({report})."
+    else:
+        content = f"/note {state['variant']} missed the target. Request rework or cancel this experiment."
     return {'issue_id': binding['main_issue_id'], 'thread': binding['dispatch_thread'],
-            'id': None, 'content': f"/note [Review {state['variant']}]({report})."}
+            'id': None, 'content': content}
 
 
 def decide(args, context):
@@ -291,8 +277,8 @@ def decide(args, context):
     ```"""
     state = context['state']
     if context['phase'] == 'review':
-        if args.event != 'rework' or state.get('passed') is not False:
-            raise ValueError('Only return a failed submission for rework after measurement.')
+        if args.event != 'rework' or state.get('passed', True) or needs_heal(state):
+            raise ValueError('Run measure before requesting corrections.')
     else:
         require_member_answer(context, state)
     if args.event == 'approve':
@@ -321,10 +307,13 @@ workflow = Workflow(
                    Parameter('--commit', 'Optional full HEAD assertion', required=False),
                    Parameter('--visual-attachment', 'Disambiguate linked image', required=False))),
     State('review', 'Inspect the pinned variant.', precheck=observed, owner=reviewer,
-          view=review, preview='Inspect {variant}, its route and questions before measurement.'),
+          view=review, preview=REVIEW_GUIDANCE),
     Option('measure', 'Run the Reviewer command on the pinned candidate.', measure),
+    Branch('measurement', 'Pass, unscored halt, first four misses or fifth and later misses?'),
+    State('manual_heal', 'Target missed. Request rework on this pair or cancel the experiment?',
+          precheck=observed, owner=human),
     State('report', 'Write the measured conclusion.', precheck=observed, owner=reviewer,
-          view=report, preview='Explain the measured comparison and tradeoff.'),
+          view=report, preview=REPORT_GUIDANCE),
     Option('submit', 'Send the conclusion and original route to MAIN.', submit,
            params=(Parameter('--review', 'One conclusion-first measured comparison and tradeoff paragraph'),)),
     State('manual_approve', 'Adopt this variant and cancel its module competitors after integration?', precheck=observed, owner=human),
@@ -338,7 +327,9 @@ workflow = Workflow(
     Option('push', 'Score the committed amendment and request MAIN integration.', push),
     edges=(('ready', 'setup_fault'), ('setup_fault', 'ready'), ('ready', 'prepare'), ('prepare', 'develop'),
            ('develop', 'candidate_ready'), ('candidate_ready', 'review'),
-           ('review', 'measure'), ('measure', 'review'), ('review', 'rework'), ('measure', 'report'),
+           ('review', 'measure'), ('measure', 'measurement'), ('review', 'rework'),
+           ('measurement', 'report'), ('measurement', 'review'), ('measurement', 'manual_heal'),
+           ('manual_heal', 'rework'), ('manual_heal', 'cancel'),
            ('report', 'submit'), ('submit', 'manual_approve'),
            ('manual_approve', 'approve'), ('approve', 'integration'), ('integration', 'integrate'),
            ('integrate', 'merge_result'), ('merge_result', 'manual_approve'),

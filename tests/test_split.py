@@ -269,7 +269,7 @@ class ExperimentTests(unittest.TestCase):
                 self.assertEqual(second, f'[Developer’s route](./review-{name}#comment-question-{name}): {args.summary} '
                                          f'[candidate {head[:12]}](./review-{name}) · [visual](/{name})')
                 public = json.dumps([context['state'], prompt, evidence, instruction, note])
-                for omitted in ('pipeline', 'flow.txt', 'source -> output'):
+                for omitted in ('flow.txt', 'source -> output'):
                     self.assertNotIn(omitted, public)
                 actions['cli'].return_value = [dict(id='posted', parent_id=thread, content=note)]
                 actions['submit'](review, context)

@@ -32,8 +32,7 @@ class ExperimentWinnerTests(ExperimentFixture):
             ws.call('git', 'commit', '-m', subject, cwd=tree)
             command, reply = ws.batch_callback(SKILL, actor, 'candidate_ready', 'agent', summary='Public checks passed.')
             self.step(*command[4:], actor=reply)
-            self.step('measure', actor=actor)
-            if score < 5:
+            if self.step('measure', actor=actor)['status'] == 'review':
                 self.step('rework', '--finding', 'Improve the score.', actor=actor)
                 ws.call('git', 'commit', '--allow-empty', '-m', 'rework in progress', cwd=tree)
             else:

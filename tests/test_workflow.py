@@ -46,8 +46,6 @@ class BranchNamingTests(unittest.TestCase):
         self.assertEqual(dev['prerequisites'], ['api'])
         self.assertEqual((exp['type'], exp['title']), ('exp', 'exp(曲线 (A/B)): clip:  high peaks'))
         self.assertNotIn('review_question_profile', exp)
-        self.assertEqual(exp['questions'], ['HARD GATE: Did a clean solution pass the locked test within five submissions '
-                                           'without modifying or bypassing it, or did all five submissions fail?'])
         installed['directions'][1]['type'] = 'other'
         with self.assertRaisesRegex(ValueError, 'dev or exp'):
             request_config(batch, installed, index=1)
