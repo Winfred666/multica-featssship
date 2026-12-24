@@ -39,9 +39,9 @@ ROLE_DEFAULTS = {
 def defaults(issue):
     source = cli('agent', 'get', issue['assignee_id'])
     settings = {key: source.get(key, '') for key in ('runtime_id', 'model', 'thinking_level')}
-    minimal = ('Every addition necessary for the request? Reject obsolete code/stale tests, '
-               'unnecessary hard-coded tests, deleted-behavior tests, unrequested documentation, '
-               'active-development legacy paths/compatibility fallbacks/safety backups/migrations.')
+    minimal = ('Does this use native OS/library primitives rather than DIY parsers or ad-hoc glue? '
+               'If a workaround leaks, demand a simpler mechanism—never edge-case patches. '
+               'Delete superseded code and docs; keep only minimal contract tests and self-explanatory code.')
     return {'repository': '', 'parent_branch': 'main', 'manual': True,
             'review_question_profiles': {
                 'minimal': minimal,
