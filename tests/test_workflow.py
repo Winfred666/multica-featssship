@@ -236,9 +236,8 @@ class WorkflowFixture(unittest.TestCase):
 
     def python_project(self):
         (self.repo / 'pyproject.toml').write_text(
-            '[project]\nname="fixture"\nversion="1.0"\nrequires-python=">=3.11"\n'
-            'dependencies=["tree-sitter==0.25.2", "tree-sitter-language-pack==0.13.0"]\n'
-            '[tool.uv]\nrequired-version="==0.11.11"\n')
+            '[project]\nname="fixture"\nversion="1.0"\n'
+            'dependencies=["tree-sitter==0.25.2", "tree-sitter-language-pack==0.13.0"]\n')
         subprocess.run(['uv', 'sync', '--offline', '--python', sys.executable],
                        cwd=self.repo, capture_output=True, check=True)
         self.call('git', 'add', 'pyproject.toml', 'uv.lock')

@@ -1,6 +1,6 @@
 """Reserve one measured variant per MAIN module and release its competitors after publication."""
 import atexit
-from contextlib import chdir, suppress
+from contextlib import ExitStack, suppress
 import json
 import os
 import re
@@ -120,7 +120,8 @@ def cancel_competitors(context, module):
         if reviewer_module(row) != module or not config_ref(row, 'sop.' + context['skill']):
             continue
         try:
-            with dispatch_lock(context['common'], row['id']), chdir(Path.cwd()):
+            with dispatch_lock(context['common'], row['id']), ExitStack() as cleanup:
+                cleanup.callback(os.chdir, Path.cwd())
                 cancel_pair(context, row['id'], module)
         except (OSError, ValueError) as error:
             blocked.append(f"{row['id']}: {error}")

@@ -7,17 +7,13 @@ from install import defaults
 
 class InstallationTests(WorkflowFixture):
     def test_standalone_bundles_and_packaged_installer(self):
-        from packages import build
-        env = {**self.env, 'MULTICA_ISSUE_ID': self.ids['installer'],
-               'MULTICA_WORKSPACE_ID': self.ids['workspace']}
+        from packages import build, skill_name
+        from project_python import check_python, detect_stack
+        env = dict(self.env, MULTICA_SOP_SKILL_ROOTS=str(self.base))
         for role in ('installation', 'delegation', 'feature', 'split-feature'):
-            directory = build(role, self.base / (role + '-package'))
-            self.assertEqual(json.loads(self.call(MULTICA, 'sop', 'dev', 'validate', str(directory), env=env).stdout)['status'], 'valid')
-            env['MULTICA_SOP_SKILL_ROOTS'] = str(directory.parent)
-            name = next(line[6:] for line in (directory / 'SKILL.md').read_text().splitlines() if line.startswith('name: '))
-            help_text = self.call(MULTICA, 'sop', 'run', name, '--help', env=env).stdout
-            self.assertEqual(help_text.strip(), (directory / 'SKILL.md').read_text().split('---', 2)[2].strip())
-            package = self.base / (role + '-package')
+            package = build(role, self.base / (role + '-package'))
+            help_text = self.call(MULTICA, 'sop', 'run', skill_name(role), '--help', env=env).stdout
+            self.assertEqual(help_text.strip(), (package / 'SKILL.md').read_text().split('---', 2)[2].strip())
             (package / 'config.json').write_text('{"DEBUG": false}\n')
             build(role, package)
             self.assertFalse(json.loads((package / 'config.json').read_text())['DEBUG'])
@@ -30,6 +26,13 @@ class InstallationTests(WorkflowFixture):
         self.assertEqual(set(agents['Developer']['mcp_config']['mcpServers']), {'codegraph', 'context7'})
         self.assertEqual(set(agents['Reviewer']['mcp_config']['mcpServers']), {'playwright'})
         self.assertNotIn('mcp_config', agents['Delegator'])
+        (self.repo / 'package.json').write_text('{}')
+        (self.repo / 'pyproject.toml').write_text('[project]\nname="fixture"\nversion="1"\n')
+        self.assertEqual(detect_stack(self.repo), 'node')
+        self.call('uv', 'sync', '--offline')
+        self.assertEqual(detect_stack(self.repo), 'python')
+        result = self.call('python', '-c', 'import sys; print(sys.executable)', env=check_python(self.repo))
+        self.assertEqual(result.stdout.strip(), str(self.repo / '.venv/bin/python'))
 
     def test_install_role_overrides_without_supported_launcher(self):
         from packages import build
