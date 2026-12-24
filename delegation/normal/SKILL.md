@@ -33,5 +33,9 @@ the current full config. Do not repeat unchanged settings or questions.
 
 ## Before dispatching EXP
 
+MAIN must read the local `experiment.test_entry` driver. Dispatch only if its
+required `benchmark/data/rev/` files exist and its numeric pass threshold is set.
+Keep setup local. [Human confirmation at `outer_decide`](./controller.py) alone authorizes scoring.
+
 See `../common/batch.py` for draft guidance and `../common/experiment.py` for
 validation (packaged as `./batch.py` and `./experiment.py`).
