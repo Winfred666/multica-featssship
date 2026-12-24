@@ -316,9 +316,9 @@ def decide(args, context):
 
 
 workflow = Workflow(
-    State('ready', 'Prepare one Developer child from MAIN’s pinned base. Never fetch or manage submodules. '
-          'For missing dependencies, gitlink recovery or unavailable evaluation, send setup_fault to MAIN. '
-          'Keep the benchmark script, data and diagnostics private.', initial=True, precheck=observed, owner=reviewer),
+    State('ready', 'Prepare one Developer child from MAIN’s pinned base. Never fetch or manage submodules. Keep the benchmark script, data and diagnostics private. '
+          'You may edit any project code to restore the lock-in gate at its original strength. Fix setup and run `prepare` this turn. '
+          'If blocked, run `setup_fault --reason` now to tell MAIN in one short sentence what failed and what help you need.', initial=True, precheck=observed, owner=reviewer),
     Option('prepare', 'Address development to Developer.', prepare),
     Option('setup_fault', 'Request project setup from MAIN before development.', setup_fault,
            params=(Parameter('--reason', 'Public setup problem. Omit private inputs and logs.'),)),
