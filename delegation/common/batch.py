@@ -6,6 +6,7 @@ import tempfile
 from urllib.parse import quote
 import uuid
 
+from experiment import validate_experiment
 from featssship import (DELEGATION_KEY, check_main, cli, config_ref, delegation_config, docs_direction,
                         download_config, git, link_config, read_config)
 
@@ -18,12 +19,16 @@ FIELDS = {**dict.fromkeys(('name', 'request', 'direction', 'title', 'module', 'a
           'manual': bool, 'experiment': dict, 'sandbox': dict, 'questions': list}
 DRAFT_PROMPT = ('Read <file path>. Edit only issues offline. Use refresh --config-file PATH for human confirmation '
                 'or hotpatch for one explicitly requested short patch. '
-                'For each EXP, supply module (exact shared text) and action (what this variant tries). '
-                'The commit subject is exp(<module>): <action>. The live rev-exp title groups variants on this MAIN '
-                'across batches and directions. Only one can win per module. '
-                'For EXP, set experiment.test_entry (benchmark/scripts/rev/ checker, absolute solution directory in argv[1], exit 0 passes) '
-                'and experiment.solution_template (solution/ folder) to committed paths. State filenames, '
-                'submission format and pass criteria in request. Prepare read-only dependencies. '
+                'EXP: reuse what fits across variants. If anything is missing or too broad, delegate one reviewed DEV to complete the set: '
+                '(1) small runnable baseline in a task-specific solution/ subdirectory (experiment.solution_template); '
+                '(2) Developer-owned configurable caller in benchmark/scripts/dev/<experiment>/ using only allowed DEV data; '
+                '(3) locked task-specific checker in benchmark/scripts/rev/<experiment>/ (experiment.test_entry; '
+                'argv[1] is the absolute solution directory; exit 0 passes). '
+                'DEV and REV share one correctness checker in REV, read-only to MAIN and EXP-DEV. '
+                'Keep private dataset wiring, inputs and results inaccessible to DEV. '
+                'Before drafting EXP, MAIN verifies compatibility from commits. Never run private checks. '
+                'Supply exact shared module and variant action for exp(<module>): <action>. Live rev-exp titles group variants '
+                'across MAIN batches and directions. One winner per module. '
                 'Route only explicitly requested documentation to DEV direction "<docs direction>". Split mixed requests into separate '
                 'code and docs issues. No other direction may write Markdown. Keep READMEs brief and link to detailed docs.')
 OUTER_PROMPT = 'Only a human can confirm. A human or MAIN can request changes.'
@@ -215,6 +220,10 @@ def refresh(args, context):
         upload [label="Publish batch attachment"]; read -> upload; }
     ```"""
     config = batch_config(json.loads(Path(args.config_file).read_text()), context)
+    bases = {}
+    for item in config['resolved']:
+        if item['type'] == 'exp':
+            validate_experiment(item, bases)
     row = publish(context, Path(context['config_path']).name, config)
     context['attachment'] = row
     context['state']['attachment_id'] = row['id']

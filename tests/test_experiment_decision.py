@@ -49,29 +49,53 @@ class ExperimentDispatchTests(test_workflow.WorkflowFixture):
         self.assertEqual(children(), {child: ('todo', base) for child in pending})
         return base, list(pending.values())
 
-    def test_experiment_paths_block_dispatch_before_any_child(self):
+    def test_experiment_paths_before_confirmation_and_variant_preparation(self):
         trial = dict(name='trial', type='exp', scope='.', test_command='true', questions=['Pass?'])
         self.write_answers(dict(self.read_answers(), directions=[trial]))
         self.install()
-        paths = self.experiment_paths()
+        generic = self.experiment_paths(name='review.py', template='solution/unrelated/')
+        paths = self.experiment_paths(template='solution/ranking/baseline/')
         item = dict(name='sample', module='score', action='sample', request='Write an integer of at least 5 in score.', experiment=paths)
         main, _, name, env, path = self.start_batch([item])
         run = (test_workflow.MULTICA, 'sop', 'run', name)
         local = 'benchmark/scripts/rev/local.py'
         (self.repo / local).write_text('exit(0)')
         for key, value in [('test_entry', ''), ('solution_template', ''), ('test_entry', local),
-                           ('test_entry', 'benchmark/scripts/rev'), ('solution_template', 'solution/variant/score')]:
+                           ('test_entry', 'benchmark/scripts/rev'), ('solution_template', paths['solution_template'] + 'score')]:
             with self.subTest(key=key, value=value):
                 path.write_text(json.dumps({'issues': [dict(item, experiment=dict(paths, **{key: value}))]}))
                 result = self.call(*run, 'hotpatch', env=env, ok=False)
                 self.assertIn(key, json.loads(result.stdout)['error']['message'])
-        second = dict(item, name='next', experiment={'test_entry': paths['test_entry']})
+        second = dict(item, name='next', action='next')
+        before = self.db()
+        for key, invalid in [('experiment', dict(generic, solution_template='solution/')),
+                             ('solution_template', dict(paths, solution_template='solution')),
+                             ('test_entry', dict(paths, test_entry=generic['test_entry'])),
+                             ('test_entry', dict(paths, test_entry=local)),
+                             ('solution_template', dict(paths, solution_template='solution/missing/'))]:
+            with self.subTest(invalid=invalid):
+                path.write_text(json.dumps({'issues': [item, dict(second, experiment=invalid)]}))
+                result = self.call(*run, 'refresh', '--config-file', path, env=env, ok=False)
+                self.assertIn(key, json.loads(result.stdout)['error']['message'])
+        db = self.db()
+        self.assertEqual(db['attachments'], before['attachments'])
+        self.assertEqual(db['comments'], before['comments'])
+        self.assertEqual(config_ref(db['issues'][main['id']], 'sop.' + name)['status'], 'edit')
+
         path.write_text(json.dumps({'issues': [item, second]}))
         self.call(*run, 'refresh', '--config-file', path, env=env)
-        command, actor = self.batch_callback(name, env)
-        result = self.call(*command, env=actor, ok=False)
-        self.assertIn('solution_template', json.loads(result.stdout)['error']['message'])
-        self.assertFalse(any(row.get('parent_issue_id') == main['id'] for row in self.db()['issues'].values()))
+        self.confirm(name, env)
+        db = self.db()
+        for variant in ('sample', 'next'):
+            review = next(row for row in db['issues'].values() if row['title'] == 'rev-exp(score): ' + variant)
+            thread = next(row['id'] for row in db['comments'] if row['issue_id'] == review['id'])
+            actor = dict(env, MULTICA_ISSUE_ID=review['id'], MULTICA_AGENT_ID=review['assignee_id'], MULTICA_COMMENT_ID='')
+            self.call(test_workflow.MULTICA, 'sop', 'run', SKILL, '--thread', thread, env=actor)
+            self.call(test_workflow.MULTICA, 'sop', 'run', SKILL, 'prepare', env=actor)
+            state = config_ref(self.db()['issues'][review['id']], 'sop.' + SKILL)
+            folder = Path(state['worktree']) / 'solution/ranking' / variant
+            self.assertEqual(list(folder.iterdir()), [folder / 'score'])
+            self.assertEqual((folder / 'score').read_text(), '0')
 
 
 class ExperimentFixture(unittest.TestCase):

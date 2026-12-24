@@ -7,10 +7,11 @@ def validate_experiment(request, bases):
     settings = request.get('experiment', {})
     entry = settings.get('test_entry', '')
     template = settings.get('solution_template', '').rstrip('/')
-    if not entry.startswith(EXP_SCRIPTS) or '..' in Path(entry).parts or entry != str(Path(entry)):
-        raise ValueError(f'Set experiment.test_entry to a checker script under {EXP_SCRIPTS}.')
-    if not (template + '/').startswith(EXP_SOLUTION) or '..' in Path(template).parts or template != str(Path(template)):
-        raise ValueError(f'Set experiment.solution_template to a directory in {EXP_SOLUTION}.')
+    checker = Path(entry)
+    if not entry.startswith(EXP_SCRIPTS) or '..' in checker.parts or entry != str(checker) or checker.name == 'review.py':
+        raise ValueError(f'Set experiment.test_entry to a task or comparison checker under {EXP_SCRIPTS}, not review.py.')
+    if not template.startswith(EXP_SOLUTION) or '..' in Path(template).parts or template != str(Path(template)):
+        raise ValueError(f'Set experiment.solution_template to an experiment-specific baseline subdirectory of {EXP_SOLUTION}.')
 
     repo = Path(git(Path(__file__).resolve().parent, 'rev-parse', '--show-toplevel'))
     check_repo(repo, request)
@@ -19,7 +20,7 @@ def validate_experiment(request, bases):
         parent = 'refs/remotes/origin/' + branch
         git(repo, 'fetch', '--no-recurse-submodules', '--no-write-fetch-head', 'origin', '+refs/heads/' + branch + ':' + parent)
         bases[branch] = git(repo, 'rev-parse', parent + '^{commit}')
-    base = request['git_base_commit'] = bases[branch]
+    base = bases[branch]
     rows = git(repo, '--no-replace-objects', '--literal-pathspecs', 'ls-tree', '-z',
                '--format=%(path) %(objectmode)', base, '--', entry, template)
     modes = dict(row.rsplit(' ', 1) for row in rows.split('\0') if row)
@@ -28,6 +29,7 @@ def validate_experiment(request, bases):
         raise ValueError('experiment.test_entry must be a committed Python or shebang script on ' + branch + '.')
     if modes.get(template) != '040000':
         raise ValueError('experiment.solution_template must be a committed directory on ' + branch + '.')
+    return base
 
 
 def exp_label(issue_id):
