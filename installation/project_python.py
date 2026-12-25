@@ -1,4 +1,4 @@
-"""Use the target MAIN checkout's locked Python from every worktree."""
+"""Select and verify project Python environments for MAIN and its worktrees."""
 import os
 from pathlib import Path
 import subprocess
@@ -14,6 +14,21 @@ def main_root(worktree=None):
 
 def python(repo):
     return str(repo / '.venv/bin/python')
+
+
+def uv_project(repo):
+    return (repo / 'pyproject.toml').is_file() and (repo / 'uv.lock').is_file()
+
+
+def uv_environment(worktree):
+    from featssship import git
+    venv = worktree / '.venv'
+    if venv.is_symlink():
+        raise ValueError(f'Unlink {venv} before preparing a private worktree environment.')
+    env = dict(os.environ, UV_PROJECT_ENVIRONMENT=str(venv), VIRTUAL_ENV=str(venv))
+    common = Path(git(worktree, 'rev-parse', '--path-format=absolute', '--git-common-dir'))
+    env.setdefault('UV_CACHE_DIR', str(common / 'featsship-envs/uv'))
+    return env
 
 
 def python_script(path):
@@ -45,11 +60,17 @@ def detect_stack(repo):
     return 'python' if any(path.is_file() for path in repo.glob('*.py')) else 'other'
 
 
-def check_python(repo, config=None):
+def check_worktree_python(worktree, binding):
+    if binding.get('type') == 'dev' and uv_project(worktree):
+        return check_python(worktree, env=uv_environment(worktree))
+    return check_python(main_root(worktree), binding)
+
+
+def check_python(repo, config=None, *, env=os.environ):
     if config is not None and not uses_python(repo, config):
         return None
     venv = repo / '.venv'
-    env = {k: v for k, v in os.environ.items() if k not in ('PYTHONPATH', 'PYTHONHOME', 'PYTHONUSERBASE')}
+    env = {k: v for k, v in env.items() if k not in ('PYTHONPATH', 'PYTHONHOME', 'PYTHONUSERBASE')}
     env.update(VIRTUAL_ENV=str(venv), PATH=str(venv / 'bin') + os.pathsep + env['PATH'])
     try:
         if not (repo / 'uv.lock').is_file() or not (venv / 'pyvenv.cfg').is_file() or not os.access(python(repo), os.X_OK):

@@ -186,7 +186,9 @@ def dispatch_item(child, request):
         base = git(worktree, 'rev-parse', 'HEAD')
         cli('issue', 'metadata', 'set', child['id'], '--key', 'git_base_commit', '--value', base, '--type', 'string')
     bind_direction(worktree, request)
-    prepare_environment(repo, worktree)
+    interpreter = prepare_environment(repo, worktree)
+    if not interpreter and uses_python(repo, request):
+        interpreter = python(repo)
     index_worktree(worktree)
     skill = Path('.agents/skills/multica-featssship-develop-review')
     if not (worktree / skill).exists():
@@ -201,8 +203,8 @@ def dispatch_item(child, request):
                    '\n\n' + guidance +
                    '\n\nScope: ' + request['scope'] + f'\n\nFeature commit: `{commit}`' +
                    '\n\nTest: `' + request['test_command'] + '`' +
-                   (f'\n\nUse `{shlex.quote(python(repo))}` for Python in this worktree.' if uses_python(repo, request) else '') +
-                   '\n\nBefore dependency changes/npm install, unlink a linked node_modules and run npm ci --include=dev for a private install. Never mutate the shared snapshot. Detach linked .env before branch-specific edits.' +
+                   (f'\n\nUse `{shlex.quote(interpreter)}` for Python in this worktree.' if interpreter else '') +
+                   '\n\nBefore dependency changes/npm install, unlink a linked node_modules and run npm ci --include=dev for a private install. Never mutate the shared snapshot. Detach linked `.env*` and `*.env` files before branch-specific edits.' +
                    '\n\nUse the prepared feature worktree: ' + str(worktree) + '\n\n' +
                    entry_command('multica-featssship-develop-review'))
     cli('issue', 'update', child['id'], '--title', title, '--description-stdin', '--no-start', input=description)

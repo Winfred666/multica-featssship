@@ -3,11 +3,10 @@ import json
 import os
 from pathlib import Path
 import shlex
-import subprocess
 import sys
 
 from project_python import check_python, main_root, python, python_script, uses_python
-from featssship import EXP_INPUTS, EXP_SCRIPTS, EXP_SOLUTION, exclude_local, git
+from featssship import EXP_INPUTS, EXP_SCRIPTS, EXP_SOLUTION, exclude_local, git, ignore_directory_link, ignored
 
 PATHS = {
     'solution': EXP_SOLUTION,
@@ -29,18 +28,24 @@ TEMPLATE = 'featssship.exp.json'
 SUBJECT = 'chore: initialize EXP layout'
 
 
-def link_benchmarks(worktree, destination=None):
+def link_benchmarks(worktree, destination=None, *, dev=False):
     """Share MAIN's ignored directories with a branch or a measurement directory."""
     main = main_root(worktree)
-    for name in LOCAL:
+    names = (*LOCAL, 'benchmark/result', 'result', 'data') if dev else LOCAL
+    for name in names:
         source, target = main / name, (destination or worktree) / name
-        if not source.is_dir() or target.resolve() == source:
+        if not source.is_dir() or not ignored(main, name):
             continue
-        if subprocess.run(['git', 'check-ignore', '-q', '--', name], cwd=main).returncode == 0:
-            if target.exists() or target.is_symlink():
-                raise ValueError(f'Preserve the existing {target} before linking MAIN’s benchmarks.')
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.symlink_to(source, target_is_directory=True)
+        if dev:
+            if target.exists() or target.is_symlink() or not ignored(worktree, name + '/'):
+                continue
+            ignore_directory_link(worktree, name)
+        elif target.resolve() == source:
+            continue
+        elif target.exists() or target.is_symlink():
+            raise ValueError(f'Preserve the existing {target} before linking MAIN’s benchmarks.')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.symlink_to(source, target_is_directory=True)
 
 
 def driver_command(repo, path):

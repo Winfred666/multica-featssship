@@ -8,7 +8,7 @@ import re
 import shlex
 import subprocess
 import tempfile
-from project_python import check_python, main_root as repo_root
+from project_python import check_worktree_python, main_root as repo_root
 
 CONFIG_KEY = 'featssship.config'
 ROLE_IDS = {role: 'installed_' + role + '_id' for role in ('delegator', 'developer', 'reviewer')}
@@ -252,7 +252,7 @@ def docs_work(binding):
 
 def bind_direction(worktree, binding):
     from exp_layout import link_benchmarks
-    link_benchmarks(worktree)
+    link_benchmarks(worktree, dev=binding.get('type') == 'dev')
     directory = Path(git(worktree, 'rev-parse', '--absolute-git-dir'))
     policy = {'allowed': docs_work(binding), 'docs_direction': binding['docs_direction']}
     (directory / 'featssship-markdown').write_text(json.dumps(policy))
@@ -324,8 +324,18 @@ def exclude_local(repo, patterns=('/.codegraph/', '/.multica/featssship/', '/.ag
             output.write(b'\n'.join(missing) + b'\n')
 
 
+def ignored(repo, name):
+    return subprocess.run(['git', 'check-ignore', '-q', '--', name], cwd=repo).returncode == 0
+
+
+def ignore_directory_link(worktree, name):
+    """A directory-only ignore rule does not cover its replacement symlink."""
+    if not ignored(worktree, name):
+        exclude_local(worktree, ['/' + name])
+
+
 def test(repo, binding):
-    run('/bin/sh', '-c', binding['test_command'], cwd=repo, env=check_python(repo_root(repo), binding))
+    run('/bin/sh', '-c', binding['test_command'], cwd=repo, env=check_worktree_python(repo, binding))
     clean(repo)
 
 
