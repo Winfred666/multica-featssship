@@ -12,11 +12,12 @@ RESCUE = ('If a valid-format solution halts abnormally, rescue the review pipeli
 REWORK_GUIDANCE = 'Use rework --finding with a public reason for an invalid format or a measured target miss.'
 REVIEW_GUIDANCE = (
     'outer_decide already authorized scoring. Inspect the pinned solution without editing it. Run measure. '
-    f'{RESCUE} {REWORK_GUIDANCE} Keep private inputs, logs and results protected.')
+    f'{RESCUE} {REWORK_GUIDANCE} Keep private inputs, logs and results protected. '
+    'After a pass, attach your HTML report here linking to the pinned submission. Link the report in --review.')
 REPORT_GUIDANCE = (
-    'Before submit, attach one self-contained HTML page linking to the pinned submission by its full permalink. '
-    'If available in a SiYuan notebook or the skill hub, run `multica sop run one-page-report`; '
-    'otherwise write the page directly. In either case, lead with the conclusion, show visual evidence of '
+    'Before submit, attach your self-contained HTML report to this issue linking to the pinned submission by its full permalink. '
+    'Write the page directly or use `multica sop run one-page-report` if available in SiYuan or the skill hub. '
+    'Lead with the conclusion, show visual evidence of '
     'the measured baseline-to-candidate comparison and material tradeoff, then explain the Developer route.\n'
     'MAIN receives exactly two paragraphs: one self-contained, conclusion-first Reviewer paragraph with the '
     'strongest measured baseline-to-candidate comparison and material tradeoff; then the Developer route copied '
@@ -33,7 +34,7 @@ def needs_heal(state):
 
 def review(context):
     state = context['state']
-    details = [state['variant'] + ' @ ' + state['commit'], state['route']]
+    details = [state['variant'] + ' @ ' + state['commit'], 'Submission: ' + state['submission'], state['route']]
     if state['visual']:
         details.append(state['visual']['url'])
     details.extend(context['binding']['questions'])

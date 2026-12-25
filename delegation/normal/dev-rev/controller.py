@@ -4,19 +4,19 @@ from pathlib import Path
 import re
 
 from featssship import check_repo, check_subject, cli, feature_config, git, test
-from integration import amend, handoff, merge_approved, push, verdict, wake_recovery
-from shipping import (COMPLETION_EDGES, FINAL_DONE, approval_options, completion_nodes, diff_report, feature_link,
-                      parent_worktrees, retained_rebase, shared_repo)
+from integration import amend, diff_report, feature_link, handoff, merge_approved, push, verdict, wake_recovery
+from shipping import (COMPLETION_EDGES, FINAL_DONE, approval_options, completion_nodes, parent_worktrees, retained_rebase,
+                      shared_repo)
 from thread import deliver_handoff, handoff_on_save, post, reply_parent
 from sop import Branch, Completed, Option, Parameter, State, Workflow
 
 REVIEW_PROMPT = (
     'Reviewer: inspect the submitted diff in this issue\'s shared folder and branch without source edits or tests. '
     'Answer the selected review questions in --finding. Approve or return corrections.\n'
-    'Before approve, attach one self-contained HTML page linking to the submitted commit. '
-    'Link the attachment alongside your findings in the review comment and --finding. '
-    'If available in a SiYuan notebook or the skill hub, run `multica sop run one-page-report`; '
-    'otherwise write the page directly. In either case, lead with the achievement, show visual evidence, '
+    'Before approve, attach your self-contained HTML report to this issue with a link to the exact submitted commit. '
+    'Include [report](attachment URL) in the review comment and --finding. Reuse it for the same revision. '
+    'Write the page directly or use `multica sop run one-page-report` if available in SiYuan or the skill hub. '
+    'Lead with the achievement, show visual evidence, '
     'then compare the adopted solution with plausible alternatives in a textual code-route table. '
     'Cite a mainstream reference and explain why the chosen route is the cleanest viable approach.')
 

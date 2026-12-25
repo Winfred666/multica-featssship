@@ -230,10 +230,20 @@ sys.exit(int(urlopen(request).read()))
         self.ws.call('git', 'commit', '-m', 'exp(Ranking): try alpha', cwd=self.tree)
         self.answer('candidate_ready', 'agent', summary='Public checks passed.')
 
-    def report(self, score):
+    def report(self, score, previous=None):
         self.candidate(score)
         self.step('measure')
         review = f'Variant improved from 4 to {score} at higher cost.'
+        if previous:
+            before = self.ws.db()['comments']
+            pin = self.saved()['submission'].split('/issues/')[1]
+            for prefix in ('./', 'https://elsewhere.invalid/fixture/issues/', 'https://app.fixture.invalid/other/issues/'):
+                link = self.ws.review_report(self.env, SKILL, prefix + pin)
+                self.assertEqual(self.step('submit', '--review', review + ' ' + link, ok=False)['status'], 'report')
+            self.assertEqual(self.step('submit', '--review', review + ' ' + previous, ok=False)['status'], 'report')
+            self.assertEqual(self.ws.db()['comments'], before)
+        self.report_link = self.ws.review_report(self.env, SKILL)
+        review += ' ' + self.report_link
         self.assertEqual(self.step('submit', '--review', review)['status'], 'manual_approve')
         state, db = self.saved(), self.ws.db()
         self.assert_pair('in_review')
@@ -331,6 +341,7 @@ class ExperimentDecisionTests(ExperimentFixture):
         self.assertEqual(self.saved()['commit'], commit)
         self.assertEqual(self.saved()['failure_count'], 0)
         self.assertEqual(self.measurements, ['1', '2', '3', '4', '3', '3', '8'])
+        self.assertEqual(self.step('submit', '--review', 'Passed.', ok=False)['status'], 'report')
         self.assertNotIn('unpublished client output', json.dumps(self.ws.db()))
 
     def test_cancel(self):
@@ -368,7 +379,7 @@ class ExperimentDecisionTests(ExperimentFixture):
         self.assertEqual(ws.db()['comments'], db['comments'])
         unchanged = self.answer('candidate_ready', 'agent', summary='Public checks passed.', ok=False)
         self.assertIn('Revise', unchanged['error']['message'])
-        second = self.report(7)
+        second = self.report(7, previous=self.report_link)
         self.answer('approve', question=first['questionnaire']['que_comment_id'], ok=False)
         self.answer('approve')
         self.assert_pair('in_review')

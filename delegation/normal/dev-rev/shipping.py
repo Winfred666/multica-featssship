@@ -1,16 +1,49 @@
 """Verify and publish approved work from the prepared worktree."""
+from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
 import re
 import sys
+from tempfile import TemporaryDirectory
 from time import sleep
 
-from featssship import bind_direction, check_feature_diff, check_repo, clean, cli, comment, git, run
+from featssship import bind_direction, check_repo, clean, cli, comment, git, run
 from sop import Branch, Option, Parameter, State, Workflow
 
 FINAL_DONE = 'directly and silently end this turn'
 COMPLETION_EDGES = (('merge_result', 'done'), ('done', 'amend'), ('amend', 'amending'), ('amending', 'push'))
+
+
+class ReviewPage(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links = set()
+
+    def handle_starttag(self, tag, attrs):
+        if tag == 'a' and (href := dict(attrs).get('href')):
+            self.links.add(href)
+
+
+def require_review_html(context, text, target):
+    links = set(re.findall(r'\[[^]\n]*\]\(([^)\s]+)\)', text))
+    links.update(re.findall(r'(?:^|\s|<)(https?://[^\s<>]+)', text))
+    for row in context['issue'].get('attachments') or []:
+        name = row.get('filename', '').lower()
+        if (row.get('issue_id') != context['issue_id'] or row.get('uploader_type') != 'agent'
+                or row.get('uploader_id') != context['binding']['reviewer_id']
+                or row.get('content_type', '').split(';')[0].lower() != 'text/html'
+                or not name.endswith(('.html', '.htm')) or name.endswith('-state.html')
+                or not links.intersection(row.get(key) for key in ('markdown_url', 'url', 'download_url'))):
+            continue
+        with TemporaryDirectory() as directory:
+            file = json.loads(run('multica', 'attachment', 'download', row['id'], '--output-dir', directory))
+            page = ReviewPage()
+            page.feed(Path(file['path']).read_text(encoding='utf-8'))
+            page.close()
+        if target in page.links:
+            return
+    raise ValueError(f'Link the assigned Reviewer’s HTML report attached to this issue. The page must link to {target}.')
 
 
 def approval_options(approve_name, approve, respond, *, approve_params=()):
@@ -89,35 +122,11 @@ def shared_repo(context):
     return repo
 
 
-def feature_link(repo, binding, commit):
-    remote = binding['repository'].removesuffix('.git').replace('git@github.com:', 'https://github.com/').rstrip('/')
-    return f'[{git(repo, "log", "-1", "--format=%s", commit)}]({remote}/commit/{commit})'
-
-
 def parent_worktrees(repo, binding):
     ref = 'refs/heads/' + binding['parent_branch']
     paths = [block.splitlines()[0][9:] for block in git(repo, 'worktree', 'list', '--porcelain').split('\n\n')
              if '\nbranch ' + ref + '\n' in '\n' + block + '\n']
     return [Path(path) for path in paths if git(path, 'rev-parse', '--is-inside-work-tree') == 'true']
-
-
-def diff_report(repo, binding, base=None, changes=None):
-    base = base or git(repo, 'merge-base', 'origin/' + binding['parent_branch'], 'HEAD')
-    check_feature_diff(repo, binding, base, 'HEAD')
-    rows = [line.split('\t', 2) for line in git(repo, 'diff', '--numstat', base, 'HEAD').splitlines()]
-    sizes = [(int(added) if added != '-' else 0, int(deleted) if deleted != '-' else 0, path)
-             for added, deleted, path in rows]
-    totals = f'+{sum(a for a, _, _ in sizes)} / -{sum(d for _, d, _ in sizes)} lines across {len(rows)} files'
-    remote = binding['repository'].removesuffix('.git').replace('git@github.com:', 'https://github.com/').rstrip('/')
-    head = git(repo, 'rev-parse', 'HEAD')
-    totals += f' · [Full diff]({remote}/compare/{base}...{head})'
-    largest = sorted(sizes, key=lambda row: row[0] + row[1], reverse=True)[:3]
-    if not isinstance(changes, dict) or any(not isinstance(changes.get(path), str) or not changes[path].strip() for _, _, path in largest):
-        raise ValueError('Supply --changes as a JSON object mapping each of the three largest changed paths to its behavior explanation.')
-    table = ['| File | Added / deleted | Change |', '| --- | --- | --- |']
-    table += [f"| `{path}` | +{added} / -{deleted} | {changes[path].replace('|', chr(92) + '|').replace(chr(10), ' ')} |"
-              for added, deleted, path in largest]
-    return totals + ('\n\n' + '\n'.join(table) if rows else '')
 
 
 def final_note(context):

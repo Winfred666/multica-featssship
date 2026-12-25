@@ -33,7 +33,7 @@ class SplitContractTests(unittest.TestCase):
 
 
 def split_controller():
-    with patch.dict(sys.modules, sop=Mock()), patch('featssship.cli'):
+    with patch.dict(sys.modules, sop=Mock(), common=Mock()), patch('featssship.cli'):
         module = runpy.run_path(str(ROOT / 'delegation/split/devrev_split/controller.py'))
     return module['submitted'].__globals__
 
@@ -51,7 +51,8 @@ class ExperimentTests(unittest.TestCase):
         git(self.repo, 'commit', '--allow-empty', '-m', 'baseline')
         self.base = git(self.repo, 'rev-parse', 'HEAD')
         self.actions = split_controller()
-        self.actions.update(comment=Mock(), git=Mock(wraps=git))
+        self.actions['request'].return_value = dict(daemon_app_url='https://app.fixture.invalid', slug='fixture')
+        self.actions.update(comment=Mock(), git=Mock(wraps=git), require_review_html=Mock())
 
     def variant(self, name, **settings):
         installed = {'installed_reviewer_id': 'reviewer', 'directions': [
@@ -64,6 +65,7 @@ class ExperimentTests(unittest.TestCase):
         state = dict(worktree=str(tree), base=self.base, developer_issue_id=name, review_thread='review-thread',
                      questionnaire={'que_comment_id': 'question-' + name, 'forwarded_comment_id': 'prompt-' + name})
         context = dict(native_comment_id='answer-' + name, native_issue_id='review-' + name,
+                       workspace_id='workspace', issue_identifier='review-' + name,
                        state=state, binding=binding, issue_id='review-' + name, issue={'metadata': {}}, save_state=Mock())
         self.actions['cli'].return_value = dict(id=name, metadata={})
         args = SimpleNamespace(summary=f'{name} uses **sampling**.  Public checks passed.', commit=None,
@@ -91,6 +93,7 @@ class ExperimentTests(unittest.TestCase):
         state = dict(developer_issue_id=name, developer_thread='thread', review_thread='review',
                      questionnaire={'que_comment_id': 'question'})
         context = dict(binding=binding, state=state, issue_id='review', native_issue_id='review', native_comment_id='reply',
+                       workspace_id='workspace', issue_identifier='review',
                        issue={'metadata': {'git_base_commit': git(self.repo, 'rev-parse', 'HEAD')}}, save_state=Mock())
         self.actions['cli'].return_value = dict(id=name)
         with patch.dict(self.actions, bind_direction=Mock(side_effect=InterruptedError)):
@@ -191,7 +194,8 @@ class ExperimentTests(unittest.TestCase):
     def test_interrupted_report_reuses_pass_and_note(self):
         _, args, context = self.variant('resume')
         actions, state, issue = self.actions, context['state'], context['issue']
-        state.update(commit='a' * 40, variant='resume', route=args.summary, submission='./resume#comment-answer',
+        state.update(commit='a' * 40, variant='resume', route=args.summary,
+                     submission='https://app.fixture.invalid/fixture/issues/resume#comment-answer',
                      visual=None, passed=True)
         issue.update(status='in_progress', assignee_id='reviewer')
         context.update(agent_id='reviewer', args=SimpleNamespace(thread=None))
@@ -200,7 +204,7 @@ class ExperimentTests(unittest.TestCase):
         metadata = issue['metadata']
         actions['link_config'] = lambda owner, value, key: metadata.update({key: json.dumps(value)})
         actions['measure'](None, context)
-        review = SimpleNamespace(review='Resume improved from 0 to 6 but took longer.')
+        review = SimpleNamespace(review='Resume improved from 0 to 6 but took longer. [Report](/report)')
         actions['comment'].return_value = {'id': 'posted'}
         update = Mock(side_effect=[TimeoutError('status update failed'), 'in_review'])
 
@@ -220,6 +224,7 @@ class ExperimentTests(unittest.TestCase):
         actions['submit'](review, context)
         self.assertEqual(issue['status'], 'in_review')
         actions['comment'].assert_called_once()
+        actions['require_review_html'].assert_called_once_with(context, review.review, state['submission'])
         actions['evaluate'].assert_not_called()
 
     def test_pinned_variants_measure_before_report_and_retry_once(self):
@@ -237,7 +242,8 @@ class ExperimentTests(unittest.TestCase):
                 actions['submitted'](args, context)
                 prompt = actions['review'](context)['instruction']
                 self.assertIn(head, prompt)
-                conclusion = f'{name} improved quality from 4 to {score} but ran slower.'
+                self.assertIn(context['state']['submission'], prompt)
+                conclusion = f'{name} improved quality from 4 to {score} but ran slower. [Report](/report)'
                 review = SimpleNamespace(review=conclusion)
                 with self.assertRaisesRegex(ValueError, 'Measure'):
                     actions['submit'](review, context)
@@ -266,7 +272,7 @@ class ExperimentTests(unittest.TestCase):
                 self.assertEqual((main, thread), ('original-main', 'original-thread'))
                 first, second = note.split('\n\n')
                 self.assertEqual(first, '/note ' + conclusion)
-                self.assertEqual(second, f'[Developer’s route](./review-{name}#comment-question-{name}): {args.summary} '
+                self.assertEqual(second, f'[Developer’s route](https://app.fixture.invalid/fixture/issues/review-{name}#comment-question-{name}): {args.summary} '
                                          f'[candidate {head[:12]}](./review-{name}) · [visual](/{name})')
                 public = json.dumps([context['state'], prompt, evidence, instruction, note])
                 for omitted in ('flow.txt', 'source -> output'):

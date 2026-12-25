@@ -4,11 +4,41 @@ import os
 import shutil
 from pathlib import Path
 
-from featssship import check_repo, cli, git, has_manual, test
-from shipping import (FINAL_DONE, advance_parent, amended_commit, diff_report, feature_link, feature_repo, finish,
-                      integrate_approved, reopen, replay_tree, require_replay, retained_rebase, shared_repo,
+from featssship import check_feature_diff, check_repo, cli, git, has_manual, test
+from shipping import (FINAL_DONE, advance_parent, amended_commit, feature_repo, finish,
+                      integrate_approved, reopen, replay_tree, require_replay, require_review_html, retained_rebase, shared_repo,
                       verify_approved_revision)
 from thread import handoff_on_save
+
+
+def repository_url(binding):
+    return binding['repository'].removesuffix('.git').replace('git@github.com:', 'https://github.com/').rstrip('/')
+
+
+def commit_url(binding, commit):
+    return f'{repository_url(binding)}/commit/{commit}'
+
+
+def feature_link(repo, binding, commit):
+    return f'[{git(repo, "log", "-1", "--format=%s", commit)}]({commit_url(binding, commit)})'
+
+
+def diff_report(repo, binding, base=None, changes=None):
+    base = base or git(repo, 'merge-base', 'origin/' + binding['parent_branch'], 'HEAD')
+    check_feature_diff(repo, binding, base, 'HEAD')
+    rows = [line.split('\t', 2) for line in git(repo, 'diff', '--numstat', base, 'HEAD').splitlines()]
+    sizes = [(int(added) if added != '-' else 0, int(deleted) if deleted != '-' else 0, path)
+             for added, deleted, path in rows]
+    totals = f'+{sum(a for a, _, _ in sizes)} / -{sum(d for _, d, _ in sizes)} lines across {len(rows)} files'
+    head = git(repo, 'rev-parse', 'HEAD')
+    totals += f' · [Full diff]({repository_url(binding)}/compare/{base}...{head})'
+    largest = sorted(sizes, key=lambda row: row[0] + row[1], reverse=True)[:3]
+    if not isinstance(changes, dict) or any(not isinstance(changes.get(path), str) or not changes[path].strip() for _, _, path in largest):
+        raise ValueError('Supply --changes as a JSON object mapping each of the three largest changed paths to its behavior explanation.')
+    table = ['| File | Added / deleted | Change |', '| --- | --- | --- |']
+    table += [f"| `{path}` | +{added} / -{deleted} | {changes[path].replace('|', chr(92) + '|').replace(chr(10), ' ')} |"
+              for added, deleted, path in largest]
+    return totals + ('\n\n' + '\n'.join(table) if rows else '')
 
 
 def handoff(context, role, message):
@@ -58,7 +88,7 @@ def verdict(args, context):
     """```dot
     digraph verdict { node [shape=box]; inspect [label="Read submitted revision"];
         rework [label="Return corrections to Developer"];
-        approve [label="Read live child labels for approval"];
+        approve [label="Verify Reviewer HTML and read live child labels"];
         inspect -> rework [label="rework"]; inspect -> approve [label="approve"]; }
     ```"""
     if context['phase'] == 'manual_approve':
@@ -72,6 +102,7 @@ def verdict(args, context):
     if args.event == 'approve':
         if context['agent_id'] != binding['reviewer_id'] or context['agent_id'] == binding['developer_id']:
             raise ValueError('Only the assigned Reviewer can approve the submitted revision.')
+        require_review_html(context, args.finding, commit_url(binding, state['commit']))
         require_replay(context)
         return wait_for_approval(context) if manual_required(context) else {'phase': 'final_approve'}
     if args.event == 'rework':

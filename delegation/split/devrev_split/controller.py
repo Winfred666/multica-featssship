@@ -3,11 +3,12 @@ import shlex
 import shutil
 from pathlib import Path
 
+from common import request
 from featssship import (DELEGATION_KEY, bind_direction, check_feature_diff, check_main, check_repo, check_subject,
                        clean, cli, comment, config_ref, feature_config, git, index_worktree, link_config, mention, repo_root)
 from adoption import EVALUATION_KEY, amend, finish, locked_issue, pair_status, push, request_integration, reserve
 from exp_layout import public_checks
-from shipping import COMPLETION_EDGES, approval_options, completion_nodes, require_replay
+from shipping import COMPLETION_EDGES, approval_options, completion_nodes, require_replay, require_review_html
 from thread import deliver_handoff as artifacts, handoff_on_save, require_member_answer
 from score import REPORT_GUIDANCE, REVIEW_GUIDANCE, evaluate, needs_heal, report, review
 from sop import Branch, Completed, Option, Parameter, State, Workflow
@@ -164,6 +165,15 @@ def current_question(context):
     return question
 
 
+def submission_link(context, question):
+    config = request('/api/config')
+    app = 'https://multica.ai' if config.get('daemon_setup_target') == 'cloud' else config.get('daemon_app_url')
+    if not app or not app.startswith(('https://', 'http://')):
+        raise ValueError('Configure the Multica app URL to link the pinned submission.')
+    slug = request('/api/workspaces/' + context['workspace_id'])['slug']
+    return f"{app.rstrip('/')}/{slug}/issues/{context['issue_identifier']}#comment-{question}"
+
+
 def submitted(args, context):
     state, binding = context['state'], context['binding']
     question = current_question(context)
@@ -186,9 +196,8 @@ def submitted(args, context):
     settings = binding.get('experiment', {})
     validate_pipeline(repo, commit, child, settings)
     visual = visual_reference(child, settings, args)
-    issue = context['issue'].get('identifier') or context['issue_id']
     state.update(commit=commit, route=paragraph(args.summary), visual=visual,
-                 variant=binding['name'], submission=f'./{issue}#comment-{question}')
+                 variant=binding['name'], submission=submission_link(context, question))
     state.pop('finding', None)
     return handoff_on_save(context, binding['reviewer_id'], 'Candidate ready: ' + state['variant'] + '.',
                            parent=state['review_thread'])
@@ -225,9 +234,10 @@ def measure(args, context):
 def delivery(conclusion, context):
     state = context['state']
     evidence = config_ref(context['issue'], EVALUATION_KEY)
-    if not evidence or not evidence.get('passed') or any(evidence[key] != state[key] for key in ('commit', 'variant')):
+    if not evidence or not evidence.get('passed') or any(evidence[key] != state[key] for key in ('commit', 'variant', 'submission')):
         raise ValueError('Measure this candidate before reporting.')
     paragraph(conclusion)
+    require_review_html(context, conclusion, evidence['submission'])
     reviewer = context['issue'].get('identifier') or context['issue_id']
     links = [f"[candidate {evidence['commit'][:12]}](./{reviewer})"]
     if evidence['visual']:
@@ -238,7 +248,7 @@ def delivery(conclusion, context):
 
 def submit(args, context):
     """```dot
-    digraph submit { saved_evidence -> two_paragraph_note -> human_decision; }
+    digraph submit { saved_evidence -> reviewer_html -> two_paragraph_note -> human_decision; }
     ```"""
     require_replay(context)
     state, binding = context['state'], context['binding']

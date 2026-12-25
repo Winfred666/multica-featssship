@@ -1,5 +1,6 @@
 """Check the shipping contracts on the workflows loaded by the native validator."""
 from contextlib import ExitStack
+import json
 import os
 from pathlib import Path
 import shutil
@@ -76,15 +77,26 @@ def check_development(workflow, context, repo, remote):
     if git(remote, 'show', 'main:pending') != 'product edit' or git(repo, 'rev-parse', commit + '^') != base:
         raise ValueError('Submission must publish MAIN and rebase the feature.')
     context['phase'] = 'review'
+    report = repo.parent / 'review.html'
+    report.write_text(f'<html><a href="{remote.with_suffix("")}/commit/{commit}">Reviewed change</a></html>')
+    context['issue']['attachments'] = [dict(id='report', filename=report.name, issue_id=context['issue_id'],
+        uploader_type='agent', uploader_id='reviewer', markdown_url='/report', content_type='text/html')]
+
+    def approve():
+        with patch('shipping.run', return_value=json.dumps(dict(path=str(report)))):
+            return step('approve', finding='[Report](/report)')['phase']
+
     with patch('integration.cli', return_value=[]) as cli:
         with TestCase().assertRaisesRegex(ValueError, 'Reviewer'):
-            step('approve')
+            approve()
         context['agent_id'] = 'reviewer'
-        if step('approve')['phase'] != 'final_approve':
+        with TestCase().assertRaisesRegex(ValueError, 'HTML'):
+            step('approve', finding='Verified.')
+        if approve() != 'final_approve':
             raise ValueError('DEV review must route to final approval without manual.')
         labels = [{'name': 'manual'}]
         cli.side_effect = lambda *args: labels if args[1] == 'label' else {'id': 'wake', 'enabled': True}
-        if step('approve')['phase'] != 'manual_approve':
+        if approve() != 'manual_approve':
             raise ValueError('DEV review must route to manual approval.')
         context['phase'] = 'manual_approve'
         if step('final_approve', on_label_change=commit).get('accepted') is not False or git(remote, 'rev-parse', 'main') != base:

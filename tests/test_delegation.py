@@ -90,16 +90,19 @@ class DelegationTests(WorkflowFixture):
         def step(*args, ok=True):
             return json.loads(self.call(MULTICA, 'sop', 'run', skill, *args, cwd=tree, env=env, ok=ok).stdout)
 
-        def review(message, *flags):
+        def review(message, *flags, previous='Verified.'):
             env['MULTICA_AGENT_ID'] = developer
             step()
             (tree / 'message.txt').write_text(message)
             self.call('git', 'commit', *flags, '-am', child['title'], cwd=tree)
             step('submit', '--summary', message, '--changes', json.dumps({'message.txt': message}))
             env['MULTICA_AGENT_ID'] = config_ref(main)['installed_reviewer_id']
-            self.assertEqual(step('approve', '--finding', 'Verified.')['status'], 'manual_approve')
+            self.assertEqual(step('approve', '--finding', previous, ok=False)['status'], 'review')
+            finding = 'Verified. ' + self.review_report(env, skill)
+            self.assertEqual(step('approve', '--finding', finding)['status'], 'manual_approve')
+            return finding
 
-        review('draft')
+        draft = review('draft')
         self.assertIn('--finding', step('rework', ok=False)['error']['message'])
         finding = 'Use the new product name.'
         command, actor = self.batch_callback(skill, env, 'rework', finding=finding)
@@ -108,7 +111,7 @@ class DelegationTests(WorkflowFixture):
         self.assertEqual(db['issues'][issue]['status'], 'in_progress')
         self.assertTrue(any('mention://agent/' + developer in row['content'] and finding in row['content']
                             for row in db['comments'] if row['issue_id'] == issue))
-        review('revised', '--amend')
+        review('revised', '--amend', previous=draft)
         self.assertIn('--reason', step('cancel', ok=False)['error']['message'])
         reason = 'The product launch was cancelled.'
         command, actor = self.batch_callback(skill, env, 'cancel', reason=reason)
@@ -130,7 +133,7 @@ class DelegationTests(WorkflowFixture):
         self.call('git', 'commit', '-am', child['title'], cwd=tree)
         self.call(*run, 'submit', '--summary', 'Ship', '--changes', '{"message.txt":"Ship"}', cwd=tree, env=env)
         env['MULTICA_AGENT_ID'] = config_ref(main)['installed_reviewer_id']
-        self.call(*run, 'approve', '--finding', 'Verified.', cwd=tree, env=env)
+        self.call(*run, 'approve', '--finding', 'Verified. ' + self.review_report(env, skill), cwd=tree, env=env)
         state = config_ref(self.db()['issues'][issue], 'sop.' + skill)
         self.assertEqual(Path(state['workdir']), tree.resolve())
         self.assertEqual(state['remote_lease'], state['commit'])
@@ -200,13 +203,14 @@ class DelegationTests(WorkflowFixture):
             self.assertEqual(remote(), [commit, ref] if reserved else [])
             self.assertIn('Reviewer', step('approve', '--finding', 'Self-review', ok=False)['error']['message'])
             env['MULTICA_AGENT_ID'] = reviewer
+            finding = 'Verified. ' + self.review_report(env, skill)
             db = self.db()
             del db['issues'][issue]['labels']
             self.db_path.write_text(json.dumps(db))
-            self.assertEqual(step('approve', '--finding', 'Unreadable labels', ok=False)['status'], 'review')
+            self.assertEqual(step('approve', '--finding', finding, ok=False)['status'], 'review')
             set_manual(not reserved)
             before = len(self.db()['calls'])
-            result = step('approve', '--finding', 'Verified.')
+            result = step('approve', '--finding', finding)
             reads = [call for call in self.db()['calls'][before:] if call[:3] == ['issue', 'label', 'list']]
             self.assertEqual([call[3] for call in reads], [issue])
             if not reserved:
@@ -360,7 +364,8 @@ class DelegationTests(WorkflowFixture):
         route = 'Connected source to output. Public checks passed.'
         self.call(MULTICA, 'sop', 'run', skill, 'candidate_ready', '--issue', review['id'], '--summary', route, env=env)
         state = self.assert_wakeup_after_save(review, skill, review_thread, 'review')
-        self.assertEqual(state['submission'], f"./{review['id']}#comment-{question}")
+        self.assertEqual(state['submission'], f"https://app.fixture.invalid/fixture/issues/{review['id']}#comment-{question}")
+        self.assertIn(state['submission'], state['output']['instruction'])
         self.assertEqual((state['route'], state['commit'], state['visual']['id']), (route, commit, image))
         saved = self.db()['issues'][review['id']]['metadata']['sop.' + skill]
         self.assertLessEqual(len(saved.encode()), 8192)
