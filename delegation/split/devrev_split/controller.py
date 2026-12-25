@@ -7,7 +7,7 @@ from common import request
 from featssship import (DELEGATION_KEY, bind_direction, check_feature_diff, check_main, check_repo, check_subject,
                        clean, cli, comment, config_ref, feature_config, git, index_worktree, link_config, mention, repo_root)
 from adoption import EVALUATION_KEY, amend, finish, locked_issue, pair_status, push, request_integration, reserve
-from exp_layout import public_checks
+from exp_layout import check_pairs, public_checks, run_pair
 from shipping import COMPLETION_EDGES, approval_options, completion_nodes, require_replay, require_review_html
 from thread import deliver_handoff as artifacts, handoff_on_save, require_member_answer
 from score import REPORT_GUIDANCE, REVIEW_GUIDANCE, evaluate, needs_heal, report, review
@@ -95,11 +95,11 @@ def prepare(args, context):
     if git(worktree, 'branch', '--show-current') != binding['branch']:
         raise ValueError('The candidate worktree belongs to another branch.')
     bind_direction(worktree, binding)
-    folder, template = worktree / binding['scope'], worktree / (settings := binding['experiment'])['solution_template']
-    if folder != template and (not state.get('worktree') or not folder.is_dir()):
+    folder, baseline = worktree / binding['scope'], worktree / (settings := binding['experiment'])['solution']
+    if folder != baseline and (not state.get('worktree') or not folder.is_dir()):
         if folder.is_dir():
             shutil.rmtree(folder)
-        shutil.copytree(template, folder, symlinks=True,
+        shutil.copytree(baseline, folder, symlinks=True,
                         ignore=lambda _, names: [n for n in names if n.lower().endswith(('.md', '.markdown'))])
     state.update(worktree=str(worktree), base=base)
     context['save_state']()
@@ -193,9 +193,9 @@ def submitted(args, context):
         raise ValueError('Revise the prepared variant before resubmitting it.')
     check_subject(repo, binding, commit)
     child = cli('issue', 'get', state['developer_issue_id'])
-    settings = binding.get('experiment', {})
-    validate_pipeline(repo, commit, child, settings)
+    validate_pipeline(repo, commit, child, settings := binding['experiment'])
     visual = visual_reference(child, settings, args)
+    run_pair(repo, state['base'], settings, binding['scope'], commit=commit)
     state.update(commit=commit, route=paragraph(args.summary), visual=visual,
                  variant=binding['name'], submission=submission_link(context, question))
     state.pop('finding', None)
@@ -252,6 +252,7 @@ def submit(args, context):
     ```"""
     require_replay(context)
     state, binding = context['state'], context['binding']
+    check_pairs(Path(state['worktree']), state['commit'])
     if not state.get('delivered'):
         note = delivery(args.review, context)
         main, thread = binding['main_issue_id'], binding['dispatch_thread']

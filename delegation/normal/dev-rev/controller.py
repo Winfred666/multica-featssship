@@ -13,6 +13,7 @@ from sop import Branch, Completed, Option, Parameter, State, Workflow
 REVIEW_PROMPT = (
     'Reviewer: inspect the submitted diff in this issue\'s shared folder and branch without source edits or tests. '
     'Answer the selected review questions in --finding. Approve or return corrections.\n'
+    'The SoP runs all declared EXP pairs in BENCH_DEBUG=1 on the trusted host before approval and rechecks the revision after a wait or replay. '
     'Before approve, attach your self-contained HTML report to this issue with a link to the exact submitted commit. '
     'Include [report](attachment URL) in the review comment and --finding. Reuse it for the same revision. '
     'Write the page directly or use `multica sop run one-page-report` if available in SiYuan or the skill hub. '

@@ -31,21 +31,8 @@ def uv_environment(worktree):
     return env
 
 
-def python_script(path):
-    if path.suffix == '.py':
-        return True
-    if not path.is_file():
-        return False
-    with path.open('rb') as script:
-        line = script.readline(256)
-    return line.startswith(b'#!') and any(
-        os.path.basename(arg).rstrip(b'.0123456789') == b'python' for arg in line[2:].split())
-
-
 def uses_python(repo, config):
-    return config.get('tech_stack') == 'python' or any(
-        python_script(repo / entry) for item in (config, *config.get('directions', []))
-        if (entry := item.get('experiment', {}).get('test_entry')))
+    return config.get('tech_stack') == 'python' or config.get('type') == 'exp' and uv_project(repo)
 
 
 def runtime(repo, config):

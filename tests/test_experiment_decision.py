@@ -17,14 +17,14 @@ SKILL = 'multica-featssship-devrev-split'
 
 class ExperimentDispatchTests(test_workflow.WorkflowFixture):
     def test_confirm_retry_keeps_saved_experiment_bases(self):
-        base, pending = self.retry_after_template_rename(FEATSSSHIP_FAIL_STATUS='todo')
+        base, pending = self.retry_after_baseline_rename(FEATSSSHIP_FAIL_STATUS='todo')
         self.assertEqual(pending, [('backlog', base)] * 2)
 
     def test_confirm_retry_restores_second_experiment_base(self):
-        base, pending = self.retry_after_template_rename(FEATSSSHIP_FAIL_KEY='git_base_commit', FEATSSSHIP_FAIL_AT='2')
+        base, pending = self.retry_after_baseline_rename(FEATSSSHIP_FAIL_KEY='git_base_commit', FEATSSSHIP_FAIL_AT='2')
         self.assertEqual(pending, [('todo', base), ('backlog', None)])
 
-    def retry_after_template_rename(self, **failure):
+    def retry_after_baseline_rename(self, **failure):
         trial = dict(name='trial', type='exp', questions=['Pass?'])
         self.write_answers(dict(self.read_answers(), directions=[trial]))
         self.install()
@@ -42,57 +42,43 @@ class ExperimentDispatchTests(test_workflow.WorkflowFixture):
                     for row in self.db()['issues'].values() if row.get('parent_issue_id') == main['id']}
 
         pending = children()
-        self.call('git', 'mv', paths['solution_template'], 'solution/renamed')
-        self.call('git', 'commit', '-m', 'Rename the template before retry')
+        self.call('git', 'mv', paths['solution'], 'solution/renamed')
+        manifest = self.repo / 'bench_solution_maps.json'
+        manifest.write_text('[]\n')
+        self.call('git', 'commit', '-am', 'Remove the pair before retry')
         self.call('git', 'push', 'origin', 'main')
         self.call(*command, env=actor)
         self.assertEqual(children(), {child: ('todo', base) for child in pending})
         return base, list(pending.values())
 
-    def test_experiment_paths_before_confirmation_and_variant_preparation(self):
-        trial = dict(name='trial', type='exp', scope='.', test_command='true', questions=['Pass?'])
-        self.write_answers(dict(self.read_answers(), directions=[trial]))
+    def test_pinned_pair_and_reviewer_before_dispatch(self):
+        self.write_answers(dict(self.read_answers(), directions=[dict(name='trial', type='exp')]))
         self.install()
-        generic = self.experiment_paths(name='review.py', template='solution/unrelated/')
-        paths = self.experiment_paths(template='solution/ranking/baseline/')
-        item = dict(name='sample', module='score', action='sample', request='Write an integer of at least 5 in score.', experiment=paths)
+        other = self.experiment_paths('#!/bin/sh\nexit 10\n', 'other', solution='solution/unrelated/')
+        paths = self.experiment_paths(name='review.py', solution='solution/ranking/baseline/')
+        item = dict(name='sample', module='score', action='sample', request='Write an integer.', experiment=paths)
         main, _, name, env, path = self.start_batch([item])
         run = (test_workflow.MULTICA, 'sop', 'run', name)
-        missing = 'benchmark/scripts/rev/missing.py'
-        for key, value in [('test_entry', ''), ('solution_template', ''), ('test_entry', missing),
-                           ('public_entry', ''), ('public_entry', paths['test_entry']), ('public_entry', 'benchmark/missing.py'),
-                           ('test_entry', 'benchmark/scripts/rev'), ('solution_template', paths['solution_template'] + 'score')]:
-            with self.subTest(key=key, value=value):
-                path.write_text(json.dumps({'issues': [dict(item, experiment=dict(paths, **{key: value}))]}))
-                result = self.call(*run, 'hotpatch', env=env, ok=False)
-                self.assertIn(key, json.loads(result.stdout)['error']['message'])
-        second = dict(item, name='next', action='next')
-        before = self.db()
-        for key, invalid in [('experiment', dict(generic, solution_template='solution/')),
-                             ('solution_template', dict(paths, solution_template='solution')),
-                             ('test_entry', dict(paths, test_entry=generic['test_entry'])),
-                             ('test_entry', dict(paths, test_entry=missing)),
-                             ('solution_template', dict(paths, solution_template='solution/missing/'))]:
-            with self.subTest(invalid=invalid):
-                path.write_text(json.dumps({'issues': [item, dict(second, experiment=invalid)]}))
-                result = self.call(*run, 'refresh', '--config-file', path, env=env, ok=False)
-                self.assertIn(key, json.loads(result.stdout)['error']['message'])
-        db = self.db()
-        self.assertEqual(db['attachments'], before['attachments'])
-        self.assertEqual(db['comments'], before['comments'])
-        self.assertEqual(config_ref(db['issues'][main['id']], 'sop.' + name)['status'], 'edit')
-
-        caller = self.repo / paths['public_entry']
-        caller.write_text(caller.read_text() + "assert solution.name in ('sample', 'next')\n")
-        self.call('git', 'commit', '-am', 'Check explicit variant')
-        self.call('git', 'push', 'origin', 'main')
+        crossed = dict(paths, benchmark=other['benchmark'])
+        path.write_text(json.dumps({'issues': [dict(item, experiment=crossed)]}))
+        for action in [('refresh', '--config-file', path), ('hotpatch',)]:
+            result = self.call(*run, *action, env=env, ok=False)
+            self.assertIn('Undeclared EXP pair', json.loads(result.stdout)['error']['message'])
+        reviewer = self.repo / paths['benchmark']
+        original = reviewer.read_text()
+        reviewer.write_text(original + "assert Path(sys.argv[1]).name != 'other'\n")
         path.write_text(json.dumps({'issues': [dict(item, name='other')]}))
         failed = self.call(*run, 'hotpatch', env=env, ok=False)
-        self.assertIn('public_entry', json.loads(failed.stdout)['error']['message'])
-        self.assertEqual(self.db()['issues'].keys(), db['issues'].keys())
-        path.write_text(json.dumps({'issues': [item, second]}))
+        self.assertIn('review.py on solution/ranking/other', json.loads(failed.stdout)['error']['message'])
+        reviewer.write_text('#!/usr/bin/env python3\nimport deleted_comparison\n')
+        path.write_text(json.dumps({'issues': [item, dict(item, name='next', action='next')]}))
         self.call(*run, 'refresh', '--config-file', path, env=env)
-        self.confirm(name, env)
+        command, actor = self.batch_callback(name, env)
+        failed = self.call(*command, env=actor, ok=False)
+        self.assertIn('review.py on solution/ranking/sample/ exited 1', json.loads(failed.stdout)['error']['message'])
+        self.assertFalse(any(row.get('parent_issue_id') == main['id'] for row in self.db()['issues'].values()))
+        reviewer.write_text(original)
+        self.call(*command, env=actor)
         db = self.db()
         for variant in ('sample', 'next'):
             review = next(row for row in db['issues'].values() if row['title'] == 'rev-exp(score): ' + variant)
@@ -125,8 +111,8 @@ class ExperimentFixture(unittest.TestCase):
         ws.write_answers(config)
         ws.installer_package = build('installation', ws.base / 'installer')
         ws.install()
-        self.paths = ws.experiment_paths(template='solution/ranking/alpha/')
-        self.score_path = self.paths['solution_template'] + 'score'
+        self.paths = ws.experiment_paths(solution='solution/ranking/alpha/')
+        self.score_path = self.paths['solution'] + 'score'
         request = dict(name='alpha', direction='trial', module='Ranking', action='try alpha',
                        request='Write an integer of at least 5 in score.', manual=False, experiment=self.paths)
         main, self.thread, name, self.main_env, path = ws.start_batch([request])
@@ -156,6 +142,7 @@ class ExperimentFixture(unittest.TestCase):
         self.measurements = []
         self.setup_fault = False
         self.env['FIXTURE_TICKET'] = str(uuid.uuid4())
+        self.env['BENCH_DEBUG'] = '1'
         client = ws.base / 'bin/judge'
         client.write_text("""#!/usr/bin/env python3
 import os, sys
@@ -285,12 +272,20 @@ class ExperimentDecisionTests(ExperimentFixture):
         self.prepare()
         self.assertEqual(self.saved()['status'], 'develop')
 
+    def test_candidate_debug_failure_blocks_scoring(self):
+        self.prepare()
+        (self.tree / self.score_path).write_text('bad')
+        self.ws.call('git', 'commit', '-am', 'exp(Ranking): try alpha', cwd=self.tree)
+        failed = self.answer('candidate_ready', 'agent', summary='Bad input.', ok=False)
+        self.assertIn('check score.py on solution/ranking/alpha/ exited 1', failed['error']['message'])
+        self.assertNotIn('commit', self.saved())
+        self.candidate(5)
+        self.assertEqual(self.measurements, [])
+
     def test_shared_runtime_review(self):
         self.prepare()
         db = self.ws.db()
         self.assertIn('Scope: solution/ranking/alpha/', db['issues'][self.child]['description'])
-        self.assertEqual((self.tree / self.score_path).read_text(), '0')
-        self.assertEqual(self.ws.call('git', 'status', '--porcelain', cwd=self.tree).stdout, '')
         self.ws.call('git', 'commit', '--allow-empty', '-m', 'exp(Ranking): try alpha', cwd=self.tree)
         empty = self.answer('candidate_ready', 'agent', summary='No changes.', ok=False)
         self.assertIn('actual changes', empty['error']['message'])
@@ -484,11 +479,11 @@ class ExperimentDecisionTests(ExperimentFixture):
         developer = ws.db()['issues'][self.child]['assignee_id']
         denied = self.step('push', actor=dict(self.env, MULTICA_AGENT_ID=developer), ok=False)
         self.assertIn('Reviewer', denied['error']['message'])
-        for score in ('2', '8'):
+        for score in ('bad', '2', '8'):
             (self.tree / self.score_path).write_text(score)
             ws.call('git', 'commit', '--amend', '-a', '--no-edit', cwd=self.tree)
             self.step('push', ok=score == '8')
-            self.assertEqual(self.saved()['status'], 'amending' if score == '2' else 'integration')
+            self.assertEqual(self.saved()['status'], 'integration' if score == '8' else 'amending')
         self.assertEqual(self.measurements, ['6', '2', '8'])
         self.assertEqual(ws.call('git', 'rev-parse', 'main', cwd=ws.remote).stdout.strip(), original)
         self.assertIn('MAIN', self.step('integrate', ok=False)['error']['message'])

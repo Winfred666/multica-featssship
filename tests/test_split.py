@@ -52,7 +52,7 @@ class ExperimentTests(unittest.TestCase):
         self.base = git(self.repo, 'rev-parse', 'HEAD')
         self.actions = split_controller()
         self.actions['request'].return_value = dict(daemon_app_url='https://app.fixture.invalid', slug='fixture')
-        self.actions.update(comment=Mock(), git=Mock(wraps=git), require_review_html=Mock())
+        self.actions.update(run_pair=Mock(), comment=Mock(), git=Mock(wraps=git), require_review_html=Mock())
 
     def variant(self, name, **settings):
         installed = {'installed_reviewer_id': 'reviewer', 'directions': [
@@ -88,7 +88,7 @@ class ExperimentTests(unittest.TestCase):
 
     def retry_variant(self, installed, name):
         item = dict(name=name, module='Sampling', action=name, request='Try a curve.',
-                    experiment=dict(solution_template='solution/naive/'))
+                    experiment=dict(solution='solution/naive/'))
         binding = request_config(dict(issues=[item]), installed, index=0)
         state = dict(developer_issue_id=name, developer_thread='thread', review_thread='review',
                      questionnaire={'que_comment_id': 'question'})
@@ -194,7 +194,7 @@ class ExperimentTests(unittest.TestCase):
     def test_interrupted_report_reuses_pass_and_note(self):
         _, args, context = self.variant('resume')
         actions, state, issue = self.actions, context['state'], context['issue']
-        state.update(commit='a' * 40, variant='resume', route=args.summary,
+        state.update(commit=self.base, variant='resume', route=args.summary,
                      submission='https://app.fixture.invalid/fixture/issues/resume#comment-answer',
                      visual=None, passed=True)
         issue.update(status='in_progress', assignee_id='reviewer')

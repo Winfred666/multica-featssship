@@ -8,6 +8,7 @@ import sys
 from tempfile import TemporaryDirectory
 from time import sleep
 
+from exp_layout import check_pairs
 from featssship import bind_direction, check_repo, clean, cli, comment, git, run
 from sop import Branch, Option, Parameter, State, Workflow
 
@@ -116,8 +117,7 @@ def shared_repo(context):
     repo = feature_repo(context)
     clean(repo)
     check_repo(repo, context['binding'])
-    branch = git(repo, 'branch', '--show-current')
-    if branch != context['binding']['branch']:
+    if git(repo, 'branch', '--show-current') != context['binding']['branch']:
         raise ValueError('Use the one feature branch selected by MAIN in this issue folder.')
     return repo
 
@@ -251,8 +251,7 @@ def integrate_approved(repo, context, base, *, prepare=None, check_replay=None, 
         return git(repo, 'rev-parse', 'FETCH_HEAD')
 
     def advance(target, previous=None):
-        warning = advance_parent(repo, binding, target, previous)
-        if warning:
+        if warning := advance_parent(repo, binding, target, previous):
             state['main_restore_warning'] = warning
 
     upstream = fetch()
@@ -289,6 +288,8 @@ def integrate_approved(repo, context, base, *, prepare=None, check_replay=None, 
             message = git(repo, 'log', '-1', '--format=%B', approved)
             commit = git(repo, 'commit-tree', tree, '-p', upstream, '-m', message)
         original = check_replay(upstream, commit) if check_replay else None
+        if context['phase'] != 'review' or commit != approved:
+            check_pairs(repo, commit)
         if previous and previous != commit:
             state['replacing'] = previous
         state['integrated'] = commit

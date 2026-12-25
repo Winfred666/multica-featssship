@@ -4,6 +4,7 @@ import os
 import shutil
 from pathlib import Path
 
+from exp_layout import check_pairs
 from featssship import check_feature_diff, check_repo, cli, git, has_manual, test
 from shipping import (FINAL_DONE, advance_parent, amended_commit, feature_repo, finish,
                       integrate_approved, reopen, replay_tree, require_replay, require_review_html, retained_rebase, shared_repo,
@@ -104,6 +105,7 @@ def verdict(args, context):
             raise ValueError('Only the assigned Reviewer can approve the submitted revision.')
         require_review_html(context, args.finding, commit_url(binding, state['commit']))
         require_replay(context)
+        check_pairs(Path.cwd(), state['commit'])
         return wait_for_approval(context) if manual_required(context) else {'phase': 'final_approve'}
     if args.event == 'rework':
         if context['phase'] == 'integration_error':

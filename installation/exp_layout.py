@@ -1,32 +1,31 @@
 """Install and enforce the shared EXP layout."""
 import json
+import math
 import os
 from pathlib import Path
 import shlex
+import subprocess
 import sys
+import tempfile
 
-from project_python import check_python, main_root, python, python_script, uses_python
-from featssship import EXP_INPUTS, EXP_SCRIPTS, EXP_SOLUTION, exclude_local, git, ignore_directory_link, ignored
+from project_python import check_python, main_root, python, uses_python, uv_project
+from featssship import exclude_local, git, ignore_directory_link, ignored, run
 
-PATHS = {
-    'solution': EXP_SOLUTION,
-    'data': {'dev': 'benchmark/data/dev/', 'common': 'benchmark/data/common/', 'rev': 'benchmark/data/rev/'},
-    'scripts': {'dev': 'benchmark/scripts/dev/', 'common': 'benchmark/scripts/common/', 'rev': EXP_SCRIPTS},
-    'results': {'rev': 'benchmark/results/rev/'},
-}
+EXP_INPUTS = {'benchmark': '', 'solution': ''}
+EXP_SCRIPTS = 'benchmark/scripts/rev/'
+EXP_SOLUTION = 'solution/'
 DATA = 'benchmark/data'
-LOCAL = (DATA, EXP_SCRIPTS.rstrip('/'), PATHS['results']['rev'].rstrip('/'))
-INPUTS = {**EXP_INPUTS, 'public_entry': ''}
+LOCAL = (DATA, EXP_SCRIPTS.rstrip('/'), 'benchmark/results/rev')
 POLICY = {
     'type': 'bubblewrap', 'role': 'developer',
     'public_paths': ['benchmark/'], 'solution_only': 'solution/<variant>/',
     'read_only_paths': [DATA + '/'],
-    'deny_paths': [PATHS[k]['rev'] for k in ('data', 'scripts', 'results')],
+    'deny_paths': [DATA + '/rev/', EXP_SCRIPTS, 'benchmark/results/rev/'],
 }
-TRACKED = {Path(EXP_SOLUTION), Path(PATHS['scripts']['dev'])}
-FOLDERS = TRACKED | {Path(name) for name in (*LOCAL, *PATHS['data'].values())}
+TRACKED = {Path(EXP_SOLUTION), Path('benchmark/scripts/dev')}
+FOLDERS = TRACKED | set(map(Path, LOCAL)) | {Path(DATA) / part for part in ('dev', 'common', 'rev')}
 DIRECTORIES = sorted({p for folder in FOLDERS for p in (folder, *folder.parents) if p.parts})
-TEMPLATE = 'featssship.exp.json'
+MAP = 'bench_solution_maps.json'
 SUBJECT = 'chore: initialize EXP layout'
 
 
@@ -54,12 +53,14 @@ def public_path(path):
     return path.is_relative_to('benchmark') and '..' not in path.parts and not any(path.is_relative_to(p) for p in LOCAL)
 
 
-def restore_experiment(worktree, root, base, scope, *, commit=None, template=None):
-    """Stage the public base and just the template or submitted variant."""
-    restore = ('--no-replace-objects', '--work-tree', root, 'restore', '--worktree', '--source')
-    git(worktree, *restore, base, '--', 'benchmark/', *(':(exclude)' + path for path in LOCAL))
-    source = Path(template or scope)
-    git(worktree, '--literal-pathspecs', *restore, commit or base, '--', source)
+def restore_experiment(worktree, root, base, scope, *, commit=None, baseline=None):
+    """Stage the public base and just the baseline or submitted variant."""
+    def restore(tree, *paths):
+        run('git', '--no-replace-objects', '--work-tree', root, 'restore', '--worktree', '--source', tree, '--', *paths,
+            cwd=worktree, env=dict(os.environ, GIT_INDEX_FILE=str(root / '.index')))
+    restore(base, 'benchmark/', *(':(exclude)' + path for path in LOCAL))
+    source = Path(baseline or scope)
+    restore(commit or base, ':(literal)' + str(source))
     solution = root / scope
     if source != Path(scope):
         (root / source).rename(solution)
@@ -77,50 +78,106 @@ def restore_experiment(worktree, root, base, scope, *, commit=None, template=Non
     return solution
 
 
+def pairs(repo, base):
+    try:
+        rows = json.loads(git(repo, '--no-replace-objects', 'cat-file', 'blob', f'{base}:{MAP}'))
+    except ValueError as error:
+        raise ValueError(f'{MAP}: {error}') from None
+    if not isinstance(rows, list):
+        raise ValueError(f'{MAP} must be a list of pairs.')
+    main = main_root(repo)
+    result = {}
+    for number, row in enumerate(rows, 1):
+        label = f'{MAP} row {number}'
+        if not isinstance(row, dict) or row.keys() != EXP_INPUTS.keys():
+            raise ValueError(f'{label} needs exactly benchmark and solution.')
+        for field, value in row.items():
+            if not isinstance(value, str) or not value.strip() or '\0' in value or '..' in Path(value).parts:
+                raise ValueError(f'{label}: invalid {field} path.')
+        benchmark, solution = Path(row['benchmark']), Path(row['solution'])
+        if Path(EXP_SCRIPTS) not in benchmark.parents or not ignored(main, benchmark):
+            raise ValueError(f'{label}: benchmark must name an ignored Reviewer entry in {EXP_SCRIPTS}.')
+        if Path(EXP_SOLUTION) not in solution.parents:
+            raise ValueError(f'{label}: solution must name a directory under {EXP_SOLUTION}.')
+        key = row['benchmark'], row['solution'].rstrip('/')
+        if key in result:
+            raise ValueError(f'{label}: duplicate pair {key}.')
+        result[key] = row
+    return result
+
+
+def select_pair(repo, base, settings):
+    key = settings['benchmark'], settings['solution'].rstrip('/')
+    pair = pairs(repo, base).get(key)
+    if not pair:
+        raise ValueError(f'Undeclared EXP pair {key} in {base}:{MAP}. Choose one row and retry.')
+    return pair
+
+
 def benchmark_env(root, env):
     return dict(env if env is not None else os.environ, PYTHONPATH=os.pathsep.join(map(str, (root / 'benchmark', root))))
 
 
-def driver_command(repo, path, field='test_entry'):
-    if path.is_file() and not path.is_symlink():
-        if python_script(path):
-            return [python(repo), path]
-        with path.open('rb') as script:
-            line = script.readline()
-        if line.startswith(b'#!') and line[2:].strip():
-            return [*os.fsdecode(line[2:]).strip().split(maxsplit=1), path]
-    raise ValueError(f'experiment.{field} must be a Python or shebang script.')
+def run_pair(worktree, base, pair, scope, *, commit=None, debug=True):
+    entry = pair['benchmark']
+    label = f'EXP {entry} on {scope}'
+    try:
+        main = main_root(worktree)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            solution = restore_experiment(worktree, root, base, scope, commit=commit,
+                                          baseline=None if commit else pair['solution'])
+            env = benchmark_env(root, check_python(main) if uv_project(main) else None)
+            timeout = None
+            if debug:
+                env['BENCH_DEBUG'] = '1'
+                timeout = float(env.get('BENCH_DEBUG_TIMEOUT', '15'))
+                if not math.isfinite(timeout) or timeout <= 0:
+                    raise ValueError('Set BENCH_DEBUG_TIMEOUT to positive seconds.')
+            else:
+                env.pop('BENCH_DEBUG', None)
+            result = subprocess.run([root / entry, solution], cwd=root, env=env, timeout=timeout,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        raise ValueError(f'{label} timed out after {timeout:g}s.') from None
+    except (ValueError, OSError, RuntimeError) as error:
+        raise ValueError(f'{label}: {error}') from None
+    if debug and result.returncode:
+        raise ValueError(f'{label} exited {result.returncode} in BENCH_DEBUG=1. Expected 0.')
+    return result.returncode
 
 
-def shared_paths(experiment):
-    for key in ('data', 'scripts'):
-        if key in experiment:
-            experiment[key] = {'common': PATHS[key]['common'], **experiment[key]}
+def check_pairs(repo, commit):
+    """Check every declared pair against the revision awaiting approval or publication."""
+    if not git(repo, '--no-replace-objects', 'ls-tree', commit, '--', MAP):
+        return
+    failures = []
+    for pair in pairs(repo, commit).values():
+        try:
+            run_pair(repo, commit, pair, pair['solution'])
+        except ValueError as error:
+            failures.append(str(error))
+    if failures:
+        raise ValueError('\n'.join(failures))
 
 
 def resolve(selected, config):
-    experiment = {**selected.get('experiment', {}), **INPUTS, **config.get('experiment', {})}
-    shared_paths(experiment)
+    experiment = {**selected.get('experiment', {}), **EXP_INPUTS, **config.get('experiment', {})}
     experiment.pop('sandbox', None)
-    entry, template = experiment['test_entry'], experiment['solution_template']
-    if not isinstance(entry, str) or not isinstance(template, str):
-        raise ValueError('EXP test_entry and solution_template must be paths.')
-    scope = str(Path(template).with_name(config['name'])) + '/' if template and config.get('name') else template
-    command = [entry]
-    if entry and python_script((repo := main_root()) / entry):
-        command.insert(0, python(repo))
+    if not all(isinstance(experiment[key], str) for key in EXP_INPUTS):
+        raise ValueError('EXP benchmark and solution must be paths.')
+    solution = experiment['solution']
+    scope = str(Path(solution).with_name(config['name'])) + '/' if solution and config.get('name') else solution
     sandbox = dict(POLICY, solution_only=scope) if scope and config.get('name') else POLICY
-    return dict(experiment=experiment, scope=scope, test_command=shlex.join(command) if entry else '', sandbox=sandbox)
+    return dict(experiment=experiment, scope=scope, sandbox=sandbox)
 
 
 def public_checks(config):
     repo = main_root()
-    entry = config['experiment']['public_entry']
-    needs_python = uses_python(repo, config) or python_script(repo / entry)
+    needs_python = uses_python(repo, config)
     executable, mode = (python(repo), '--public-python') if needs_python else (sys.executable, '--public')
     launch = shlex.join([executable, '-E', str(Path(__file__).resolve()), mode, config['scope']])
-    return (f'From the worktree root run Developer commands with `{launch} COMMAND ...`. '
-            f'Run {entry} with the absolute path to {config["scope"]} as argv[1].')
+    return f'From the worktree root run Developer commands with `{launch} COMMAND ...`. Reviewer checks the submitted variant.'
 
 
 def bubblewrap(main, root, scope):
@@ -154,31 +211,24 @@ def public(scope, command, *, require_python):
     os.execvpe('bwrap', [*bubblewrap(main, root, scope), '--', *command], env)
 
 
+def enabled(config):
+    return any(d.get('type') == 'exp' for d in config.get('directions', []))
+
+
 def defaults(config):
-    if not (directions := [d for d in config.get('directions', []) if d.get('type') == 'exp']):
+    if enabled(config):
+        config['sandbox'] = POLICY
+    else:
         config.pop('sandbox', None)
-        return []
-    for settings in (config, *directions):
-        experiment = settings.get('experiment', {})
-        if not isinstance(experiment, dict):
-            raise ValueError('EXP experiment must be an object.')
-        shared_paths(experiment)
-        for key, paths in PATHS.items():
-            if experiment.get(key, paths) != paths:
-                raise ValueError(f'EXP experiment.{key} must use {paths}.')
-        settings.pop('sandbox', None)
-        experiment.pop('sandbox', None)
-    config['sandbox'] = POLICY
-    return [{'issues': [dict(direction=d['name'], scope=PATHS['solution'], experiment={**PATHS, **INPUTS}, sandbox=POLICY)]}
-            for d in directions]
 
 
 def layout(repo, config, *, create=False):
-    if not (templates := defaults(config)):
+    if not enabled(config):
         return
+    old = 'featssship.exp.json'
     head = git(repo, 'rev-parse', '--revs-only', 'HEAD')
     entries = git(repo, 'ls-tree', '-t', '-z', '--format=%(path) %(objectmode)',
-                  head, '--', *DIRECTORIES, TEMPLATE) if head else ''
+                  head, '--', *DIRECTORIES, MAP, old) if head else ''
     tracked = dict(entry.rsplit(' ', 1) for entry in entries.split('\0') if entry)
     files = {}
     for folder in DIRECTORIES:
@@ -192,29 +242,16 @@ def layout(repo, config, *, create=False):
             if marker.is_symlink() or marker.exists() and (not marker.is_file() or marker.stat().st_size):
                 raise ValueError(f'Move the conflicting EXP placeholder {marker}.')
             files[marker] = ''
-    path = repo / TEMPLATE
-    if (path.is_symlink() or tracked.get(TEMPLATE, '100644') not in ('100644', '100755')
-            or (path.exists() or TEMPLATE in tracked) and not path.is_file()):
+    path = repo / MAP
+    if (path.is_symlink() or tracked.get(MAP, '100644') not in ('100644', '100755')
+            or (path.exists() or MAP in tracked) and not path.is_file()):
         raise ValueError(f'EXP requires a regular file at {path}.')
-    try:
-        documents = [json.loads(path.read_bytes())] if path.exists() else []
-        if TEMPLATE in tracked:
-            documents.append(json.loads(git(repo, 'cat-file', 'blob', head + ':' + TEMPLATE)))
-        else:
-            files[path] = path.read_text() if documents else json.dumps(templates[0], indent=2) + '\n'
-        for document in documents:
-            for item in document['issues']:
-                if item.get('sandbox') != POLICY:
-                    item['sandbox'] = POLICY
-                    item['experiment'].setdefault('public_entry', '')
-                    shared_paths(item['experiment'])
-                    files[path] = json.dumps(document, indent=2) + '\n'
-                item['experiment'].update(INPUTS)
-            if document not in templates:
-                raise ValueError
-    except (ValueError, KeyError, TypeError, AttributeError):
-        raise ValueError(f'Restore the default EXP template at {path}.') from None
-    if files and (changes := git(repo, 'status', '--porcelain', '--untracked-files=no', '--', *files)):
+    if MAP not in tracked:
+        files[path] = '[]\n'
+    paths = list(files)
+    if old in tracked:
+        paths.append(old)
+    if paths and (changes := git(repo, 'status', '--porcelain', '--untracked-files=no', '--', *paths)):
         raise ValueError('Preserve pending EXP layout edits before installing: ' + changes)
     untrack = any(name in tracked for name in LOCAL)
     if untrack and git(repo, 'diff', '--cached', '--name-only'):
@@ -225,18 +262,17 @@ def layout(repo, config, *, create=False):
     for folder in FOLDERS:
         (repo / folder).mkdir(parents=True, exist_ok=True)
     for path, content in files.items():
-        if path.name == TEMPLATE:
+        if not path.exists():
             path.write_text(content)
-        elif not path.exists():
-            with path.open('x') as output:
-                output.write(content)
     if files:
         git(repo, 'add', '--force', '--', *files)
+    if old in tracked:
+        git(repo, 'rm', '--', old)
     if untrack:
         git(repo, 'rm', '-r', '--cached', '--ignore-unmatch', '--', *LOCAL)
         git(repo, 'commit', '-m', SUBJECT)
-    elif files:
-        git(repo, 'commit', '--only', '-m', SUBJECT, '--', *files)
+    elif paths:
+        git(repo, 'commit', '--only', '-m', SUBJECT, '--', *paths)
 
 
 if __name__ == '__main__' and sys.argv[1:2] in (['--public'], ['--public-python']):

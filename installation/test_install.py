@@ -65,7 +65,6 @@ class ReusedInstallationTests(WorkflowFixture):
 
 class ExperimentInstallationTests(WorkflowFixture):
     trial = dict(name='trial', type='exp', questions=['Better?'])
-    template = 'featssship.exp.json'
     policy = dict(type='bubblewrap', role='developer', public_paths=['benchmark/'], solution_only='solution/<variant>/',
                   read_only_paths=['benchmark/data/'],
                   deny_paths=['benchmark/data/rev/', 'benchmark/scripts/rev/', 'benchmark/results/rev/'])
@@ -73,7 +72,7 @@ class ExperimentInstallationTests(WorkflowFixture):
     def git(self, *args, cwd=None):
         return self.call('git', *args, cwd=cwd).stdout.strip()
 
-    def test_first_commit_and_main_template(self):
+    def test_first_commit_and_main_map(self):
         self.repo.rename(self.base / 'seed')
         self.remote.rename(self.base / 'seed.git')
         self.git('init', '--bare', '-b', 'main', self.remote, cwd=self.base)
@@ -81,14 +80,10 @@ class ExperimentInstallationTests(WorkflowFixture):
         self.write_answers(dict(self.read_answers(), directions=[self.trial]))
         self.install()
         self.assertEqual(self.git('rev-list', '--count', 'main'), '1')
-        item, = json.loads(self.git('show', 'HEAD:' + self.template))['issues']
-        self.assertEqual(item['sandbox'], self.policy)
-        self.assertEqual(item['experiment']['solution'], 'solution/')
-        for key in ('test_entry', 'public_entry', 'solution_template'):
-            self.assertEqual(item['experiment'][key], '')
-        self.git('check-ignore', item['experiment']['results']['rev'] + 'nested/diagram.svg')
-        *_, draft = self.start_batch([item])
-        self.assertEqual(json.loads(draft.read_text())['resolved'][0]['type'], 'exp')
+        self.assertEqual(json.loads(self.git('show', 'HEAD:bench_solution_maps.json')), [])
+        self.git('check-ignore', 'benchmark/results/rev/nested/diagram.svg')
+        *_, draft = self.start_batch([{}])
+        self.assertEqual(json.loads(draft.read_text())['issues'][0]['experiment'], {'benchmark': '', 'solution': ''})
 
     def test_untrack_local_benchmarks_without_changing_their_files(self):
         local = ('data/dev/item', 'data/common/sample', 'data/rev/input', 'data/other', 'scripts/rev/nested/run.py', 'results/rev/output')
@@ -97,12 +92,15 @@ class ExperimentInstallationTests(WorkflowFixture):
             path = self.repo / 'benchmark' / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('fixture')
-        self.git('add', 'benchmark')
+        old = self.repo / 'featssship.exp.json'
+        old.write_text('{"issues": []}\n')
+        self.git('add', 'benchmark', old)
         self.git('commit', '-m', 'Existing benchmarks')
         sample = self.repo / 'benchmark/data/common/sample'
         sample.write_text('local edits')
         self.write_answers(dict(self.read_answers(), directions=[self.trial]))
         self.install()
+        self.assertFalse(old.exists())
         self.assertEqual(sample.read_text(), 'local edits')
         for name in local:
             path = 'benchmark/' + name
@@ -150,8 +148,10 @@ sys.exit(0 if read_score(Path(sys.argv[1])) == Path('benchmark/data/common/score
         tree = self.repo / '.git/featsship/trial'
         self.git('worktree', 'add', '-b', 'trial', tree)
         link_benchmarks(tree)
-        (self.repo / entry).write_text("""from pathlib import Path
-import sys
+        (self.repo / entry).write_text("""#!/usr/bin/env python3
+from pathlib import Path
+import os, sys
+assert 'BENCH_DEBUG' not in os.environ
 from CADBench.Inference._base import read_score
 solution = Path(sys.argv[1])
 assert list((Path.cwd() / 'solution').rglob('score')) == [solution / 'score']
@@ -160,6 +160,8 @@ if read_score(solution) != Path('benchmark/data/rev/input').read_text():
     sys.exit(10)
 Path('benchmark/results/rev/output').write_text('measured')
 """)
+        (self.repo / entry).chmod(0o755)
+        self.env['BENCH_DEBUG'] = '1'
         self.assertEqual(self.git('status', '--porcelain', cwd=tree), '')
         score = self.repo / '.agents/skills/multica-featssship-devrev-split'
         run = [python, '-E', score / 'exp_layout.py', '--public-python', scope]
@@ -183,7 +185,7 @@ Path('benchmark/results/rev/output').write_text('measured')
 import sys
 for commit, passed in [('HEAD^', True), ('HEAD', False)]:
     state = dict(base='HEAD^', commit=commit, worktree=sys.argv[1])
-    binding = dict(scope=sys.argv[3], experiment=dict(test_entry=sys.argv[2]))
+    binding = dict(scope=sys.argv[3], experiment=dict(benchmark=sys.argv[2], solution=sys.argv[3]))
     assert evaluate(dict(state=state, binding=binding)) is passed
 """
         self.call(python, '-c', code, tree, entry, scope, cwd=score)

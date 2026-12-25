@@ -244,26 +244,31 @@ class WorkflowFixture(unittest.TestCase):
         self.call('git', 'push', 'origin', 'main')
         return self.repo / '.venv/bin/python'
 
-    def experiment_paths(self, checker="import os, sys\nos.execlp('judge', 'judge', 'submit', sys.argv[1])\n", name='check score.py',
-                         template='solution/variant/'):
-        if name.endswith('.py') and not (self.repo / 'uv.lock').exists():
+    def experiment_paths(self, checker=None, name='check score.py', solution='solution/variant/'):
+        if not (self.repo / 'uv.lock').exists():
             self.python_project()
         entry = 'benchmark/scripts/rev/' + name
+        if checker is None:
+            checker = """#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+if os.getenv('BENCH_DEBUG') == '1':
+    assert Path(sys.argv[1]).is_absolute() and (Path(sys.argv[1]) / 'score').read_text().isdecimal()
+else:
+    assert 'BENCH_DEBUG' not in os.environ
+    os.execlp('judge', 'judge', 'submit', sys.argv[1])
+"""
         (self.repo / entry).write_text(checker)
-        public = 'benchmark/scripts/dev/run.py'
-        (self.repo / public).write_text("""from pathlib import Path
-import sys
-solution = Path(sys.argv[1])
-assert solution.is_absolute()
-assert list((Path.cwd() / 'solution').rglob('score')) == [solution / 'score']
-assert (solution / 'score').read_text().isdecimal()
-""")
-        (self.repo / template).mkdir(parents=True)
-        (self.repo / template / 'score').write_text('0')
-        self.call('git', 'add', template, public)
+        (self.repo / entry).chmod(0o755)
+        (self.repo / solution).mkdir(parents=True)
+        (self.repo / solution / 'score').write_text('0')
+        selector = dict(benchmark=entry, solution=solution)
+        manifest = self.repo / 'bench_solution_maps.json'
+        manifest.write_text(json.dumps([*json.loads(manifest.read_text()), selector]) + '\n')
+        self.call('git', 'add', solution, manifest)
         self.call('git', 'commit', '-m', 'Prepare experiment')
         self.call('git', 'push', 'origin', 'main')
-        return dict(test_entry=entry, public_entry=public, solution_template=template)
+        return selector
 
     def assert_benchmark_links(self, tree):
         for name in ('benchmark/data', 'benchmark/scripts/rev', 'benchmark/results/rev'):
@@ -338,6 +343,21 @@ assert (solution / 'score').read_text().isdecimal()
         if self.installer()['status'] != 'finished':
             self.installer('publish', '--patch', '{}')
             self.assertEqual(self.installer('confirm')['status'], 'finished')
+
+    def manual_child(self, *, exp=False):
+        if exp:
+            config = self.read_answers()
+            config['directions'].append(dict(name='trial', type='exp'))
+            self.write_answers(config)
+        self.install()
+        if exp:
+            self.call('git', 'push', 'origin', 'main')
+        main, thread, name, env, path = self.start_batch([dict(name='repair', direction='message', request='Repair message.', manual=True)])
+        self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', path, env=env)
+        self.confirm(name, env)
+        child, = [row for row in self.db()['issues'].values() if row.get('parent_issue_id') == main['id']]
+        env.update(MULTICA_ISSUE_ID=child['id'], MULTICA_AGENT_ID=child['assignee_id'], MULTICA_COMMENT_ID='')
+        return main, thread, name, env, child
 
     def start_batch(self, items):
         db = self.db()

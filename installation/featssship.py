@@ -14,9 +14,6 @@ CONFIG_KEY = 'featssship.config'
 ROLE_IDS = {role: 'installed_' + role + '_id' for role in ('delegator', 'developer', 'reviewer')}
 DELEGATION_KEY = 'featssship.delegation'
 DISPATCH_KEY = 'featssship.dispatch'
-EXP_INPUTS = {'test_entry': '', 'solution_template': ''}
-EXP_SCRIPTS = 'benchmark/scripts/rev/'
-EXP_SOLUTION = 'solution/'
 
 
 def active_pair(repo, project):
@@ -170,6 +167,7 @@ def request_config(batch, installed=None, *, index):
         module, action = result.pop('module', ''), result.pop('action', '')
         result['title'] = f'exp({module}): {action}' if module.strip() and action.strip() else ''
         result.pop('review_question_profile', None)
+        result.pop('test_command', None)
         result['questions'] = config.get('questions') or ['Did the clean solution pass the locked test without modifying or bypassing it?']
         result.update(resolve(selected, config))
     elif result['type'] == 'dev':
@@ -189,9 +187,7 @@ def delegation_config(installed, batch, source, main_issue_id, dispatch_thread):
     for index, item in enumerate(document['issues']):
         document['resolved'].append(resolved := request_config(document, installed, index=index))
         if resolved['type'] == 'exp':
-            item.update(questions=resolved['questions'], sandbox=resolved['sandbox'],
-                        experiment={**EXP_INPUTS, **item.get('experiment', {})})
-            item['experiment'] = {k: resolved['experiment'][k] for k in item['experiment'] if k != 'sandbox'}
+            item.update(questions=resolved['questions'], sandbox=resolved['sandbox'], experiment=resolved['experiment'])
         else:
             item.pop('sandbox', None)
             if 'experiment' in item:
@@ -204,7 +200,11 @@ def feature_config(issue):
     if not (reference := config_ref(issue, DELEGATION_KEY)):
         raise ValueError('MAIN must link the delegation configuration before development.')
     config = request_config(read_config(reference), index=reference['index'])
-    if not config['test_command'].strip():
+    if config['type'] == 'exp':
+        from exp_layout import select_pair
+        pair = select_pair(repo_root(), issue['metadata']['git_base_commit'], config['experiment'])
+        config['experiment'].update(pair)
+    elif not config['test_command'].strip():
         raise ValueError('Installation config needs a test_command for direction ' + str(config['direction']))
     return config
 
@@ -266,12 +266,12 @@ def check_feature_diff(repo, binding, base, commit):
             if status != 'D' and path.lower().endswith(('.md', '.markdown')):
                 raise ValueError(f"{path!r} is a Markdown write. Move it to a separate {binding['docs_direction']} direction issue.")
     if binding.get('type') == 'exp' and binding['scope']:
-        scope, template = binding['scope'], binding['experiment']['solution_template'].rstrip('/') + '/'
-        if template != scope and any(path.startswith(template) for path in paths):
+        scope, baseline = binding['scope'], binding['experiment']['solution'].rstrip('/') + '/'
+        if baseline != scope and any(path.startswith(baseline) for path in paths):
             raise ValueError('Keep the reference unchanged. Edit ' + scope + ' instead.')
         if not any(path.startswith(scope) for path in paths):
             return False
-        return scope == template or bool(git(repo, 'diff', '--name-only', base + ':' + template[:-1], commit + ':' + scope[:-1],
+        return scope == baseline or bool(git(repo, 'diff', '--name-only', base + ':' + baseline[:-1], commit + ':' + scope[:-1],
                                              '--', ':(exclude,icase)*.md', ':(exclude,icase)*.markdown'))
     return bool(paths)
 

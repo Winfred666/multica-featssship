@@ -132,15 +132,18 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(ws.read_answers()['directions'][:-1], config['directions'])
         config = ws.read_answers()
         pair = json.loads(ws.binding.read_text())
+        paths = ws.experiment_paths(name='check-grid')
+        manifest = ws.repo / 'bench_solution_maps.json'
+        edited = json.dumps(json.loads(manifest.read_text()), indent=2) + '\n'
+        manifest.write_text(edited)
         self.assertEqual(ws.installer('update', '--patch', '{"manual":false}')['status'], 'finished')
+        self.assertEqual(manifest.read_text(), edited)
         self.assertEqual((ws.base / 'verified').read_text().splitlines(), [pair['main']] * 2)
         failure = ws.installer('update', '--patch', '{"verify_command":"false"}')
         self.assertIn('Project verification failed', failure['instruction'])
         self.assertEqual(json.loads(ws.binding.read_text()), pair)
         for key in ('directions', 'verify_command'):
             self.assertEqual(ws.read_answers()[key], config[key])
-        client = ws.base / 'bin/check-grid'
-        paths = ws.experiment_paths(f'#!{client}\n', 'check-grid')
         main, _, name, env, draft = ws.start_batch([dict(name='score', direction='grid', module='search', action='try grid',
                                                         request='Try a grid.', experiment=paths)])
         ws.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', draft, env=env)
@@ -172,9 +175,11 @@ class ReleaseTests(unittest.TestCase):
         ws.git(tree, 'commit', '-m', db['issues'][state['developer_issue_id']]['title'].removeprefix('dev-'))
         command, reply = ws.batch_callback(skill, actor, 'candidate_ready', 'agent')
         ws.call(*command, env=reply)
+        (ws.repo / paths['benchmark']).unlink()
         missing = ws.call(*exp_run, 'measure', env=actor, ok=False)
         self.assertEqual(json.loads(missing.stdout)['error']['code'], 'benchmark_setup')
-        client.write_text('#!/bin/sh\ngrep -qx 8 "$2/score"\n')
+        client = ws.repo / paths['benchmark']
+        client.write_text('#!/bin/sh\ngrep -qx 8 "$1/score"\n')
         client.chmod(0o755)
         ws.call(*exp_run, 'measure', env=actor)
         state = config_ref(ws.db()['issues'][exp['id']], 'sop.' + skill)

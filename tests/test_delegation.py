@@ -72,15 +72,6 @@ class DelegationTests(WorkflowFixture):
         self.assertNotIn('manual', self.document(child, DELEGATION_KEY)['issues'][0])
         self.assertIn('manual', {label['name'] for label in child['labels']})
 
-    def manual_child(self):
-        self.install()
-        main, thread, name, env, path = self.start_batch([dict(name='repair', request='Repair message.', manual=True)])
-        self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', path, env=env)
-        self.confirm(name, env)
-        child, = [row for row in self.db()['issues'].values() if row.get('parent_issue_id') == main['id']]
-        env.update(MULTICA_ISSUE_ID=child['id'], MULTICA_AGENT_ID=child['assignee_id'], MULTICA_COMMENT_ID='')
-        return main, thread, name, env, child
-
     def test_manual_rework_and_cancel(self):
         main, thread, _, env, child = self.manual_child()
         issue, developer = child['id'], child['assignee_id']
@@ -274,8 +265,8 @@ class DelegationTests(WorkflowFixture):
             row = published['attachments'][-1]
             self.assertIn(urlsplit(row['markdown_url']).path, guidance)
             resolved, experiment = json.loads(row['data'])['resolved']
-            self.assertEqual(shlex.split(experiment['test_command']), [str(self.repo / '.venv/bin/python'), paths['test_entry']])
-            self.assertEqual(experiment['experiment']['solution_template'], paths['solution_template'])
+            self.assertNotIn('test_command', experiment)
+            self.assertEqual(experiment['experiment'], paths)
             self.assertEqual(experiment['scope'], 'solution/clip-curves/')
             self.assertEqual(resolved['request'], revision)
             self.assertTrue(resolved['manual'])
@@ -343,7 +334,7 @@ class DelegationTests(WorkflowFixture):
         (folder / 'score').write_text('8')
         (folder / 'pipeline.txt').write_text('source -> output\n' * 1024)
         self.call('git', 'add', folder, cwd=tree)
-        reference = tree / paths['solution_template'] / 'score'
+        reference = tree / paths['solution'] / 'score'
         self.assertEqual(reference.read_text(), '0')
         command = next(part for part in developer['description'].split('`') if part.startswith('git commit '))
         reference.write_text('9')

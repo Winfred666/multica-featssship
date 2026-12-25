@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.request import Request, urlopen
 
+from exp_layout import check_pairs, run_pair
 from featssship import DELEGATION_KEY, check_feature_diff, cli, config_ref, feature_config, git, link_config
 from project_python import main_root, runtime
 from score import evaluate
@@ -101,6 +102,7 @@ def push(args, context):
             raise ValueError('Commit the amendment in the delivered variant folder.')
         commit = shipping.amended_commit(tree, base, draft)
     revision = dict(base=base, commit=commit)
+    run_pair(tree, base, binding['experiment'], binding['scope'], commit=commit)
     if not evaluate(dict(context, state={**state, **revision})):
         raise ValueError('The amended variant failed scoring. Correct it and retry push.')
     evidence.pop('integrated', None)
@@ -245,6 +247,7 @@ def finish(args, context):
                 hooks = prepare_hook(cwd, directory, context, approved)
                 commit = shipping.integrate_approved(cwd, context, state['base'], hooks=hooks, allow_push=module == approved)
             if not commit:
+                check_pairs(tree, state['commit'])
                 del evidence['approved_module']
                 link_config(context['issue_id'], evidence, EVALUATION_KEY)
                 return {'phase': 'manual_approve', 'instruction': f'The Reviewer moved to {module}. Approve for this module?'}

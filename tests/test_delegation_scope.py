@@ -58,3 +58,65 @@ class DelegationScopeTests(WorkflowFixture):
                 self.assertIn('Scope: ' + resolved['scope'], children[index]['description'])
                 self.assertNotIn('--public', children[index]['description'])
                 self.assertEqual(feature_config(children[index]), resolved)
+
+    def test_reviewer_checks_declared_pairs_before_approval_and_publication(self):
+        main, _, _, env, child = self.manual_child(exp=True)
+        tree = self.repo / '.git/featsship' / child['id']
+        skill = 'multica-featssship-develop-review'
+        run = (MULTICA, 'sop', 'run', skill)
+        self.call(*run, cwd=tree, env=env)
+        rows = [dict(benchmark='benchmark/scripts/rev/check', solution='solution/' + name) for name in ('one', 'two')]
+        entry = self.repo / rows[0]['benchmark']
+        script = """#!/bin/sh
+echo "$BENCH_DEBUG ${1##*/}" >> "$HOME/runs"
+test "$BENCH_DEBUG" = 1 && grep -qx ready "$1/input" || exit 10
+"""
+        entry.write_text(script)
+        entry.chmod(0o755)
+        manifest = tree / 'bench_solution_maps.json'
+        manifest.write_text(json.dumps([rows[0], dict(rows[1], extra=True)]))
+        for row in rows:
+            folder = tree / row['solution']
+            folder.mkdir()
+            (folder / 'input').write_text('ready')
+        broken = tree / 'solution/two/input'
+        broken.write_text('broken')
+        changes = {path: 'Connect the pair.' for path in (manifest.name, 'solution/one/input', 'solution/two/input')}
+        runs = self.base / 'runs'
+
+        def submit(*flags):
+            env['MULTICA_AGENT_ID'] = child['assignee_id']
+            self.call('git', 'add', *changes, cwd=tree)
+            self.call('git', 'commit', *flags, '-m', child['title'], cwd=tree)
+            self.call(*run, 'submit', '--summary', 'Connect', '--changes', json.dumps(changes), cwd=tree, env=env)
+            env['MULTICA_AGENT_ID'] = config_ref(main)['installed_reviewer_id']
+            return (*run, 'approve', '--finding', self.review_report(env, skill))
+
+        failure = json.loads(self.call(*submit(), cwd=tree, env=env, ok=False).stdout)
+        self.assertIn('row 2 needs exactly benchmark and solution', failure['error']['message'])
+        self.call(*run, 'rework', '--finding', 'Remove the extra field.', cwd=tree, env=env)
+        manifest.write_text(json.dumps(rows))
+        approve = submit('--amend')
+        self.assertFalse(runs.exists())
+        failure = json.loads(self.call(*approve, cwd=tree, env=env, ok=False).stdout)
+        self.assertEqual(failure['status'], 'review')
+        self.assertIn('solution/two exited 10', failure['error']['message'])
+        self.call(*run, 'rework', '--finding', 'Fix the input.', cwd=tree, env=env)
+        broken.write_text('ready')
+        approve = submit('--amend')
+        entry.write_text('#!/bin/sh\nexec sleep 3\n')
+        timeout = self.call(*approve, cwd=tree, env=dict(env, BENCH_DEBUG_TIMEOUT='0.1'), ok=False)
+        self.assertEqual(json.loads(timeout.stdout)['error']['message'].count('timed out after 0.1s'), 2)
+        entry.write_text(script)
+        self.assertEqual(json.loads(self.call(*approve, cwd=tree, env=env).stdout)['status'], 'manual_approve')
+        base = self.call('git', 'rev-parse', 'main', cwd=self.remote).stdout
+        entry.write_text('#!/usr/bin/env python3\nimport deleted_comparison\n')
+        command, actor = self.batch_callback(skill, env, 'final_approve')
+        result = self.call(*command, cwd=tree, env=actor)
+        self.assertEqual(json.loads(result.stdout)['status'], 'integration_error')
+        self.assertEqual(self.call('git', 'rev-parse', 'main', cwd=self.remote).stdout, base)
+        self.assertEqual(self.call('git', 'rev-parse', 'main').stdout, base)
+        entry.write_text(script)
+        result = self.call(*run, 'environment_repaired', cwd=tree, env=env)
+        self.assertEqual(json.loads(result.stdout)['status'], 'done')
+        self.assertEqual(runs.read_text().splitlines(), ['1 one', '1 two'] * 3)

@@ -1,10 +1,7 @@
 """Run MAIN's local driver and guide the Reviewer through measurement and reporting."""
 from pathlib import Path
-import subprocess
-import tempfile
 
-from exp_layout import benchmark_env, driver_command, restore_experiment
-from project_python import check_python, main_root
+from exp_layout import run_pair
 
 RESCUE = ('If a valid-format solution halts abnormally, rescue the review pipeline and run measure on the same '
           'commit without weakening the rules, changing data or editing the solution.')
@@ -49,22 +46,12 @@ def review(context):
 
 def evaluate(context):
     state, binding = context['state'], context['binding']
-    worktree = Path(state['worktree'])
-    repo = main_root(worktree)
     try:
-        env = check_python(repo, binding)
-    except ValueError as error:
-        raise context['error']('benchmark_setup', str(error), RESCUE) from None
-    try:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            solution = restore_experiment(worktree, root, state['base'], binding['scope'], commit=state['commit'])
-            command = driver_command(repo, root / binding['experiment']['test_entry'])
-            result = subprocess.run([*command, solution], cwd=root, env=benchmark_env(root, env),
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except (OSError, ValueError, RuntimeError):
+        code = run_pair(Path(state['worktree']), state['base'], binding['experiment'], binding['scope'],
+                        commit=state['commit'], debug=False)
+    except ValueError:
         raise context['error']('benchmark_setup', 'Cannot submit to the private benchmark.', RESCUE) from None
-    return {0: True, 10: False}.get(result.returncode)
+    return {0: True, 10: False}.get(code)
 
 
 def report(context):

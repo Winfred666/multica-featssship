@@ -19,12 +19,8 @@ FIELDS = {**dict.fromkeys(('name', 'request', 'direction', 'title', 'module', 'a
           'manual': bool, 'experiment': dict, 'sandbox': dict, 'questions': list}
 DRAFT_PROMPT = ('Read <file path>. Edit only issues offline. Use refresh --config-file PATH for human confirmation '
                 'or hotpatch for one explicitly requested short patch. '
-                'For EXP, set experiment.solution_template to a committed baseline under solution/, public_entry to a '
-                'tracked script under benchmark/ and test_entry to the MAIN-local driver under benchmark/scripts/rev/. '
-                'Both take the absolute variant directory as argv[1]. Before dispatch Bubblewrap runs the public entry '
-                'with that variant alone. Import or execute public benchmark/** from the pinned base. See sandbox for '
-                'read-only data and hidden Reviewer paths. Check local inputs and the driver without running private checks. '
-                'Only the driver returns 0 for a recorded pass or 10 for a measured miss. Errors are unscored. '
+                'For EXP, copy experiment.benchmark (ignored Reviewer entry) and experiment.solution (DEV baseline) '
+                'from one bench_solution_maps.json row. Dispatch runs the selected pair on the trusted host with BENCH_DEBUG=1. '
                 'Supply exact shared module and variant action for exp(<module>): <action>. Live rev-exp titles group variants '
                 'across MAIN batches and directions. One winner per module. '
                 'Route only explicitly requested documentation to DEV direction "<docs direction>". Split mixed requests into separate '
@@ -83,11 +79,7 @@ def batch_config(batch, context, *, hotpatch=False):
            or any(not isinstance(value, FIELDS[key]) for key, value in item.items()) for item in batch['issues']):
         raise ValueError('Each issues item accepts typed request fields: ' + ', '.join(FIELDS))
     if not hotpatch:
-        config = delegation_config(context['installed'], batch, **envelope)
-        for item, resolved in zip(config['issues'], config['resolved']):
-            if resolved['type'] == 'exp':
-                item['experiment']['public_entry'] = resolved['experiment']['public_entry']
-        return config
+        return delegation_config(context['installed'], batch, **envelope)
     if len(batch['issues']) != 1:
         raise context['error']('invalid_input', 'Provide exactly one issue for hotpatch.')
     item = dict(batch['issues'][0], manual=False)
