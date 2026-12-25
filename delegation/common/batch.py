@@ -19,18 +19,12 @@ FIELDS = {**dict.fromkeys(('name', 'request', 'direction', 'title', 'module', 'a
           'manual': bool, 'experiment': dict, 'sandbox': dict, 'questions': list}
 DRAFT_PROMPT = ('Read <file path>. Edit only issues offline. Use refresh --config-file PATH for human confirmation '
                 'or hotpatch for one explicitly requested short patch. '
-                'EXP: reuse what fits across variants. If anything is missing or too broad, delegate one reviewed DEV to complete the set: '
-                '(1) small runnable baseline in a task-specific solution/ subdirectory (experiment.solution_template); '
-                '(2) Developer-owned configurable caller in benchmark/scripts/dev/<experiment>/ using local benchmark/data/dev/ or benchmark/data/common/; '
-                '(3) MAIN-local Reviewer driver under benchmark/scripts/rev/ (experiment.test_entry). '
-                'Pass the absolute solution directory as argv[1]. The driver owns the target and comparison. '
-                'Record a completed, valid comparison privately before returning exit 0 for a pass or exit 10 only '
-                'for a missed target. Never propagate a candidate exit as a verdict. All other exits (including 1), '
-                'signals, missing or misaligned data, environment and script errors are unscored. '
-                'Do not infer a verdict from logs or stale files or duplicate the target check. '
-                'Commit shared helpers in benchmark/scripts/common/<experiment>/ and the solution. Never import from REV in DEV or common. '
-                'Keep benchmark data, Reviewer scripts and results local to MAIN. '
-                'Before drafting EXP, MAIN checks the local inputs and driver and the committed template. Never run private checks. '
+                'For EXP, set experiment.solution_template to a committed baseline under solution/, public_entry to a '
+                'tracked script under benchmark/ and test_entry to the MAIN-local driver under benchmark/scripts/rev/. '
+                'Both take the absolute variant directory as argv[1]. Before dispatch Bubblewrap runs the public entry '
+                'with that variant alone. Import or execute public benchmark/** from the pinned base. See sandbox for '
+                'read-only data and hidden Reviewer paths. Check local inputs and the driver without running private checks. '
+                'Only the driver returns 0 for a recorded pass or 10 for a measured miss. Errors are unscored. '
                 'Supply exact shared module and variant action for exp(<module>): <action>. Live rev-exp titles group variants '
                 'across MAIN batches and directions. One winner per module. '
                 'Route only explicitly requested documentation to DEV direction "<docs direction>". Split mixed requests into separate '
@@ -89,7 +83,11 @@ def batch_config(batch, context, *, hotpatch=False):
            or any(not isinstance(value, FIELDS[key]) for key, value in item.items()) for item in batch['issues']):
         raise ValueError('Each issues item accepts typed request fields: ' + ', '.join(FIELDS))
     if not hotpatch:
-        return delegation_config(context['installed'], batch, **envelope)
+        config = delegation_config(context['installed'], batch, **envelope)
+        for item, resolved in zip(config['issues'], config['resolved']):
+            if resolved['type'] == 'exp':
+                item['experiment']['public_entry'] = resolved['experiment']['public_entry']
+        return config
     if len(batch['issues']) != 1:
         raise context['error']('invalid_input', 'Provide exactly one issue for hotpatch.')
     item = dict(batch['issues'][0], manual=False)

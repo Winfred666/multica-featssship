@@ -3,8 +3,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from exp_layout import PATHS, driver_command, link_benchmarks
-from featssship import git
+from exp_layout import benchmark_env, driver_command, restore_experiment
 from project_python import check_python, main_root
 
 RESCUE = ('If a valid-format solution halts abnormally, rescue the review pipeline and run measure on the same '
@@ -58,16 +57,10 @@ def evaluate(context):
     try:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for revision, path in ((state['base'], PATHS['scripts']['common']), (state['commit'], binding['scope'])):
-                git(worktree, '--no-replace-objects', '--literal-pathspecs', '--work-tree', directory,
-                    'restore', '--source', revision, '--worktree', '--', path)
-            solution = root / binding['scope']
-            for link in solution.rglob('*'):
-                if link.is_symlink():
-                    link.resolve().relative_to(solution)
-            link_benchmarks(worktree, root)
+            solution = restore_experiment(worktree, root, state['base'], binding['scope'], commit=state['commit'])
             command = driver_command(repo, root / binding['experiment']['test_entry'])
-            result = subprocess.run([*command, solution], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            result = subprocess.run([*command, solution], cwd=root, env=benchmark_env(root, env),
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except (OSError, ValueError, RuntimeError):
         raise context['error']('benchmark_setup', 'Cannot submit to the private benchmark.', RESCUE) from None
     return {0: True, 10: False}.get(result.returncode)

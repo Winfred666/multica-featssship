@@ -249,12 +249,20 @@ class WorkflowFixture(unittest.TestCase):
             self.python_project()
         entry = 'benchmark/scripts/rev/' + name
         (self.repo / entry).write_text(checker)
+        public = 'benchmark/scripts/dev/run.py'
+        (self.repo / public).write_text("""from pathlib import Path
+import sys
+solution = Path(sys.argv[1])
+assert solution.is_absolute()
+assert list((Path.cwd() / 'solution').rglob('score')) == [solution / 'score']
+assert (solution / 'score').read_text().isdecimal()
+""")
         (self.repo / template).mkdir(parents=True)
         (self.repo / template / 'score').write_text('0')
-        self.call('git', 'add', template)
+        self.call('git', 'add', template, public)
         self.call('git', 'commit', '-m', 'Prepare experiment')
         self.call('git', 'push', 'origin', 'main')
-        return dict(test_entry=entry, solution_template=template)
+        return dict(test_entry=entry, public_entry=public, solution_template=template)
 
     def assert_benchmark_links(self, tree):
         for name in ('benchmark/data', 'benchmark/scripts/rev', 'benchmark/results/rev'):

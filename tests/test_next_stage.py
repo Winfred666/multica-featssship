@@ -276,7 +276,7 @@ class NextStageTests(WorkflowFixture):
                     for key in ('scope', 'test_command'):
                         self.assertEqual(item[key], direction[key])
                     continue
-                self.assertEqual(item['experiment'], dict(test_entry='', solution_template=''))
+                self.assertEqual(item['experiment'], dict(test_entry='', public_entry='', solution_template=''))
                 self.assertEqual((item['scope'], item['test_command']), ('', ''))
                 entry, template = 'benchmark/scripts/rev/check.py', 'solution/trial/'
                 new_batch['issues'][index]['experiment'] = dict(test_entry=entry, solution_template=template)

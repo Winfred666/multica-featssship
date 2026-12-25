@@ -23,7 +23,7 @@ def validate_requests(batch, installed, state):
     directions = {direction['name'] for direction in installed['directions']}
     for index, request in enumerate(batch):
         if request['type'] == 'exp':
-            request['git_base_commit'] = validate_experiment(request, state.setdefault('exp_bases', {}))
+            request['git_base_commit'] = validate_experiment(request, state.setdefault('exp_bases', {}), dispatch=True)
         missing = [key for key in ('name', 'request', 'direction', 'scope') if not (request.get(key) or '').strip()]
         if missing or request['direction'] not in directions:
             raise ValueError('issues[' + str(index) + '] needs an installed direction and: ' + ', '.join(missing))

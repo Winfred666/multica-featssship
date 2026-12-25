@@ -60,6 +60,7 @@ class ExperimentDispatchTests(test_workflow.WorkflowFixture):
         run = (test_workflow.MULTICA, 'sop', 'run', name)
         missing = 'benchmark/scripts/rev/missing.py'
         for key, value in [('test_entry', ''), ('solution_template', ''), ('test_entry', missing),
+                           ('public_entry', ''), ('public_entry', paths['test_entry']), ('public_entry', 'benchmark/missing.py'),
                            ('test_entry', 'benchmark/scripts/rev'), ('solution_template', paths['solution_template'] + 'score')]:
             with self.subTest(key=key, value=value):
                 path.write_text(json.dumps({'issues': [dict(item, experiment=dict(paths, **{key: value}))]}))
@@ -81,6 +82,14 @@ class ExperimentDispatchTests(test_workflow.WorkflowFixture):
         self.assertEqual(db['comments'], before['comments'])
         self.assertEqual(config_ref(db['issues'][main['id']], 'sop.' + name)['status'], 'edit')
 
+        caller = self.repo / paths['public_entry']
+        caller.write_text(caller.read_text() + "assert solution.name in ('sample', 'next')\n")
+        self.call('git', 'commit', '-am', 'Check explicit variant')
+        self.call('git', 'push', 'origin', 'main')
+        path.write_text(json.dumps({'issues': [dict(item, name='other')]}))
+        failed = self.call(*run, 'hotpatch', env=env, ok=False)
+        self.assertIn('public_entry', json.loads(failed.stdout)['error']['message'])
+        self.assertEqual(self.db()['issues'].keys(), db['issues'].keys())
         path.write_text(json.dumps({'issues': [item, second]}))
         self.call(*run, 'refresh', '--config-file', path, env=env)
         self.confirm(name, env)

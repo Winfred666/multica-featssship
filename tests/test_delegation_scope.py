@@ -49,11 +49,12 @@ class DelegationScopeTests(WorkflowFixture):
                 if experiments:
                     self.assert_benchmark_links(self.repo / '.git/featsship' / children[index]['id'])
             for index, item in enumerate(experiments, start=2):
-                if 'sandbox' in item:
-                    self.assertEqual(published['issues'][index]['sandbox'], POLICY)
                 resolved = published['resolved'][index]
-                self.assertEqual(resolved['sandbox'], POLICY)
                 self.assertEqual(resolved['scope'], f"solution/{item['name']}/")
+                policy = dict(POLICY, solution_only=resolved['scope'])
+                for document in (draft, published):
+                    self.assertEqual(document['issues'][index]['sandbox'], policy)
+                    self.assertEqual(document['resolved'][index]['sandbox'], policy)
                 self.assertIn('Scope: ' + resolved['scope'], children[index]['description'])
                 self.assertNotIn('--public', children[index]['description'])
                 self.assertEqual(feature_config(children[index]), resolved)
