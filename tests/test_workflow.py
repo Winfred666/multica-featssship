@@ -254,13 +254,13 @@ else:
         (self.repo / entry).chmod(0o755)
         (self.repo / solution).mkdir(parents=True)
         (self.repo / solution / 'score').write_text('0')
-        selector = dict(benchmark=entry, solution=solution)
+        pair = dict(benchmark=entry, solution=solution)
         manifest = self.repo / 'bench_solution_maps.json'
-        manifest.write_text(json.dumps([*json.loads(manifest.read_text()), selector]) + '\n')
+        manifest.write_text(json.dumps([*json.loads(manifest.read_text()), pair]) + '\n')
         self.call('git', 'add', solution, manifest)
         self.call('git', 'commit', '-m', 'Prepare experiment')
         self.call('git', 'push', 'origin', 'main')
-        return selector
+        return dict(benchmark=entry, args=[solution])
 
     def assert_benchmark_links(self, tree):
         for name in ('benchmark/data', 'benchmark/scripts/rev', 'benchmark/results/rev'):

@@ -1,7 +1,7 @@
 """Dispatch a Reviewer-owned experiment child."""
 from pathlib import Path
 
-from exp_layout import run_pair, select_pair
+from exp_layout import run_pair, select_pair, variant_scope
 from project_python import main_root
 from featssship import check_repo, cli, comment, git
 
@@ -17,7 +17,7 @@ def validate_experiment(request, bases, main, *, dispatch=False):
     base = bases[branch]
     pair = select_pair(repo, base, request['experiment'], main)
     if dispatch:
-        run_pair(repo, base, pair, request['scope'])
+        run_pair(repo, base, pair, variant_scope(pair, request.get('name')))
     return base
 
 
@@ -37,7 +37,8 @@ def dispatch_experiment(child, request):
     message = '/note Experiment review thread.'
     roots = cli('issue', 'comment', 'list', child['id'], '--roots-only')
     thread = next((row for row in roots if row['content'] == message), None) or comment(child['id'], message)
-    description = (request['request'] + '\n\nScope: ' + request['scope'] + '\n\nVariant: ' + request['name'] +
+    scope = variant_scope(request['experiment'], request['name'])
+    description = (request['request'] + '\n\nScope: ' + scope + '\n\nVariant: ' + request['name'] +
                    '\n\nReviewer owns this experiment. From ' + str(main_root()) +
                    ', run `multica sop run multica-featssship-devrev-split --thread ' + thread['id'] + '`. '
                    'No integration or push-to-main. Hidden inputs stay outside shared settings.\n\n' +

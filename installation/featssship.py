@@ -109,6 +109,7 @@ def request_config(batch, installed=None, *, index):
                   questions=selected.get('questions', []))
     result['developer_id'] = selected.get('developer_id', result['developer_id'])
     result.update(config, docs_direction=docs, prerequisites=selected.get('prerequisites', []), type=selected.get('type', 'dev'))
+    result.pop('sandbox', None)
     if selected and result['type'] == 'dev':
         title = re.sub(r'^(?:(?:dev-|rev-|Develop:)\s*)+', '', ' '.join(config.get('title', '').splitlines()).strip())
         prefix = re.fullmatch(r'([a-z]+)(?:\([^()]*\))?:\s*(.*)', title)
@@ -130,7 +131,6 @@ def request_config(batch, installed=None, *, index):
         result['questions'] = config.get('questions') or ['Did the clean solution pass the locked test without modifying or bypassing it?']
         result.update(resolve(selected, config))
     elif result['type'] == 'dev':
-        result.pop('sandbox', None)
         if 'experiment' in result:
             result['experiment'] = {k: v for k, v in result['experiment'].items() if k != 'sandbox'}
     else:
@@ -144,12 +144,14 @@ def delegation_config(installed, batch, source, main_issue_id, dispatch_thread):
                 'dispatch_thread': dispatch_thread, 'issues': [dict(item) for item in batch['issues']], 'resolved': []}
     for index, item in enumerate(document['issues']):
         document['resolved'].append(resolved := request_config(document, installed, index=index))
+        item.pop('sandbox', None)
         if resolved['type'] == 'exp':
-            item.update(questions=resolved['questions'], sandbox=resolved['sandbox'], experiment=resolved['experiment'])
-        else:
-            item.pop('sandbox', None)
-            if 'experiment' in item:
-                item['experiment'] = resolved['experiment']
+            item.pop('scope', None)
+            resolved.pop('scope')
+            resolved['experiment'] = {key: resolved['experiment'][key] for key in ('benchmark', 'args')}
+            item['questions'] = resolved['questions']
+        if 'experiment' in resolved:
+            item['experiment'] = resolved['experiment']
         item.update({key: resolved[key] for key in ('direction', 'branch', 'title') if resolved.get(key)})
     return document
 
@@ -254,7 +256,7 @@ def check_feature_diff(repo, binding, base, commit):
             if status != 'D' and path.lower().endswith(('.md', '.markdown')):
                 raise ValueError(f"{path!r} is a Markdown write. Move it to a separate {binding['docs_direction']} direction issue.")
     if binding.get('type') == 'exp' and binding['scope']:
-        scope, baseline = binding['scope'], binding['experiment']['solution'].rstrip('/') + '/'
+        scope, baseline = binding['scope'], binding['experiment']['args'][0].rstrip('/') + '/'
         if baseline != scope and any(path.startswith(baseline) for path in paths):
             raise ValueError('Keep the reference unchanged. Edit ' + scope + ' instead.')
         if not any(path.startswith(scope) for path in paths):

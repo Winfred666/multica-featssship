@@ -50,14 +50,15 @@ class ExperimentTests(unittest.TestCase):
         self.addCleanup(identity.stop)
         git(self.repo, 'init', '-b', 'main')
         layout(self.repo, dict(exp_enabled=True), create=True)
-        self.pair = dict(benchmark='benchmark/scripts/rev/check', solution='solution/reference')
+        self.pair = dict(benchmark='benchmark/scripts/rev/check', args=['solution/reference'])
         entry = self.repo / self.pair['benchmark']
         entry.write_text('#!/bin/sh\ntest "$BENCH_DEBUG" = 1 && test -f "$1/input"\n')
         entry.chmod(0o755)
-        solution = self.repo / self.pair['solution']
+        solution = self.repo / self.pair['args'][0]
         solution.mkdir()
         (solution / 'input').write_text('ready')
-        (self.repo / MAP).write_text(json.dumps([self.pair]))
+        self.manifest = json.dumps([dict(benchmark=self.pair['benchmark'], solution=self.pair['args'][0])])
+        (self.repo / MAP).write_text(self.manifest)
         git(self.repo, 'add', MAP, solution)
         git(self.repo, 'commit', '-m', 'baseline')
         self.base = git(self.repo, 'rev-parse', 'HEAD')
@@ -95,11 +96,11 @@ class ExperimentTests(unittest.TestCase):
             git(tree, 'add', MAP)
             git(tree, 'commit', '-m', 'Edit map')
             state['commit'] = git(tree, 'rev-parse', 'HEAD')
-            manifest.write_text(json.dumps([self.pair]))
+            manifest.write_text(self.manifest)
             with self.assertRaisesRegex(ValueError, message):
                 select_pair(tree, state['commit'], self.pair, context['issue'])
             with self.assertRaisesRegex(ValueError, message):
-                run_pair(tree, self.base, self.pair, self.pair['solution'], commit=state['commit'])
+                run_pair(tree, self.base, self.pair, self.pair['args'][0], commit=state['commit'])
             with self.assertRaisesRegex(ValueError, message):
                 self.actions['submit'](None, context)
         state.update(commit=self.base, variant='mapping', submission='answer', passed=True, report_id='report')
@@ -124,7 +125,7 @@ class ExperimentTests(unittest.TestCase):
 
     def retry_variant(self, installed, name):
         item = dict(name=name, module='Sampling', action=name, request='Try a curve.',
-                    experiment=dict(solution='solution/naive/'))
+                    experiment=dict(args=['solution/naive/']))
         binding = request_config(dict(issues=[item]), installed, index=0)
         state = dict(developer_issue_id=name, developer_thread='thread', review_thread='review',
                      questionnaire={'que_comment_id': 'question'})

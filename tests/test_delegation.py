@@ -270,7 +270,7 @@ class DelegationTests(WorkflowFixture):
             resolved, experiment = json.loads(row['data'])['resolved']
             self.assertNotIn('test_command', experiment)
             self.assertEqual(experiment['experiment'], paths)
-            self.assertEqual(experiment['scope'], 'solution/clip-curves/')
+            self.assertNotIn('scope', experiment)
             self.assertEqual(resolved['request'], revision)
             self.assertTrue(resolved['manual'])
             self.assertNotIn(resolved['questions'][0], guidance)
@@ -337,7 +337,7 @@ class DelegationTests(WorkflowFixture):
         (folder / 'score').write_text('8')
         (folder / 'pipeline.txt').write_text('source -> output\n' * 1024)
         self.call('git', 'add', folder, cwd=tree)
-        reference = tree / paths['solution'] / 'score'
+        reference = tree / paths['args'][0] / 'score'
         self.assertEqual(reference.read_text(), '0')
         command = next(part for part in developer['description'].split('`') if part.startswith('git commit '))
         reference.write_text('9')

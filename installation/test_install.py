@@ -65,9 +65,6 @@ class ReusedInstallationTests(WorkflowFixture):
 
 class ExperimentInstallationTests(WorkflowFixture):
     trial = dict(name='trial', type='exp', questions=['Better?'])
-    policy = dict(type='bubblewrap', role='developer', public_paths=['benchmark/'], solution_only='solution/<variant>/',
-                  read_only_paths=['benchmark/data/'],
-                  deny_paths=['benchmark/data/rev/', 'benchmark/scripts/rev/', 'benchmark/results/rev/'])
 
     def git(self, *args, cwd=None):
         return self.call('git', *args, cwd=cwd).stdout.strip()
@@ -83,7 +80,7 @@ class ExperimentInstallationTests(WorkflowFixture):
         self.assertEqual(json.loads(self.git('show', 'HEAD:bench_solution_maps.json')), [])
         self.git('check-ignore', 'benchmark/results/rev/nested/diagram.svg')
         *_, draft = self.start_batch([{}])
-        self.assertEqual(json.loads(draft.read_text())['issues'][0]['experiment'], {'benchmark': '', 'solution': ''})
+        self.assertEqual(json.loads(draft.read_text())['issues'][0]['experiment'], {'benchmark': '', 'args': []})
 
     def test_untrack_local_benchmarks_without_changing_their_files(self):
         local = ('data/dev/item', 'data/common/sample', 'data/rev/input', 'data/other', 'scripts/rev/nested/run.py', 'results/rev/output')
@@ -114,7 +111,7 @@ class ExperimentInstallationTests(WorkflowFixture):
         python = self.python_project()
         self.write_answers(dict(self.read_answers(), directions=[self.trial]))
         self.install()
-        self.assertEqual(self.read_answers()['sandbox'], self.policy)
+        self.assertNotIn('sandbox', self.read_answers())
         entry = 'benchmark/scripts/rev/rank.py'
         checker = 'benchmark/check.py'
         scope = 'solution/ranking/chosen'
@@ -124,9 +121,10 @@ class ExperimentInstallationTests(WorkflowFixture):
         (base.parents[1] / 'Processing.py').write_text("def read_score(path): return (path / 'score').read_text()\n")
         self.assertFalse((self.repo / 'benchmark/scripts/common').exists())
         sample = 'benchmark/data/common/score'
-        private = 'benchmark/data/rev/input'
+        private = 'benchmark/data/rev/rank/input'
         result = 'benchmark/results/rev/output'
         (self.repo / sample).write_text('pass')
+        (self.repo / private).parent.mkdir()
         (self.repo / private).write_text('pass')
         (self.repo / result).write_text('fixture')
         (self.repo / checker).write_text(f"""from pathlib import Path
@@ -149,6 +147,28 @@ sys.exit(0 if read_score(Path(sys.argv[1])) == Path('benchmark/data/common/score
         tree = self.repo / '.git/featsship/trial'
         self.git('worktree', 'add', '-b', 'trial', tree)
         link_benchmarks(tree)
+        other = self.base / 'other'
+        self.git('worktree', 'add', '-b', 'other', other)
+        for name in ('dev', 'common', 'preview', 'rev'):
+            directory = other / 'nested' / name
+            directory.mkdir(parents=True)
+            (directory / 'input').write_text(name)
+        (other / 'alias').symlink_to(other / 'nested/rev')
+        provider = self.base / 'provider'
+        provider.mkdir()
+        (provider / 'input').write_text('fixture')
+        (other / 'rev').symlink_to(provider)
+        (self.base / 'rev').mkdir()
+        (self.base / 'rev/input').write_text('fixture')
+        (other / 'linked').symlink_to(self.base / 'rev')
+        shared = self.base / 'shared'
+        for name in ('deep/rev', 'dev'):
+            (shared / name).mkdir(parents=True)
+            (shared / name / 'input').write_text(name)
+        (other / 'shared').symlink_to(shared)
+        (shared / 'back').symlink_to(other)
+        (other / sample).parent.mkdir(parents=True)
+        (other / sample).write_text('pass')
         (self.repo / entry).write_text("""#!/usr/bin/env python3
 from pathlib import Path
 import os, sys
@@ -157,7 +177,8 @@ from CADBench.Inference._base import read_score
 solution = Path(sys.argv[1])
 assert list((Path.cwd() / 'solution').rglob('score')) == [solution / 'score']
 assert not Path('benchmark/untracked.py').exists()
-if read_score(solution) != Path('benchmark/data/rev/input').read_text():
+assert sys.argv[2:] == ['--mode', 'a b', '', '--mode', 'c']
+if read_score(solution) != (Path(os.environ['BENCH_DATA']) / 'input').read_text():
     sys.exit(10)
 Path('benchmark/results/rev/output').write_text('measured')
 """)
@@ -176,8 +197,16 @@ Path('benchmark/results/rev/output').write_text('measured')
         self.call(*run, 'python3', '-B', '-c', 'from CADBench.Inference._base import read_score', cwd=tree)
         self.call(*run, 'sh', '-ec', 'echo "raise SystemExit(1)" > "$1"; echo fail > "$2/score"',
                   'dev', base.relative_to(self.repo), scope, cwd=tree)
-        for root in (self.repo, tree):
+        for name in ('dev', 'common', 'preview'):
+            self.assertEqual(self.call(*run, 'cat', other / 'nested' / name / 'input', cwd=tree).stdout, name)
+        self.assertEqual(self.call(*run, 'cat', other / 'shared/dev/input', cwd=tree).stdout, 'dev')
+        for file in (other / 'nested/rev/input', other / 'alias/input', other / 'rev/input',
+                     provider / 'input', other / 'linked/input', other / 'shared/deep/rev/input', other / scope / 'score'):
+            self.assertTrue(file.is_file())
+            self.assertIn('No such file', self.call(*run, 'cat', file, cwd=tree, ok=False).stderr)
+        for root in (self.repo, tree, other):
             self.assertIn('Read-only file system', self.call(*run, 'touch', root / sample, cwd=tree, ok=False).stderr)
+        for root in (self.repo, tree):
             for name in (entry, private, result, *(path + '/score' for path in others)):
                 self.assertIn('No such file', self.call(*run, 'cat', root / name, cwd=tree, ok=False).stderr)
         self.git('commit', '-am', 'Fail the public fixture', cwd=tree)
@@ -188,7 +217,7 @@ with patch.dict(sys.modules, sop=Mock()):
     from score import evaluate
 for commit, passed in [('HEAD^', True), ('HEAD', False)]:
     state = dict(base='HEAD^', commit=commit, worktree=sys.argv[1])
-    binding = dict(scope=sys.argv[3], experiment=dict(benchmark=sys.argv[2], solution=sys.argv[3]))
+    binding = dict(scope=sys.argv[3], experiment=dict(benchmark=sys.argv[2], args=[sys.argv[3], '--mode', 'a b', '', '--mode', 'c']))
     assert evaluate(dict(state=state, binding=binding)) is passed
 """
         self.call(python, '-c', code, tree, entry, scope, cwd=score)
@@ -216,7 +245,7 @@ for commit, passed in [('HEAD^', True), ('HEAD', False)]:
         self.assertEqual(self.git('show', 'HEAD:original'), 'original')
         self.assertEqual(sample.read_text(), 'pending')
         self.assertEqual(self.git('ls-files', 'benchmark/data'), '')
-        self.assertEqual(self.read_answers()['sandbox'], self.policy)
+        self.assertNotIn('sandbox', self.read_answers())
 
 
 if __name__ == '__main__':

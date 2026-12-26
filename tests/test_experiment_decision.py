@@ -42,7 +42,7 @@ class ExperimentDispatchTests(test_workflow.WorkflowFixture):
                     for row in self.db()['issues'].values() if row.get('parent_issue_id') == main['id']}
 
         pending = children()
-        self.call('git', 'mv', paths['solution'], 'solution/renamed')
+        self.call('git', 'mv', paths['args'][0], 'solution/renamed')
         manifest = self.repo / 'bench_solution_maps.json'
         manifest.write_text('[]\n')
         self.call('git', 'commit', '-am', 'Remove the pair before retry')
@@ -112,7 +112,7 @@ class ExperimentFixture(unittest.TestCase):
         ws.installer_package = build('installation', ws.base / 'installer')
         ws.install()
         self.paths = ws.experiment_paths(solution='solution/ranking/alpha/')
-        self.score_path = self.paths['solution'] + 'score'
+        self.score_path = self.paths['args'][0] + 'score'
         request = dict(name='alpha', direction='trial', module='Ranking', action='try alpha',
                        request='Write an integer of at least 5 in score.', manual=False, experiment=self.paths)
         main, self.thread, name, self.main_env, path = ws.start_batch([request])

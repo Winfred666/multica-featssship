@@ -19,8 +19,8 @@ FIELDS = {**dict.fromkeys(('name', 'request', 'direction', 'title', 'module', 'a
           'manual': bool, 'experiment': dict, 'sandbox': dict, 'questions': list}
 DRAFT_PROMPT = ('Read <file path>. Edit only issues offline. Use refresh --config-file PATH for human confirmation '
                 'or hotpatch for one explicitly requested short patch. '
-                'For EXP, copy experiment.benchmark (ignored Reviewer entry) and experiment.solution (DEV baseline) '
-                'from one bench_solution_maps.json row. Dispatch runs the selected pair on the trusted host with BENCH_DEBUG=1. '
+                'For EXP, copy benchmark and solution from one bench_solution_maps.json row into experiment.benchmark '
+                'and experiment.args[0]. Append any other arguments in order. Dispatch runs the pair with BENCH_DEBUG=1. '
                 'Supply exact shared module and variant action for exp(<module>): <action>. Live rev-exp titles group variants '
                 'across MAIN batches and directions. One winner per module. '
                 'Route only explicitly requested documentation to DEV direction "<docs direction>". Split mixed requests into separate '

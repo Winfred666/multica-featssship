@@ -366,7 +366,7 @@ class NextStageTests(WorkflowFixture):
                     for key in ('scope', 'test_command'):
                         self.assertEqual(item[key], direction[key])
                     continue
-                self.assertEqual(item['experiment'], dict(benchmark='', solution=''))
+                self.assertEqual(item['experiment'], dict(benchmark='', args=[]))
                 self.assertEqual(item['scope'], '')
 
     def test_dispatch_blocked_through_renewal_and_rollback(self):

@@ -21,9 +21,12 @@ SOP_DISPLAY_NAME = 'multica-featssship-delegation'
 def validate_requests(batch, context, state):
     directions = {direction['name'] for direction in context['installed']['directions']}
     for index, request in enumerate(batch):
+        required = ['name', 'request', 'direction']
         if request['type'] == 'exp':
             request['git_base_commit'] = validate_experiment(request, state.setdefault('exp_bases', {}), context['main'], dispatch=True)
-        missing = [key for key in ('name', 'request', 'direction', 'scope') if not (request.get(key) or '').strip()]
+        else:
+            required.append('scope')
+        missing = [key for key in required if not (request.get(key) or '').strip()]
         if missing or request['direction'] not in directions:
             raise ValueError('issues[' + str(index) + '] needs an installed direction and: ' + ', '.join(missing))
         if request['type'] == 'dev':

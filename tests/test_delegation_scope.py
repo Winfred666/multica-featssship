@@ -4,7 +4,7 @@ import os
 from unittest.mock import patch
 
 from test_workflow import MULTICA, WorkflowFixture
-from exp_layout import MAP, POLICY, check_pairs
+from exp_layout import MAP, check_pairs
 from featssship import DELEGATION_KEY, config_ref, feature_config, link_config, request_config
 
 
@@ -16,12 +16,24 @@ class DelegationScopeTests(WorkflowFixture):
 
     def test_mixed_installation(self):
         config = self.read_answers()
-        config['directions'].append(dict(name='trial', type='exp'))
+        inherited = dict(solution='solution/stale', data={'rev': 'old/'}, scripts={}, results={},
+                         sandbox={}, pipeline='model.py', require_pipeline=True)
+        config['directions'].append(dict(name='trial', type='exp', experiment=inherited))
         self.write_answers(config)
         self.install()
         self.assertTrue(self.read_answers()['exp_enabled'])
-        trial = dict(direction='trial', module='Ranking', request='Measure the variant.', experiment=self.experiment_paths())
-        self.check_handoff([dict(trial, name='first', action='score'), dict(trial, name='second', action='rank', sandbox=POLICY)])
+        (self.repo / 'benchmark/scripts/rev/ranking').mkdir()
+        paths = self.experiment_paths("""#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+assert Path(os.environ['BENCH_DATA']) == Path.cwd() / 'benchmark/data/rev/ranking'
+variant = Path(sys.argv[1])
+assert variant.is_absolute() and variant.name in ('first', 'second') and (variant / 'score').read_text() == '0'
+assert sys.argv[2:] == ['--mode', 'a b', '', '--mode', 'c']
+""", 'ranking/score.py')
+        paths['args'].extend(['--mode', 'a b', '', '--mode', 'c'])
+        trial = dict(direction='trial', module='Ranking', request='Measure the variant.', experiment=paths)
+        self.check_handoff([dict(trial, name='first', action='score'), dict(trial, name='second', action='rank', sandbox={})])
 
     def check_handoff(self, experiments):
         scope = 'Edit the greeting in message.txt. Keep the sign-off unchanged.'
@@ -30,7 +42,7 @@ class DelegationScopeTests(WorkflowFixture):
             dict(direction='message', name='greeting', request='Update greeting.', scope=scope),
             *experiments])
         draft = json.loads(path.read_text())
-        draft['issues'][0]['experiment'] = {'sandbox': POLICY}
+        draft['issues'][0]['experiment'] = {'sandbox': {}}
         draft['issues'][1]['sandbox'] = draft['resolved'][1]['sandbox'] = {'deny_paths': ['message.txt']}
         path.write_text(json.dumps(draft))
         self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', path, env=env)
@@ -53,15 +65,15 @@ class DelegationScopeTests(WorkflowFixture):
                 if experiments:
                     self.assert_benchmark_links(self.repo / '.git/featsship' / children[index]['id'])
             for index, item in enumerate(experiments, start=2):
-                resolved = published['resolved'][index]
-                self.assertEqual(resolved['scope'], f"solution/{item['name']}/")
-                policy = dict(POLICY, solution_only=resolved['scope'])
                 for document in (draft, published):
-                    self.assertEqual(document['issues'][index]['sandbox'], policy)
-                    self.assertEqual(document['resolved'][index]['sandbox'], policy)
-                self.assertIn('Scope: ' + resolved['scope'], children[index]['description'])
+                    for entry in (document['issues'][index], document['resolved'][index]):
+                        self.assertEqual(entry['experiment'], item['experiment'])
+                        self.assertFalse({'sandbox', 'scope'} & entry.keys())
+                binding = feature_config(children[index])
+                self.assertEqual(binding['scope'], f"solution/{item['name']}/")
+                self.assertEqual(binding['experiment'], dict(item['experiment'], pipeline='model.py', require_pipeline=True))
+                self.assertIn('Scope: ' + binding['scope'], children[index]['description'])
                 self.assertNotIn('--public', children[index]['description'])
-                self.assertEqual(feature_config(children[index]), resolved)
 
     def test_existing_child_follows_main_installer_attachment(self):
         main, _, _, env, child = self.manual_child(exp=True)

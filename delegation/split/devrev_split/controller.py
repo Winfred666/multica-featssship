@@ -95,7 +95,7 @@ def prepare(args, context):
     if git(worktree, 'branch', '--show-current') != binding['branch']:
         raise ValueError('The candidate worktree belongs to another branch.')
     bind_direction(worktree, binding)
-    folder, baseline = worktree / binding['scope'], worktree / (settings := binding['experiment'])['solution']
+    folder, baseline = worktree / binding['scope'], worktree / (settings := binding['experiment'])['args'][0]
     if folder != baseline and (not state.get('worktree') or not folder.is_dir()):
         if folder.is_dir():
             shutil.rmtree(folder)
@@ -143,7 +143,7 @@ def validate_pipeline(repo, commit, child, settings):
     except ValueError:
         committed = False
     if not committed:
-        raise ValueError('Set experiment.pipeline to a file committed in the candidate.')
+        raise ValueError('Commit the required pipeline file or set its path in the Developer issue metadata.')
 
 
 def visual_reference(child, settings, args):

@@ -11,17 +11,10 @@ import tempfile
 from project_python import check_python, main_root, python, uses_python, uv_project
 from featssship import active_pair, cli, config_ref, exclude_local, git, ignore_directory_link, ignored, read_config, run
 
-EXP_INPUTS = {'benchmark': '', 'solution': ''}
 EXP_SCRIPTS = 'benchmark/scripts/rev/'
 EXP_SOLUTION = 'solution/'
 DATA = 'benchmark/data'
 LOCAL = (DATA, EXP_SCRIPTS.rstrip('/'), 'benchmark/results/rev')
-POLICY = {
-    'type': 'bubblewrap', 'role': 'developer',
-    'public_paths': ['benchmark/'], 'solution_only': 'solution/<variant>/',
-    'read_only_paths': [DATA + '/'],
-    'deny_paths': [DATA + '/rev/', EXP_SCRIPTS, 'benchmark/results/rev/'],
-}
 TRACKED = {Path(EXP_SOLUTION), Path('benchmark/scripts/dev')}
 FOLDERS = TRACKED | set(map(Path, LOCAL)) | {Path(DATA) / part for part in ('dev', 'common', 'rev')}
 DIRECTORIES = sorted({p for folder in FOLDERS for p in (folder, *folder.parents) if p.parts})
@@ -89,7 +82,7 @@ def pairs(repo, base):
     result = {}
     for number, row in enumerate(rows, 1):
         label = f'{MAP} row {number}'
-        if not isinstance(row, dict) or row.keys() != EXP_INPUTS.keys():
+        if not isinstance(row, dict) or row.keys() != {'benchmark', 'solution'}:
             raise ValueError(f'{label} needs exactly benchmark and solution.')
         for field, value in row.items():
             if not isinstance(value, str) or not value.strip() or '\0' in value or '..' in Path(value).parts:
@@ -102,7 +95,7 @@ def pairs(repo, base):
         key = row['benchmark'], row['solution'].rstrip('/')
         if key in result:
             raise ValueError(f'{label}: duplicate pair {key}.')
-        result[key] = row
+        result[key] = dict(benchmark=row['benchmark'], args=[row['solution']])
     return result
 
 
@@ -123,10 +116,14 @@ def select_pair(repo, base, settings, issue):
 
 
 def declared_pair(repo, base, settings):
-    key = settings['benchmark'], settings['solution'].rstrip('/')
+    args = settings['args']
+    if not args:
+        raise ValueError('Set experiment.args[0] to the declared solution directory.')
+    key = settings['benchmark'], args[0].rstrip('/')
     pair = pairs(repo, base).get(key)
     if not pair:
         raise ValueError(f'Undeclared EXP pair {key} in {base}:{MAP}. Choose one row and retry.')
+    pair['args'].extend(args[1:])
     return pair
 
 
@@ -143,9 +140,13 @@ def run_pair(worktree, base, pair, scope, *, commit=None, debug=True):
         main = main_root(worktree)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            baseline, *extra = pair['args']
             solution = restore_experiment(worktree, root, base, scope, commit=commit,
-                                          baseline=None if commit else pair['solution'])
+                                          baseline=None if commit else baseline)
             env = benchmark_env(root, check_python(main) if uv_project(main) else None)
+            benchmark = Path(entry).relative_to(EXP_SCRIPTS)
+            name = benchmark.parts[0] if benchmark.parent.parts else benchmark.stem
+            env['BENCH_DATA'] = str(root / DATA / 'rev' / name)
             timeout = None
             if debug:
                 env['BENCH_DEBUG'] = '1'
@@ -154,7 +155,7 @@ def run_pair(worktree, base, pair, scope, *, commit=None, debug=True):
                     raise ValueError('Set BENCH_DEBUG_TIMEOUT to positive seconds.')
             else:
                 env.pop('BENCH_DEBUG', None)
-            result = subprocess.run([root / entry, solution], cwd=root, env=env, timeout=timeout,
+            result = subprocess.run([root / entry, solution, *extra], cwd=root, env=env, timeout=timeout,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         raise ValueError(f'{label} timed out after {timeout:g}s.') from None
@@ -172,22 +173,28 @@ def check_pairs(repo, commit, issue):
     failures = []
     for pair in pairs(repo, commit).values():
         try:
-            run_pair(repo, commit, pair, pair['solution'])
+            run_pair(repo, commit, pair, pair['args'][0])
         except ValueError as error:
             failures.append(str(error))
     if failures:
         raise ValueError('\n'.join(failures))
 
 
+def variant_scope(experiment, name):
+    solution = experiment['args'][0] if experiment['args'] else ''
+    return str(Path(solution).with_name(name)) + '/' if solution and name else solution
+
+
 def resolve(selected, config):
-    experiment = {**selected.get('experiment', {}), **EXP_INPUTS, **config.get('experiment', {})}
-    experiment.pop('sandbox', None)
-    if not all(isinstance(experiment[key], str) for key in EXP_INPUTS):
-        raise ValueError('EXP benchmark and solution must be paths.')
-    solution = experiment['solution']
-    scope = str(Path(solution).with_name(config['name'])) + '/' if solution and config.get('name') else solution
-    sandbox = dict(POLICY, solution_only=scope) if scope and config.get('name') else POLICY
-    return dict(experiment=experiment, scope=scope, sandbox=sandbox)
+    selection = config.get('experiment', {})
+    benchmark, args = selection.get('benchmark', ''), selection.get('args', [])
+    if (not isinstance(benchmark, str) or not isinstance(args, list)
+            or not all(isinstance(arg, str) and '\0' not in arg for arg in args)):
+        raise ValueError('EXP needs a benchmark path and an ordered list of string args.')
+    checks = ('pipeline', 'require_pipeline', 'visual_attachment', 'require_visual', 'baseline_score')
+    experiment = {k: v for k, v in selected.get('experiment', {}).items() if k in checks}
+    experiment.update(benchmark=benchmark, args=args)
+    return dict(experiment=experiment, scope=variant_scope(experiment, config.get('name')))
 
 
 def public_checks(config):
@@ -198,27 +205,53 @@ def public_checks(config):
     return f'From the worktree root run Developer commands with `{launch} COMMAND ...`. Reviewer checks the submitted variant.'
 
 
+def reviewer_dirs(roots):
+    """Mask real directories so symlinks cannot expose the same files elsewhere."""
+    pending = [root for root in roots if root.is_dir()]
+    seen = set()
+    while pending:
+        directory = pending.pop()
+        if directory in seen:
+            continue
+        seen.add(directory)
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if entry.name == 'rev' and entry.is_dir():
+                    yield Path(entry.path).resolve(strict=True)
+                elif entry.is_symlink():
+                    target = Path(entry.path).resolve()
+                    if 'rev' in target.parts:
+                        yield from (p for p in (target, *target.parents) if p.name == 'rev' and p.is_dir())
+                    elif target.is_dir():
+                        pending.append(target)
+                elif entry.name != '.git' and entry.is_dir():
+                    pending.append(Path(entry.path))
+
+
 def bubblewrap(main, root, scope):
     """Mask solutions in each checkout, then expose only the selected variant."""
     solution = root / scope
-    if (not solution.is_relative_to(root / EXP_SOLUTION) or solution == root / EXP_SOLUTION
+    if (not solution.is_relative_to(root / EXP_SOLUTION) or solution == root / EXP_SOLUTION or 'rev' in Path(scope).parts
             or not solution.is_dir() or solution.resolve() != solution):
         raise ValueError('Select a real variant directory under solution/.')
-    data = (main / DATA).resolve(strict=True)
     args = ['bwrap', '--die-with-parent', '--unshare-user', '--unshare-pid', '--cap-drop', 'ALL',
-            '--bind', '/', '/', '--proc', '/proc', '--dev', '/dev', '--ro-bind', data, data]
-    for name in POLICY['deny_paths']:
-        path = (main / name).resolve(strict=True)
-        args.extend(['--tmpfs', path, '--remount-ro', path])
+            '--bind', '/', '/', '--proc', '/proc', '--dev', '/dev']
     rows = git(main, 'worktree', 'list', '--porcelain', '-z').split('\0')
-    trees = {Path(row.removeprefix('worktree ')) for row in rows if row.startswith('worktree ')}
-    for tree in trees | {root}:
+    trees = {Path(row.removeprefix('worktree ')) for row in rows if row.startswith('worktree ')} | {root}
+    data = {(tree / DATA).resolve() for tree in trees if (tree / DATA).is_dir()}
+    for path in data:
+        args.extend(['--ro-bind', path, path])
+    for tree in trees:
         folder = tree / EXP_SOLUTION
         if folder.is_dir():
             args.extend(['--tmpfs', folder])
             if tree == root:
                 args.extend(['--bind', solution, solution])
             args.extend(['--remount-ro', folder])
+    for path in sorted(set(reviewer_dirs(trees | data)), reverse=True):
+        if not path.is_relative_to(solution) and any(path.is_relative_to(tree / EXP_SOLUTION) for tree in trees):
+            continue
+        args.extend(['--tmpfs', path, '--remount-ro', path])
     return args
 
 
@@ -234,12 +267,11 @@ def enabled(config):
 
 
 def defaults(config):
+    config.pop('sandbox', None)
     if any(d.get('type') == 'exp' for d in config.get('directions', [])):
         config['exp_enabled'] = True
-        config['sandbox'] = POLICY
     else:
         config.pop('exp_enabled', None)
-        config.pop('sandbox', None)
 
 
 def layout(repo, config, *, create=False):
