@@ -52,5 +52,8 @@ def evaluate(context):
 
 def report(context):
     return {'instruction': '\n'.join([*submission(context), REPORT_GUIDANCE,
-                                     'Compare the measured result with the baseline and explain the tradeoffs.',
+                                     'Compare at least two candidate proposals and report whether the evidence shows '
+                                     'the adopted solution is better than the alternatives. '
+                                     'Compare measurements with the baseline when available, explain tradeoffs, '
+                                     'and flag any claimed gains the evidence cannot support.',
                                      report_location(context)])}

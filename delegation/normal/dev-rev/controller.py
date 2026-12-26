@@ -14,8 +14,9 @@ REVIEW_PROMPT = (
     'Reviewer: inspect the submitted diff in this issue\'s shared folder and branch without source edits or tests. '
     'The SoP checks declared EXP pairs with BENCH_DEBUG=1 before approval and after a wait or replay. '
     'Approve or return corrections. ' + REPORT_GUIDANCE +
-    ' Compare the chosen route with alternatives in a table. Cite a mainstream reference and explain why '
-    'the chosen route is the cleanest viable option.')
+    ' Compare at least two candidate proposals in a table and report whether the evidence shows '
+    'the adopted solution is better than the alternatives. '
+    'Cite a mainstream reference and check for a simpler approach or competing sources of truth.')
 
 INTEGRATION_PROMPT = ('Reviewer, preserve Git state, main edits and stashes. Use rework for tracked changes. '
                       'After repairs, run environment_repaired. Clean rebases retain approval.')
