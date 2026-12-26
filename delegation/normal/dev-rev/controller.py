@@ -25,12 +25,13 @@ def owner(role):
 
 def outer_owner(context):
     binding = context['binding']
-    content = 'Approve integration or return corrections.'
-    if context['phase'] == 'conflict_decide':
-        content = conflict_view(context)['instruction']
-    elif url := context['state'].get('report_url'):
-        content = f'[Review report]({url}). ' + content
-    return {'issue_id': binding['main_issue_id'], 'thread': binding['dispatch_thread'], 'id': None, 'content': content}
+    owner = {'issue_id': binding['main_issue_id'], 'thread': binding['dispatch_thread'], 'id': None,
+             'content': 'Approve integration or return corrections.'}
+    if context['phase'] == 'manual_approve':
+        owner['attachment_id'] = context['state']['report_id']
+    elif context['phase'] == 'conflict_decide':
+        owner['content'] = conflict_view(context)['instruction']
+    return owner
 
 
 def review_view(context):

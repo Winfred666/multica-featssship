@@ -81,7 +81,7 @@ def check_development(workflow, context, repo, remote):
 
     def approve():
         with patch('common.upload_issue_file', return_value=dict(id='report', issue_id=context['issue_id'],
-                   uploader_id='reviewer', markdown_url='/report', artifact_revision=1)):
+                   uploader_id='reviewer', artifact_revision=1)):
             return step('approve', report=str(report))['phase']
 
     with patch('integration.cli', return_value=[]) as cli:
@@ -167,11 +167,15 @@ def check_approval(role, workflow):
                    initial={}, args=SimpleNamespace(thread='request'), record={'thread': 'request'},
                    binding=dict(main_issue_id='main', dispatch_thread='request', delegator_id='delegator',
                                 reviewer_id='reviewer', developer_id='developer'),
-                   state=dict(delivered='report', variant='trial', commit='revision', reply_parent='request', workdir='.'))
+                   issue={},
+                   state=dict(report_id='report', variant='trial', commit='revision',
+                              submission='submission', route='route', visual=None, reply_parent='request', workdir='.'))
     owner = workflow.states[gate].owner(context)
     expected_issue = 'main' if 'feature' in role else 'issue'
     if owner['id'] is not None or owner['thread'] != 'request' or owner['issue_id'] != expected_issue:
         raise ValueError(f'{role}: {gate} must address the human request thread.')
+    if 'feature' in role and owner['attachment_id'] != 'report':
+        raise ValueError(f'{role}: missing approval attachment.')
     events = {'split-feature': ('approve', 'rework', 'cancel'), 'delegation': ('confirm',)}
     for event in events.get(role, ()):
         with patch('controller.reserve', create=True), TestCase().assertRaisesRegex(

@@ -40,10 +40,10 @@ def require_review_html(context, path, target):
         raise ValueError(f'The HTML report must link to {target}.')
     ref = dict(issue_id=context['issue_id'], filename='review.html')
     row = retry_network(upload_issue_file, ref, content, '--replace')
-    if (not row.get('id') or not row.get('markdown_url') or not row.get('artifact_revision')
+    if (not row.get('id') or not row.get('artifact_revision')
             or row.get('issue_id') != ref['issue_id'] or row.get('uploader_id') != context['binding']['reviewer_id']):
         raise ValueError('Multica did not confirm publication of the Reviewer’s HTML report.')
-    return row['markdown_url']
+    return row['id']
 
 
 def approval_options(approve_name, approve, respond, *, approve_params=()):

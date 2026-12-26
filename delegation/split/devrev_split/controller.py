@@ -231,39 +231,18 @@ def measure(args, context):
     return {'phase': 'report'}
 
 
-def delivery(path, context):
+def submit(args, context):
+    """```dot
+    digraph submit { saved_evidence -> reviewer_html -> human_decision; }
+    ```"""
+    require_replay(context)
     state = context['state']
+    check_pairs(Path(state['worktree']), state['commit'])
     evidence = config_ref(context['issue'], EVALUATION_KEY)
     if not evidence or not evidence.get('passed') or any(evidence[key] != state[key] for key in ('commit', 'variant', 'submission')):
         raise ValueError('Measure this candidate before reporting.')
-    url = require_review_html(context, path, evidence['submission'])
-    reviewer = context['issue'].get('identifier') or context['issue_id']
-    links = [f"[candidate {evidence['commit'][:12]}](./{reviewer})"]
-    if evidence['visual']:
-        links.append('[visual](' + evidence['visual']['url'] + ')')
-    return (f"/note [Review {state['variant']}]({url})\n\n[Developer’s route]({evidence['submission']}): {evidence['route']} "
-            + ' · '.join(links))
-
-
-def submit(args, context):
-    """```dot
-    digraph submit { saved_evidence -> reviewer_html -> two_paragraph_note -> human_decision; }
-    ```"""
-    require_replay(context)
-    state, binding = context['state'], context['binding']
-    check_pairs(Path(state['worktree']), state['commit'])
-    if not state.get('delivered'):
-        note = delivery(args.report, context)
-        main, thread = binding['main_issue_id'], binding['dispatch_thread']
-        if state.get('publishing'):
-            replies = cli('issue', 'comment', 'list', main, '--thread', thread, '--full')
-            state['delivered'] = next((row['id'] for row in replies if f"[Developer’s route]({state['submission']})" in row['content']
-                                       and row.get('parent_id') == thread), None)
-        else:
-            state['publishing'] = True
-            context['save_state']()
-        if not state.get('delivered'):
-            state['delivered'] = comment(main, note, thread)['id']
+    if not state.get('report_id'):
+        state['report_id'] = require_review_html(context, args.report, evidence['submission'])
         context['save_state']()
     pair_status(context, 'in_review')
     return {'this_round_reply_guidance': 'End this turn silently.'}
@@ -271,13 +250,15 @@ def submit(args, context):
 
 def human(context):
     binding, state = context['binding'], context['state']
-    if state.get('delivered'):
-        report = f"./{binding['main_issue_id']}#comment-{state['delivered']}"
-        content = f"/note [Review {state['variant']}]({report})."
-    else:
-        content = f"/note {state['variant']} missed the target. Request rework or cancel this experiment."
-    return {'issue_id': binding['main_issue_id'], 'thread': binding['dispatch_thread'],
-            'id': None, 'content': content}
+    owner = {'issue_id': binding['main_issue_id'], 'thread': binding['dispatch_thread'], 'id': None}
+    if context['phase'] == 'manual_heal':
+        return dict(owner, content=f"/note {state['variant']} missed the target. Request rework or cancel this experiment.")
+    reviewer = context['issue'].get('identifier') or context['issue_id']
+    content = (f"/note Review {state['variant']}\n\n[Developer’s route]({state['submission']}): {state['route']} "
+               f"[candidate {state['commit'][:12]}](./{reviewer})")
+    if state['visual']:
+        content += ' · [visual](' + state['visual']['url'] + ')'
+    return dict(owner, content=content, attachment_id=state['report_id'])
 
 
 def decide(args, context):
@@ -298,7 +279,7 @@ def decide(args, context):
         pair_status(context, 'in_progress')
         state['previous_commit'] = state.pop('commit')
         state['finding'] = args.finding
-        for key in ('passed', 'baseline_score', 'delivered', 'publishing', 'submission', 'route', 'visual'):
+        for key in ('passed', 'baseline_score', 'report_id', 'submission', 'route', 'visual'):
             state.pop(key, None)
         return {'this_round_reply_guidance': 'End this turn silently.'}
     return finish(args, context)

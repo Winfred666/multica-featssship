@@ -372,6 +372,18 @@ else:
         state = json.loads(self.db()['issues'][main['id']]['metadata']['sop.' + name])
         return main, thread, name, env, Path(state['draft']['path'])
 
+    def assert_approval_attachment(self, issue, skill, row, before):
+        db = self.db()
+        question = config_ref(db['issues'][issue], 'sop.' + skill)['questionnaire']
+        card, forward = db['comments'][before:]
+        self.assertEqual(card['id'], question['que_comment_id'])
+        self.assertEqual(forward['id'], question['forwarded_comment_id'])
+        self.assertIn('#comment-' + card['id'], forward['content'])
+        self.assertEqual(json.loads(card['content'].split('\n', 1)[1])['attachment_id'], row['id'])
+        self.assertNotIn(row['markdown_url'], card['content'] + forward['content'])
+        self.assertGreater(row['artifact_revision'], 0)
+        return card, forward
+
     def assert_approval_options(self, body, approve):
         choices = json.loads(body)['next_step']
         self.assertEqual([(row['instruction'], shlex.split(row['command'])[4:-2]) for row in choices], [

@@ -191,7 +191,7 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(context['state']['visual']['id'], 'attached')
         self.assertNotIn('design.txt', json.dumps(context['state']))
 
-    def test_interrupted_report_reuses_pass_and_note(self):
+    def test_interrupted_report_reuses_pass_and_upload(self):
         _, args, context = self.variant('resume')
         actions, state, issue = self.actions, context['state'], context['issue']
         state.update(commit=self.base, variant='resume', route=args.summary,
@@ -205,7 +205,8 @@ class ExperimentTests(unittest.TestCase):
         actions['link_config'] = lambda owner, value, key: metadata.update({key: json.dumps(value)})
         actions['measure'](None, context)
         review = SimpleNamespace(report='report.html')
-        actions['comment'].return_value = {'id': 'posted'}
+        actions['require_review_html'].return_value = 'report-id'
+        context['save_state'].reset_mock()
         update = Mock(side_effect=[TimeoutError('status update failed'), 'in_review'])
 
         def finalize(*words):
@@ -218,12 +219,13 @@ class ExperimentTests(unittest.TestCase):
         actions['cli'].side_effect = finalize
         with self.assertRaisesRegex(TimeoutError, 'status update'):
             actions['submit'](review, context)
-        self.assertEqual(state['delivered'], 'posted')
+        self.assertEqual(state['report_id'], 'report-id')
+        context['save_state'].assert_called_once_with()
         self.assertEqual(issue['status'], 'in_progress')
         actions['observed'](context)
         actions['submit'](review, context)
         self.assertEqual(issue['status'], 'in_review')
-        actions['comment'].assert_called_once()
+        actions['comment'].assert_not_called()
         actions['require_review_html'].assert_called_once_with(context, review.report, state['submission'])
         actions['evaluate'].assert_not_called()
 
@@ -243,7 +245,7 @@ class ExperimentTests(unittest.TestCase):
                 prompt = actions['review'](context)['instruction']
                 self.assertIn(head, prompt)
                 self.assertIn(context['state']['submission'], prompt)
-                actions['require_review_html'].return_value = '/report'
+                actions['require_review_html'].return_value = 'report-' + name
                 review = SimpleNamespace(report='report.html')
                 with self.assertRaisesRegex(ValueError, 'Measure'):
                     actions['submit'](review, context)
@@ -258,26 +260,20 @@ class ExperimentTests(unittest.TestCase):
                 instruction = actions['report'](context)['instruction']
                 self.assertIn('Baseline 4', instruction)
                 self.assertIn(context['binding']['questions'][0], instruction)
-                if name == 'first':
-                    actions['comment'].return_value = {'id': 'posted'}
-                    actions['submit'](review, context)
-                else:
-                    actions['comment'].side_effect = TimeoutError('lost response')
-                    with self.assertRaises(TimeoutError):
-                        actions['submit'](review, context)
-                main, note, thread = actions['comment'].call_args.args
-                self.assertEqual((main, thread), ('original-main', 'original-thread'))
-                first, second = note.split('\n\n')
-                self.assertEqual(first, f'/note [Review {name}](/report)')
+                actions['submit'](review, context)
+                owner = actions['human'](dict(context, phase='manual_approve'))
+                self.assertEqual((owner['issue_id'], owner['thread']), ('original-main', 'original-thread'))
+                self.assertEqual(owner['attachment_id'], 'report-' + name)
+                first, second = owner['content'].split('\n\n')
+                self.assertEqual(first, f'/note Review {name}')
                 self.assertEqual(second, f'[Developer’s route](https://app.fixture.invalid/fixture/issues/review-{name}#comment-question-{name}): {args.summary} '
                                          f'[candidate {head[:12]}](./review-{name}) · [visual](/{name})')
-                public = json.dumps([context['state'], prompt, evidence, instruction, note])
+                public = json.dumps([context['state'], prompt, evidence, instruction, owner])
                 for omitted in ('flow.txt', 'source -> output'):
                     self.assertNotIn(omitted, public)
-                actions['cli'].return_value = [dict(id='posted', parent_id=thread, content=note)]
-                actions['submit'](review, context)
                 actions['submit'](review, context)
             self.assertEqual(actions['evaluate'].call_count, 2)
-        self.assertEqual(actions['comment'].call_count, 2)
+        self.assertEqual(actions['require_review_html'].call_count, 2)
+        actions['comment'].assert_not_called()
         self.assertEqual(git(self.repo, 'rev-parse', 'main'), self.base)
         self.assertFalse(any(call.args[1] in ('merge', 'push', 'rebase') for call in actions['git'].call_args_list))

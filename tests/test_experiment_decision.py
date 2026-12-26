@@ -226,27 +226,20 @@ sys.exit(int(urlopen(request).read()))
                 self.assertEqual(self.step('submit', '--report', path, ok=False)['status'], 'report')
             self.assertEqual(self.ws.db()['comments'], before)
         report = self.ws.review_report(self.env, SKILL)
+        before = len(self.ws.db()['comments'])
         self.assertEqual(self.step('submit', '--report', report)['status'], 'manual_approve')
         self.published = self.ws.published_report(self.issue, previous)
         state, db = self.saved(), self.ws.db()
         self.assert_pair('in_review')
-        question = state['questionnaire']
-        rows = {row['id']: row for row in db['comments']}
-        card, forward = rows[question['que_comment_id']], rows[question['forwarded_comment_id']]
-        note = rows[state['delivered']]
+        card, forward = self.ws.assert_approval_attachment(self.issue, SKILL, self.published, before)
         self.assertEqual(card['parent_id'], self.source)
-        for row in (note, forward):
-            self.assertEqual((row['issue_id'], row['parent_id']), (self.main, self.thread))
-        self.assertLess(db['comments'].index(note), db['comments'].index(card))
-        self.assertIn(self.published['markdown_url'], note['content'])
-        self.assertIn('[visual](/plot)', note['content'])
-        self.assertIn(state['commit'][:12], note['content'])
-        self.assertIn('#comment-' + card['id'], forward['content'])
+        self.assertEqual((forward['issue_id'], forward['parent_id']), (self.main, self.thread))
+        self.assertIn('[visual](/plot)', forward['content'])
+        self.assertIn(state['commit'][:12], forward['content'])
         header, body = card['content'].split('\n', 1)
         owner = json.loads(header.removeprefix(f'!sop-render {SKILL} '))
         self.assertEqual(owner, dict(issue_id=self.main, thread=self.thread, id=None))
         self.ws.assert_approval_options(body, 'approve')
-        self.assertNotIn(self.published['markdown_url'], body)
         self.assertNotIn('/plot', body)
         self.step()
         self.assertEqual(self.ws.db()['comments'], db['comments'])
@@ -336,7 +329,7 @@ class ExperimentDecisionTests(ExperimentFixture):
             failed = self.step('submit', '--report', self.ws.review_report(self.env, SKILL), ok=False)
             self.assertEqual(failed['status'], 'report')
             self.assertIn('upload unavailable', failed['error']['message'])
-            self.assertNotIn('publishing', self.saved())
+            self.assertNotIn('report_id', self.saved())
         self.assertNotIn('unpublished client output', json.dumps(self.ws.db()))
 
     def test_cancel(self):

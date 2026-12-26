@@ -71,7 +71,7 @@ def manual_required(context):
 def wait_for_approval(context):
     state = context['state']
     command = f"multica sop run {context['skill']} final_approve --on-label-change {state['commit']}"
-    guidance = 'Briefly explain the reviewed changes. The human approval questionnaire goes to MAIN’s dispatch thread.'
+    guidance = 'End this turn silently.'
     try:
         wakeup = cli('issue', 'wakeup', 'create', context['issue_id'], '--event', 'issue.labels_changed',
                      '--mode', 'continuous', '--agent-id', context['binding']['reviewer_id'],
@@ -82,8 +82,8 @@ def wait_for_approval(context):
             raise ValueError(wakeup.get('last_error') or 'Label wakeup was not enabled.')
         state['label_wakeup'] = wakeup['id']
     except ValueError as error:
-        guidance += f' Report that automatic resumption is unavailable ({error}). After label removal Reviewer can run `{command}`.'
-    return {'phase': 'manual_approve', 'this_round_reply_guidance': guidance + ' End this turn.'}
+        guidance = f'Report that automatic resumption is unavailable ({error}). After label removal Reviewer can run `{command}`.'
+    return {'phase': 'manual_approve', 'this_round_reply_guidance': guidance}
 
 
 def stop_label_wakeup(context):
@@ -113,7 +113,7 @@ def verdict(args, context):
         require_replay(context)
         check_pairs(Path.cwd(), state['commit'])
         manual = manual_required(context)
-        state['report_url'] = require_review_html(context, args.report, commit_url(binding, state['commit']))
+        state['report_id'] = require_review_html(context, args.report, commit_url(binding, state['commit']))
         return wait_for_approval(context) if manual else {'phase': 'final_approve'}
     if args.event == 'rework':
         if context['phase'] == 'integration_error':

@@ -89,8 +89,12 @@ class DelegationTests(WorkflowFixture):
             step('submit', '--summary', message, '--changes', json.dumps({'message.txt': message}))
             env['MULTICA_AGENT_ID'] = config_ref(main)['installed_reviewer_id']
             report = self.review_report(env, skill)
+            before = len(self.db()['comments'])
             self.assertEqual(step('approve', '--report', report)['status'], 'manual_approve')
-            return self.published_report(issue, previous)
+            uploaded = self.published_report(issue, previous)
+            _, forward = self.assert_approval_attachment(issue, skill, uploaded, before)
+            self.assertEqual((forward['issue_id'], forward['parent_id']), (main['id'], thread))
+            return uploaded
 
         draft = review('draft')
         self.assertIn('--finding', step('rework', ok=False)['error']['message'])
@@ -205,7 +209,7 @@ class DelegationTests(WorkflowFixture):
             self.assertEqual([call[3] for call in reads], [issue])
             if not reserved:
                 self.assertEqual(result['status'], 'manual_approve')
-                self.assertIn('human approval questionnaire', result['instruction'])
+                self.assertIn('silently', result['instruction'])
                 self.assertFalse(remote())
                 db = self.db()
                 state = json.loads(db['issues'][issue]['metadata']['sop.' + skill])
