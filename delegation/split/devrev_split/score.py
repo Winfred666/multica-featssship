@@ -1,8 +1,8 @@
 """Run MAIN's local driver and guide the Reviewer through measurement and reporting."""
-from shipping import REPORT_GUIDANCE
 from pathlib import Path
 
 from exp_layout import run_pair
+from shipping import REPORT_GUIDANCE, report_location
 
 RESCUE = ('If a valid-format solution halts abnormally, rescue the review pipeline and run measure on the same '
           'commit without weakening the rules, changing data or editing the solution.')
@@ -10,20 +10,27 @@ RESCUE = ('If a valid-format solution halts abnormally, rescue the review pipeli
 REWORK_GUIDANCE = 'Use rework --finding with a public reason for an invalid format or a measured target miss.'
 REVIEW_GUIDANCE = (
     'outer_decide already authorized scoring. Inspect the pinned solution without editing it. Run measure. '
-    f'{RESCUE} {REWORK_GUIDANCE} Keep private inputs, logs and results protected. '
-    'Submit only after a pass. ' + REPORT_GUIDANCE)
+    f'{RESCUE} {REWORK_GUIDANCE} Keep private inputs, logs and results protected.')
 
 
 def needs_heal(state):
     return state.get('passed') is False and state['failure_count'] >= 5
 
 
-def review(context):
+def submission(context):
     state = context['state']
     details = [state['variant'] + ' @ ' + state['commit'], 'Submission: ' + state['submission'], state['route']]
     if state['visual']:
-        details.append(state['visual']['url'])
+        details.append('Visual evidence: ' + state['visual']['url'])
+    if 'baseline_score' in state:
+        details.append(f"Baseline {state['baseline_score']}")
     details.extend(context['binding']['questions'])
+    return details
+
+
+def review(context):
+    state = context['state']
+    details = submission(context)
     if state.get('passed') is False and not needs_heal(state):
         details.append('Target missed. ' + REWORK_GUIDANCE)
     else:
@@ -44,8 +51,6 @@ def evaluate(context):
 
 
 def report(context):
-    state = context['state']
-    details = [state['variant'] + ' @ ' + state['commit'], 'Submission: ' + state['submission'], state['route']]
-    if 'baseline_score' in state:
-        details.append(f"Baseline {state['baseline_score']}")
-    return {'instruction': '\n'.join([*details, *context['binding']['questions'], REPORT_GUIDANCE])}
+    return {'instruction': '\n'.join([*submission(context), REPORT_GUIDANCE,
+                                     'Compare the measured result with the baseline and explain the tradeoffs.',
+                                     report_location(context)])}

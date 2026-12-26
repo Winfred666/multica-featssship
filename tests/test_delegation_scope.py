@@ -90,7 +90,7 @@ test "$BENCH_DEBUG" = 1 && grep -qx ready "$1/input" || exit 10
             self.call('git', 'commit', *flags, '-m', child['title'], cwd=tree)
             self.call(*run, 'submit', '--summary', 'Connect', '--changes', json.dumps(changes), cwd=tree, env=env)
             env['MULTICA_AGENT_ID'] = config_ref(main)['installed_reviewer_id']
-            return (*run, 'approve', '--finding', self.review_report(env, skill))
+            return (*run, 'approve', '--report', self.review_report(env, skill))
 
         failure = json.loads(self.call(*submit(), cwd=tree, env=env, ok=False).stdout)
         self.assertIn('row 2 needs exactly benchmark and solution', failure['error']['message'])
