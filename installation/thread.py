@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 from urllib.parse import quote
 
-from featssship import cli, comment, mention
+from featssship import attachment, cli, comment, config_ref, link_config, mention
 
 
 def dispatch_lock(common, name):
@@ -92,7 +92,19 @@ def write_config(context, reference, config, message=' '):
     with tempfile.TemporaryDirectory(prefix='.featssship-', dir=Path.cwd()) as directory:
         path = Path(directory) / reference['filename']
         path.write_text(json.dumps(config, indent=2) + '\n')
-        if reference['issue_id'] != context['issue_id']:
+        if context is None or reference['issue_id'] != context['issue_id']:
             return cli('issue', 'comment', 'add', reference['issue_id'], '--content-stdin',
                        '--attachment', str(path), input='/note ' + message)
         return post(context, message, attachment=path)
+
+
+def save_update(issue, main, undo, config, *, context=None):
+    """The fetched installer also saves migrations when the running controller predates them."""
+    previous = config_ref(main)
+    ref = dict(issue_id=issue['id'], filename=previous['filename'])
+    owner = issue if config is None else write_config(context, ref, config, 'Updated installation settings.')
+    binding = dict(previous, attachment_id=attachment(ref, owner)['id'])
+    if binding != previous:
+        for target in (main, issue):
+            link_config(target['id'], binding)
+            undo.callback(link_config, target['id'], previous)

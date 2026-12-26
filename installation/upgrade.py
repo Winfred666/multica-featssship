@@ -16,6 +16,13 @@ SKILLS = Path('.agents/skills')
 
 
 def checkouts(context):
+    if ROOT == Path.cwd() / 'installation' and context['args'].event == 'update':
+        issue, state = context['issue'], context['state']
+        target = Path(state['target'])
+        pair = json.loads(active_pair(target, issue['project_id']).read_text())
+        if (pair['install'], pair['main'], pair['target']) != (issue['id'], state['main_issue_id'], str(target)):
+            raise ValueError('The saved checkout does not belong to this Install and MAIN pair.')
+        os.chdir(target)
     repo = main_root('.')
     origin = repo / SKILLS / INSTALLER / 'source.json'
     source = Path(json.loads(origin.read_text())['path']).resolve() if origin.is_file() else None

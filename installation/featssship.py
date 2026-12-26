@@ -4,6 +4,7 @@ from pathlib import Path
 from random import uniform
 from time import monotonic, sleep
 from urllib.error import HTTPError
+from directions import docs_direction, with_docs
 from project_python import check_worktree_python, main_root as repo_root
 
 CONFIG_KEY = 'featssship.config'
@@ -70,36 +71,11 @@ def download_config(reference, directory, owner=None):
     downloaded = json.loads(retry_network(run, 'multica', 'attachment', 'download', row['id'], '--output-dir', str(directory)))
     return Path(downloaded['path'])
 
-def docs_direction(directions):
-    names = set()
-    for direction in directions:
-        name = direction.get('name')
-        if direction.get('type', 'dev') == 'dev' and direction.get('is_docs') is True:
-            return name
-        names.add(name)
-    name, suffix = ('docs' if 'docs' not in names else 'docs-dev'), 2
-    while name in names:
-        name, suffix = f'docs-dev-{suffix}', suffix + 1
-    return name
-
-def with_docs(directions):
-    if not directions:
-        return directions
-    name = docs_direction(directions)
-    if any(d.get('name') == name for d in directions):
-        return directions
-    return [*directions, {
-        'name': name, 'type': 'dev', 'is_docs': True, 'branch_prefix': 'feat/' + name,
-        'scope': 'Explicitly requested Markdown documentation anywhere in the repository.',
-        'test_command': 'git diff --check',
-        'questions': ['Is every documentation change requested? Are READMEs brief entry points linking to detailed docs?'],
-    }]
-
 def read_config(reference, owner=None):
     with tempfile.TemporaryDirectory(prefix='.featssship-', dir=Path.cwd()) as directory:
         config = json.loads(download_config(reference, directory, owner).read_text())
     if set(ROLE_IDS.values()) <= reference.keys():
-        config['directions'] = with_docs(config['directions'])
+        config['directions'] = with_docs(config['directions'], pinned=True)
         for role, key in ROLE_IDS.items():
             config[key] = config[role].get('id') or reference[key]
     return config

@@ -116,9 +116,8 @@ esac
 
     def test_markdown_requires_the_docs_worktree(self):
         equip(self.repo, self.config)
-        installed = dict(directions=with_docs([dict(name='docs'), dict(name='docs-dev', type='exp')]))
-        target = installed['directions'][-1]['name']
-        batch = dict(issues=[dict(direction=name) for name in (target, 'docs', 'docs-dev')])
+        installed = dict(directions=with_docs([dict(name='docs'), dict(name='code'), dict(name='docs-dev', type='exp')]))
+        batch = dict(issues=[dict(direction=name) for name in ('docs', 'code', 'docs-dev')])
         guide, project, experiment = [request_config(batch, installed, index=i) for i in range(3)]
         docs, code = self.repo.parent / 'docs', self.repo.parent / 'code'
         self.git('worktree', 'add', '-b', 'feat/ui/guide', str(docs))
@@ -130,7 +129,7 @@ esac
         self.git('commit', '-m', 'guide', cwd=docs)
         self.assertTrue(check_feature_diff(docs, guide, 'HEAD^', 'HEAD'))
         for binding in (experiment, project):
-            with self.assertRaisesRegex(ValueError, f'bench/README.md.*{target} direction'):
+            with self.assertRaisesRegex(ValueError, 'bench/README.md.*docs direction'):
                 check_feature_diff(docs, binding, 'HEAD^', 'HEAD')
         self.git('worktree', 'add', '-b', 'feat/docs/code', str(code), 'feat/ui/guide')
         bind_direction(code, project)
@@ -139,7 +138,7 @@ esac
             self.git('add', path, cwd=code)
             message = self.git('commit', '-m', 'feat(docs): guide', cwd=code, rejects=True)
             self.assertIn(path, message)
-            self.assertIn(target + ' direction', message)
+            self.assertIn('docs direction', message)
             self.git('restore', '--staged', '--worktree', path, cwd=code)
         self.git('mv', 'bench/guide.markdown', 'bench/new.Md', cwd=code)
         self.assertIn('bench/new.Md', self.git('hook', 'run', 'pre-commit', cwd=code, rejects=True))

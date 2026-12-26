@@ -32,7 +32,7 @@ def build(role, destination, *, name=None, settings=None):
             settings = dict(repository=git(repo, 'config', '--default', '', '--get', 'remote.origin.url'))
         preflight(repo, settings)
     destination.mkdir(parents=True, exist_ok=True)
-    for filename in ('config.json', 'featssship.py', 'thread.py', 'exp_layout.py', 'project_python.py'):
+    for filename in ('config.json', 'directions.py', 'featssship.py', 'thread.py', 'exp_layout.py', 'project_python.py'):
         if filename == 'config.json' and (destination / filename).exists():
             continue
         shutil.copyfile(ROOT / filename, destination / filename)

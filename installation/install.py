@@ -1,4 +1,5 @@
 """README installer: edit one config, then install after human confirmation."""
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import shlex
@@ -12,6 +13,7 @@ from guardrails import equip, preflight
 from project_python import check_python, link_feature, runtime
 from packages import build, skill_name
 from role_tools import provision, runtime_path
+from thread import save_update
 from uninstall import worktrees
 
 DUTIES = {'delegator': 'Draft and delegate features with the repository-local featssship skill and receive results. For human-approved experiments, run the MAIN integration handoff on the existing pair.',
@@ -209,7 +211,7 @@ def installed_main(context, config):
     context['previous'] = read_config(binding, issue)
     check_repo(context['repo'], context['previous'], parent=True)
     resolve_roles(context, config, context['previous'], keep=binding)
-    return main, binding
+    return main
 
 
 def create_main(context, config):
@@ -322,7 +324,22 @@ if __name__ == '__main__':
         sys.exit()
     if sys.argv[1:] == ['--initial']:
         preflight(repo, config)
-        installer = None
+        deploy(config, issue, main)
     else:
+        updated = dict(config, directions=with_docs(config['directions']))
+        previous = config_ref(main) if updated != config else None
+        if previous:
+            ref = dict(issue_id=issue['id'], filename=previous['filename'])
+            current = read_config(ref, issue)
+            for direction in current['directions']:
+                direction.setdefault('branch_prefix', 'feat/' + direction['name'])
+            if attachment(ref, issue)['id'] != previous['attachment_id'] or current != config:
+                command = shlex.join(['multica', 'sop', 'run', skill_name('installation'), 'update', '--issue', issue['id']])
+                sys.exit('The installed controller would overwrite the docs migration. From the merged featssship '
+                         f'source root, run `MULTICA_SOP_SKILL_ROOTS="$PWD" {command}` with the same patch.')
         installer = build('installation', repo / '.agents/skills' / skill_name('installation'), settings=config)
-    deploy(config, issue, main, installer=installer)
+        deploy(dict(updated), issue, main, installer=installer)
+        if previous:
+            with ExitStack() as undo:
+                save_update(issue, main, undo, updated)
+                undo.pop_all()

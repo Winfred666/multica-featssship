@@ -199,16 +199,9 @@ class NextStageTests(WorkflowFixture):
         self.assertNotIn('git rebase --abort', resumed['instruction'])
 
     def test_update_keeps_docs_experiment_as_the_default(self):
-        self.check_docs_collision('exp')
-
-    def test_update_keeps_docs_dev_as_the_default(self):
-        self.check_docs_collision('dev')
-
-    def check_docs_collision(self, kind):
         self.install()
         other = self.read_answers()['directions'][0]
-        project = dict(name='docs', type=kind, branch_prefix='custom', scope='bench/',
-                       questions=['Faster?'], test_command='evaluate.py' if kind == 'exp' else 'make test')
+        project = dict(name='docs', type='exp', branch_prefix='custom')
         self.write_answers(dict(self.read_answers(), directions=[project]))
         for _ in range(2):
             self.assertNotIn('Update stopped', self.installer('update')['instruction'])
@@ -222,10 +215,62 @@ class NextStageTests(WorkflowFixture):
         state = config_ref(self.db()['issues'][main['id']], 'sop.' + name)
         self.assertIn(f'DEV direction "{docs["name"]}"', state['output']['instruction'])
         trial, guide = json.loads(draft.read_text())['resolved']
-        self.assertEqual((trial['direction'], trial['type'], trial['branch']), ('docs', kind, 'custom/trial'))
+        self.assertEqual((trial['direction'], trial['type'], trial['branch']), ('docs', 'exp', 'custom/trial'))
         self.assertEqual((guide['direction'], guide['type']), (docs['name'], 'dev'))
         multiple = dict(directions=[original, other, docs])
         self.assertIsNone(request_config({'issues': [{}]}, multiple, index=0)['direction'])
+
+    def test_install_reuses_dev_docs_and_preserves_custom_directions(self):
+        from directions import default_docs, LEGACY_SCOPE
+        project = dict(self.read_answers()['directions'][0], name='docs', type='dev', developer_id=self.ids['main'])
+        custom = dict(default_docs('docs-dev', LEGACY_SCOPE), questions=['CAD examples?'])
+        self.write_answers(dict(self.read_answers(), directions=[custom, project]))
+        self.install()
+        saved = self.read_answers()
+        self.assertEqual(saved['directions'], [custom, dict(project, is_docs=True)])
+        self.assertEqual(request_config({'issues': [{'direction': 'docs'}]}, saved, index=0)['docs_direction'], 'docs')
+
+    def test_update_migrates_installed_docs_once_and_preserves_pinned_routing(self):
+        self.check_docs_update(patched=False)
+
+    def test_first_patched_update_from_source_migrates_installed_docs_once(self):
+        self.check_docs_update(patched=True)
+
+    def check_docs_update(self, *, patched):
+        project = dict(self.read_answers()['directions'][0], name='docs', scope='CAD guides', branch_prefix='custom')
+        custom = dict(project, name='docs-dev', branch_prefix='other')
+        self.write_answers(dict(self.read_answers(), directions=[custom, project]))
+        with (self.installer_package / 'featssship.py').open('a') as script:
+            script.write('\nfrom functools import partial\nwith_docs = partial(with_docs, pinned=True)\n')
+        self.install()
+        before = self.read_answers()
+        main = json.loads(self.binding.read_text())['main']
+        old = config_ref(self.db()['issues'][main])
+        self.assertEqual(before['directions'][-1]['name'], 'docs-dev-2')
+        expected = dict(before, directions=[custom, dict(project, is_docs=True)])
+        if patched:
+            expected['manual'] = False
+            env = dict(self.env, MULTICA_AGENT_ID=self.ids['main'], MULTICA_WORKSPACE_ID=self.ids['workspace'],
+                       MULTICA_SOP_SKILL_ROOTS=str(self.upstream))
+            first = json.loads(self.call(MULTICA, 'sop', 'run', INSTALL, 'update', '--patch', '{"manual":false}',
+                                         '--issue', self.ids['installer'], env=env, cwd=self.upstream).stdout)
+        else:
+            first = self.installer('update')
+        revisions = []
+        for index in range(2):
+            result = self.installer('update') if index else first
+            self.assertNotIn('Update stopped', result['instruction'])
+            db = self.db()
+            owner = db['issues'][self.ids['installer']]
+            self.assertEqual(config_ref(owner, KEY)['workdir'], str(self.repo))
+            new = config_ref(db['issues'][main])
+            self.assertEqual(new, config_ref(owner))
+            self.assertEqual(new, dict(old, attachment_id=owner['attachments'][-1]['id']))
+            self.assertEqual(self.read_answers(), expected)
+            revisions.append(new['attachment_id'])
+        self.assertEqual(revisions[0], revisions[1])
+        with patch.dict(os.environ, self.env, clear=True):
+            self.assertEqual(read_config(old)['directions'], before['directions'])
 
     def test_first_refresh_after_update_keeps_the_draft_source(self):
         self.install()

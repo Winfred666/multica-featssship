@@ -2,8 +2,8 @@
 import json
 
 import exp_layout
-from featssship import attachment, check_active, cli, link_config, merge_patch, read_config, with_docs
-from thread import deliver_handoff as artifacts, handoff_on_save, reply_parent, write_config
+from featssship import check_active, cli, link_config, merge_patch, read_config, with_docs
+from thread import deliver_handoff as artifacts, handoff_on_save, reply_parent, save_update, write_config
 from sop import Option, Parameter, State, Workflow
 
 CACHE_VIEW = False
@@ -135,14 +135,9 @@ def update(args, context):
         current = read_config(ref, issue)
         config = merge_patch(current, json.loads(args.patch or '{}'))
         preflight(context['repo'], config)
-        main, previous = installed_main(context, config)
+        main = installed_main(context, config)
         with sync(context, lambda: (config, issue, main)) as (_, _, undo):
-            owner = issue if config == current else write_config(context, ref, config, 'Updated installation settings.')
-            binding = dict(previous, attachment_id=attachment(ref, owner)['id'])
-            if binding != previous:
-                for target in (main, issue):
-                    link_config(target['id'], binding)
-                    undo.callback(link_config, target['id'], previous)
+            save_update(issue, main, undo, None if config == current else config, context=context)
     except (ValueError, OSError, RuntimeError, LookupError, TypeError, AttributeError) as error:
         context['notice'] = f'Update stopped. {error} Use next_stage to recover or replace MAIN.'
 
