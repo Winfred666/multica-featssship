@@ -6,10 +6,9 @@ from pathlib import Path
 import re
 import sys
 from tempfile import TemporaryDirectory
-from time import sleep
 
 from exp_layout import check_pairs
-from featssship import bind_direction, check_repo, clean, cli, comment, git, run
+from featssship import bind_direction, check_repo, clean, cli, comment, git, retry_network, run
 from sop import Branch, Option, Parameter, State, Workflow
 
 FINAL_DONE = 'directly and silently end this turn'
@@ -38,9 +37,9 @@ def require_review_html(context, text, target):
                 or not links.intersection(row.get(key) for key in ('markdown_url', 'url', 'download_url'))):
             continue
         with TemporaryDirectory() as directory:
-            file = json.loads(run('multica', 'attachment', 'download', row['id'], '--output-dir', directory))
+            result = retry_network(run, 'multica', 'attachment', 'download', row['id'], '--output-dir', directory)
             page = ReviewPage()
-            page.feed(Path(file['path']).read_text(encoding='utf-8'))
+            page.feed(Path(json.loads(result)['path']).read_text(encoding='utf-8'))
             page.close()
         if target in page.links:
             return
@@ -136,7 +135,7 @@ def final_note(context):
     note = '/note sub-issue DONE: ' + state['feature'] + '.'
     source = binding.get('github_issue')
     if source:
-        issue = json.loads(run('gh', 'issue', 'view', source, '--json', 'state,title,url'))
+        issue = json.loads(retry_network(run, 'gh', 'issue', 'view', source, '--json', 'state,title,url'))
         if issue['state'] == 'CLOSED':
             note += f" GitHub issue [{issue['title']}]({issue['url']}) solved and closed."
     return note + '\n\nVerified: `' + binding['test_command'] + '` passed.\n\n' + state['diff'] + ('\n\n' + state['main_restore_warning'] if state.get('main_restore_warning') else '')
@@ -211,34 +210,24 @@ def advance_parent(repo, binding, integrated, previous=None):
     return warning
 
 
-def transient_push_failure(error):
-    message = str(error).lower()
-    if re.search(r'failed to push some refs|rejected|\bhook\b|denied|authentication|protected branch|'
-                 r'non-fast-forward|policy violation|(?:http |returned error: )4\d\d\b', message):
-        return False
-    return bool(re.search(r'could not resolve host|temporary failure in name resolution|failed to connect to|'
-                          r'connection (?:reset|refused|timed out)|operation timed out|network is unreachable|'
-                          r'empty reply from server|remote end hung up unexpectedly|(?:http |returned error: )50[234]\b',
-                          message))
-
-
 def push_parent(repo, branch, commit, *options, hooks=None):
+    """After a lost reply, check the remote tip before pushing again within the same budget."""
     ref = 'refs/heads/' + branch
     config = ('-c', 'core.hooksPath=' + str(hooks)) if hooks else ()
-    for delay in (1, 2, None):
-        try:
-            git(repo, *config, 'push', *options, 'origin', commit + ':' + ref)
-            return
-        except ValueError as error:
-            if not transient_push_failure(error):
-                raise
-            if delay:
-                sleep(delay)
-            tip = git(repo, 'ls-remote', 'origin', ref).split()
+    check_tip = False
+
+    def publish():
+        nonlocal check_tip
+        if check_tip:
+            tip = git(repo, 'ls-remote', 'origin', ref, retry=False).split()
             if tip == [commit, ref]:
                 return
-            if delay is None or tip != [git(repo, 'rev-parse', commit + '^'), ref]:
-                raise
+            if tip != [git(repo, 'rev-parse', commit + '^'), ref]:
+                raise ValueError(f'Remote {ref} changed during publication.')
+        check_tip = True
+        git(repo, *config, 'push', *options, 'origin', commit + ':' + ref, retry=False)
+
+    retry_network(publish)
 
 
 def integrate_approved(repo, context, base, *, prepare=None, check_replay=None, allow_push=True, hooks=None):

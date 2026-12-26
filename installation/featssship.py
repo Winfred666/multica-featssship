@@ -1,13 +1,9 @@
 """Native CLI, comment records and Git operations shared by the local skills."""
-import atexit
-import fcntl
-import json
-import os
+import atexit, errno, fcntl, json, os, re, shlex, subprocess, tempfile
 from pathlib import Path
-import re
-import shlex
-import subprocess
-import tempfile
+from random import uniform
+from time import monotonic, sleep
+from urllib.error import HTTPError
 from project_python import check_worktree_python, main_root as repo_root
 
 CONFIG_KEY = 'featssship.config'
@@ -15,10 +11,8 @@ ROLE_IDS = {role: 'installed_' + role + '_id' for role in ('delegator', 'develop
 DELEGATION_KEY = 'featssship.delegation'
 DISPATCH_KEY = 'featssship.dispatch'
 
-
 def active_pair(repo, project):
     return repo / '.multica/featssship' / (project + '.json')
-
 
 def lock_installation(repo, project, *, switching=False):
     """Lock beside the pair record so publishing a new record never replaces the lock."""
@@ -34,7 +28,6 @@ def lock_installation(repo, project, *, switching=False):
         raise ValueError(message) from error
     return handle
 
-
 def check_active(issue, role):
     """Use the installed bundle even when a callback runs from another workdir."""
     folder = Path(__file__).resolve().parent
@@ -42,7 +35,6 @@ def check_active(issue, role):
         path = active_pair(folder.parent.parent.parent, issue['project_id'])
         if path.exists() and json.loads(path.read_text())[role] != issue['id']:
             raise ValueError('This issue is outside the active Install and MAIN pair.')
-
 
 def check_main(context, main):
     """Lock MAIN and keep the draft's settings for the lifetime of its batch."""
@@ -56,16 +48,13 @@ def check_main(context, main):
         if args.event != 'hotpatch' or not args.thread or args.thread == batch.get('thread'):
             main['metadata'][CONFIG_KEY] = state.setdefault('batch_source', config_ref(main))
 
-
 def config_ref(issue, key=CONFIG_KEY):
     value = issue.get('metadata', {}).get(key)
     return json.loads(value) if isinstance(value, str) else value
 
-
 def link_config(issue_id, reference, key=CONFIG_KEY):
     cli('issue', 'metadata', 'set', issue_id, '--key', key,
         '--value', json.dumps(reference), '--type', 'string')
-
 
 def attachment(reference, owner=None):
     owner = owner or cli('issue', 'get', reference['issue_id'])
@@ -76,12 +65,10 @@ def attachment(reference, owner=None):
         raise ValueError('Configuration attachment is missing: ' + json.dumps(reference))
     return max(rows, key=lambda row: (row.get('created_at', ''), row['id']))
 
-
 def download_config(reference, directory, owner=None):
     row = attachment(reference, owner)
-    downloaded = json.loads(run('multica', 'attachment', 'download', row['id'], '--output-dir', str(directory)))
+    downloaded = json.loads(retry_network(run, 'multica', 'attachment', 'download', row['id'], '--output-dir', str(directory)))
     return Path(downloaded['path'])
-
 
 def docs_direction(directions):
     names = set()
@@ -94,7 +81,6 @@ def docs_direction(directions):
     while name in names:
         name, suffix = f'docs-dev-{suffix}', suffix + 1
     return name
-
 
 def with_docs(directions):
     if not directions:
@@ -109,7 +95,6 @@ def with_docs(directions):
         'questions': ['Is every documentation change requested? Are READMEs brief entry points linking to detailed docs?'],
     }]
 
-
 def read_config(reference, owner=None):
     with tempfile.TemporaryDirectory(prefix='.featssship-', dir=Path.cwd()) as directory:
         config = json.loads(download_config(reference, directory, owner).read_text())
@@ -118,7 +103,6 @@ def read_config(reference, owner=None):
         for role, key in ROLE_IDS.items():
             config[key] = config[role].get('id') or reference[key]
     return config
-
 
 def merge_patch(config, patch):
     """Merge draft settings, replacing tool maps and discarding generated IDs."""
@@ -133,7 +117,6 @@ def merge_patch(config, patch):
         else:
             result[key] = value
     return {k: v for k, v in result.items() if k not in ROLE_IDS.values()}
-
 
 def request_config(batch, installed=None, *, index):
     """Resolve one batch item against its MAIN's confirmed settings."""
@@ -180,7 +163,6 @@ def request_config(batch, installed=None, *, index):
         result.setdefault('branch', feature_branch(selected, result['name']))
     return result
 
-
 def delegation_config(installed, batch, source, main_issue_id, dispatch_thread):
     document = {'source': source, 'main_issue_id': main_issue_id,
                 'dispatch_thread': dispatch_thread, 'issues': [dict(item) for item in batch['issues']], 'resolved': []}
@@ -195,7 +177,6 @@ def delegation_config(installed, batch, source, main_issue_id, dispatch_thread):
         item.update({key: resolved[key] for key in ('direction', 'branch', 'title') if resolved.get(key)})
     return document
 
-
 def feature_config(issue):
     if not (reference := config_ref(issue, DELEGATION_KEY)):
         raise ValueError('MAIN must link the delegation configuration before development.')
@@ -208,10 +189,15 @@ def feature_config(issue):
         raise ValueError('Installation config needs a test_command for direction ' + str(config['direction']))
     return config
 
-
 def run(*words, cwd=None, input=None, env=None):
+    if words[0] == 'multica':
+        env = dict(os.environ if env is None else env, MULTICA_DEBUG='1')
     result = subprocess.run(words, cwd=cwd, env=env, input=input, text=True, capture_output=True)
     if result.returncode:
+        if words[0] == 'multica':
+            result.stderr, _, debug = result.stderr.partition('\n[debug]')
+            if status := re.search(r'http: \w+ \S+ status=(\d{3})\b', debug):
+                result.stderr = f'HTTP {status[1]}: {result.stderr}'
         message = result.stderr.strip() or result.stdout.strip() or str(words)
         if len(message.encode('utf-8')) > 1200:
             with tempfile.NamedTemporaryFile(mode='w', prefix='featssship-error-', suffix='.log', delete=False) as log:
@@ -220,10 +206,39 @@ def run(*words, cwd=None, input=None, env=None):
         raise ValueError(message)
     return result.stdout.strip()
 
+def transient_network_error(error):
+    error = error.code if isinstance(error, HTTPError) else getattr(error, 'reason', error)
+    message = re.sub(r"https?://[^'\s]+", 'url', str(error).lower())
+    if re.search(r'\b(400|401|403|409|422)\b|auth(entication)? (fail|required|error)|unauthorized|credential|token|usage:|'
+                 r'permission|denied|publickey|ssh key|host key|(invalid|bad|unknown) (arg|request|flag|option|command|usage|cli)|'
+                 r'non-fast-forward|rejected|failed to push some refs|\bhook\b|protected branch|policy violation', message):
+        return False
+    return (isinstance(error, (ConnectionError, TimeoutError, EOFError, MemoryError)) or getattr(error, 'errno', None) == errno.ENOMEM
+            or bool(re.search(r'\b(404|408|429|5\d\d|vpn|dns|eof|oom|enomem)\b|proxy|connect|reset|tls|ssl|'
+                              r"repository 'url' not found|remote: (repository )?not found|timeout|timed out|"
+                              r'resolve host|name resolution|name or service not known|no such host|no route to host|'
+                              r'unreachable|empty reply|hung up|hangup|out of memory|cannot allocate memory', message)))
+
+def retry_network(call, *args, **kwargs):
+    deadline = monotonic() + float(os.getenv('FEATSSSHIP_NET_RETRY_SECONDS', '3600'))
+    cap = float(os.getenv('FEATSSSHIP_NET_RETRY_MAX_SLEEP', '300'))
+    delay = 2
+    while True:
+        try:
+            return call(*args, **kwargs)
+        except (ValueError, OSError, EOFError, MemoryError) as error:
+            remaining = deadline - monotonic()
+            if remaining <= 0 or cap <= 0 or not transient_network_error(error):
+                raise
+            if isinstance(error, HTTPError):
+                error.close()
+            sleep(min(remaining, cap, delay * uniform(0.8, 1.2)))
+            if monotonic() >= deadline:
+                raise
+            delay = min(cap, delay * 2)
 
 def cli(*words, input=None):
-    return json.loads(run('multica', *words, '--output', 'json', input=input))
-
+    return json.loads(retry_network(run, 'multica', *words, '--output', 'json', input=input))
 
 def comment(issue_id, content, parent=None):
     words = ['issue', 'comment', 'add', issue_id, '--content-stdin']
@@ -231,24 +246,22 @@ def comment(issue_id, content, parent=None):
         words += ['--parent', parent]
     return cli(*words, input=content)
 
-
 def mention(agent_id):
     name = cli('agent', 'get', agent_id)['name']
     return f'[@{name}](mention://agent/{agent_id})'
 
-
-def git(repo, *words):
+def git(repo, *words, retry=True):
+    command = words[2:] if words[:1] == ('-c',) else words
+    if retry and command and command[0] in ('fetch', 'push', 'pull', 'clone', 'ls-remote'):
+        return retry_network(run, 'git', '-C', str(repo), *words)
     return run('git', '-C', str(repo), *words)
-
 
 def check_subject(repo, binding, commit):
     if git(repo, 'log', '-1', '--format=%s', commit) != binding['title']:
         raise ValueError('Use this exact commit subject before submitting: ' + binding['title'])
 
-
 def docs_work(binding):
     return binding.get('type') == 'dev' and binding['direction'] == binding['docs_direction']
-
 
 def bind_direction(worktree, binding):
     from exp_layout import link_benchmarks
@@ -256,7 +269,6 @@ def bind_direction(worktree, binding):
     directory = Path(git(worktree, 'rev-parse', '--absolute-git-dir'))
     policy = {'allowed': docs_work(binding), 'docs_direction': binding['docs_direction']}
     (directory / 'featssship-markdown').write_text(json.dumps(policy))
-
 
 def check_feature_diff(repo, binding, base, commit):
     diff = git(repo, 'diff', '--name-status', '-z', '--no-renames', base, commit, '--').split('\0')
@@ -275,7 +287,6 @@ def check_feature_diff(repo, binding, base, commit):
                                              '--', ':(exclude,icase)*.md', ':(exclude,icase)*.markdown'))
     return bool(paths)
 
-
 def feature_branch(direction, name):
     if not re.fullmatch(r'[a-z0-9]+(?:-[a-z0-9]+)*', name):
         raise ValueError('Give a short kebab-case feature name, such as tree-horizontal-more.')
@@ -283,11 +294,9 @@ def feature_branch(direction, name):
     run('git', 'check-ref-format', '--branch', branch)
     return branch
 
-
 def clean(repo):
     if git(repo, 'status', '--porcelain'):
         raise ValueError('Commit or preserve working-tree changes before this action.')
-
 
 def check_repo(repo, binding, *, parent=False):
     def slug(url):
@@ -296,7 +305,6 @@ def check_repo(repo, binding, *, parent=False):
         raise ValueError('Run from the configured target repository root.')
     if parent and git(repo, 'branch', '--show-current') != binding.get('parent_branch', 'main'):
         raise ValueError('Run from the configured MAIN branch of the shared checkout.')
-
 
 def index_worktree(worktree):
     binding = git(worktree, 'config', '--local', '--default', '', '--get', 'featssship.codegraph')
@@ -307,7 +315,6 @@ def index_worktree(worktree):
     result = subprocess.run([command, 'init', '-y', worktree], env=env, capture_output=True)
     if result.returncode or not (worktree / '.codegraph/codegraph.db').is_file():
         raise ValueError(f'CodeGraph did not create a local index in {worktree} (exit {result.returncode}).')
-
 
 def exclude_local(repo, patterns=('/.codegraph/', '/.multica/featssship/', '/.agents/skills/multica-featssship*/')):
     path = Path(git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir')) / 'info/exclude'
@@ -323,25 +330,20 @@ def exclude_local(repo, patterns=('/.codegraph/', '/.multica/featssship/', '/.ag
                 output.write(b'\n')
             output.write(b'\n'.join(missing) + b'\n')
 
-
 def ignored(repo, name):
     return subprocess.run(['git', 'check-ignore', '-q', '--', name], cwd=repo).returncode == 0
-
 
 def ignore_directory_link(worktree, name):
     """A directory-only ignore rule does not cover its replacement symlink."""
     if not ignored(worktree, name):
         exclude_local(worktree, ['/' + name])
 
-
 def test(repo, binding):
     run('/bin/sh', '-c', binding['test_command'], cwd=repo, env=check_worktree_python(repo, binding))
     clean(repo)
 
-
 def has_manual(issue):
     return any(label['name'] == 'manual' for label in issue.get('labels', []))
-
 
 def entry_command(name):
     command = shlex.join(['multica', 'sop', 'run', name])

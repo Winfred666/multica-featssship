@@ -105,7 +105,8 @@ class ExperimentWinnerTests(ExperimentFixture):
         edit = Path(rework['worktree']) / 'solution/ranking/delta/score'
         edit.write_text('4')
         with patch.object(self.transport, 'do_PUT', lambda request: None):
-            blockers = self.step(*publish, actor=self.main_env, ok=False)['error']['message']
+            outage = dict(self.main_env, FEATSSSHIP_NET_RETRY_SECONDS='0')
+            blockers = self.step(*publish, actor=outage, ok=False)['error']['message']
         self.assertIn(self.issue, blockers)
         self.assertIn(delta, blockers)
         self.assertEqual(ws.call('git', 'rev-parse', 'main', cwd=ws.remote).stdout.strip(), winner['commit'])

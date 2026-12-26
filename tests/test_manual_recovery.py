@@ -24,7 +24,12 @@ class ManualRecoveryTests(unittest.TestCase):
         issue = {'status': 'in_review', 'metadata': {'git_remote_branch': 'feature'}}
         self.actions.update(cli=Mock(return_value=issue), feature_config=lambda issue: dict(reviewer_id='reviewer'))
         self.shipping.comment = Mock()
-        self.shipping.sleep = Mock()
+        self.enterContext(patch.dict(os.environ, FEATSSSHIP_NET_RETRY_SECONDS='7', FEATSSSHIP_NET_RETRY_MAX_SLEEP='10'))
+        self.enterContext(patch('featssship.uniform', return_value=1))
+        clock = self.enterContext(patch('featssship.monotonic', return_value=0))
+        def advance(seconds):
+            clock.return_value += seconds
+        self.sleep = self.enterContext(patch('featssship.sleep', side_effect=advance))
         self.state = dict(status='manual_approve', reply_parent='child-thread', workdir='worktree')
         self.args = SimpleNamespace(event='final_approve')
         self.context = dict(issue_id='child', native_issue_id='child', native_comment_id='temporary-answer', agent_id='reviewer',
@@ -124,7 +129,7 @@ exit 1
         root, tree, remote, approved = self.approved_worktree()
         git(tree, 'config', 'remote.origin.receivepack', 'echo "Connection timed out" >&2; exit 1;')
         self.assertEqual(self.actions['merge_approved'](self.args, self.context)['phase'], 'integration_error')
-        self.assertEqual([c.args for c in self.shipping.sleep.call_args_list], [(1,), (2,)])
+        self.assertEqual([c.args for c in self.sleep.call_args_list], [(2,), (4,), (1,)])
         self.assertEqual(git(remote, 'rev-parse', 'feature'), approved)
         self.assertIn('Push to main failed', self.state['integration_error'])
         self.assertFalse((root / 'attempts').exists())
@@ -136,10 +141,10 @@ exit 1
                 self.shipping.git = Mock(side_effect=ValueError(reason + '\nfatal: the remote end hung up unexpectedly'))
                 with self.assertRaises(ValueError):
                     self.shipping.push_parent('repo', 'main', 'approved')
-                self.shipping.git.assert_called_once_with('repo', 'push', 'origin', 'approved:refs/heads/main')
+                self.shipping.git.assert_called_once_with('repo', 'push', 'origin', 'approved:refs/heads/main', retry=False)
 
     def test_retry_requires_an_unchanged_remote_parent(self):
-        for probe in ('other\trefs/heads/main', '', ValueError('Could not resolve host')):
+        for probe in ('other\trefs/heads/main', ''):
             with self.subTest(probe=probe):
                 self.shipping.git = Mock(side_effect=[ValueError('Connection reset by peer'), probe, 'base'])
                 with self.assertRaises(ValueError):
@@ -148,12 +153,18 @@ exit 1
                 self.assertEqual(commands[:2], ['push', 'ls-remote'])
                 self.assertEqual(commands.count('push'), 1)
 
+    def test_lost_probe_rechecks_tip_before_pushing(self):
+        self.shipping.git = Mock(side_effect=[ValueError('Connection reset'), ValueError('Could not resolve host'),
+                                              'approved\trefs/heads/main'])
+        self.shipping.push_parent('repo', 'main', 'approved', hooks='hooks')
+        self.assertEqual([c.args[1] for c in self.shipping.git.call_args_list], ['-c', 'ls-remote', 'ls-remote'])
+
     def test_rejected_push_then_repair(self):
         root, tree, remote, approved = self.approved_worktree()
         result = self.actions['merge_approved'](self.args, self.context)
         self.assertEqual(result['phase'], 'integration_error')
         self.assertIn('build failed', self.state['integration_error'])
-        self.shipping.sleep.assert_not_called()
+        self.sleep.assert_not_called()
         self.assertEqual((root / 'attempts').read_text().splitlines(), [approved])
         self.assertEqual(git(remote, 'rev-parse', 'feature'), approved)
         self.assertEqual(git(remote, 'rev-parse', 'main'), git(tree, 'rev-parse', 'HEAD^'))

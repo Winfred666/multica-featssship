@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from urllib.request import Request, urlopen
 
 from exp_layout import check_pairs, run_pair
-from featssship import DELEGATION_KEY, check_feature_diff, cli, config_ref, feature_config, git, link_config
+from featssship import DELEGATION_KEY, check_feature_diff, cli, config_ref, feature_config, git, link_config, retry_network
 from project_python import main_root, runtime
 from score import evaluate
 from thread import dispatch_lock, handoff_on_save, require_member_answer
@@ -159,7 +159,7 @@ def claim(context, issue, module):
                                              'Content-Type': 'application/json'},
                       data=json.dumps(dict(status='cancelled', expected_revision=revision, suppress_run=True)).encode())
     with suppress(OSError):
-        urlopen(request, timeout=30).close()
+        retry_network(urlopen, request, timeout=30).close()
     result = live_reviewer(context, issue_id, module)
     if result and result['status'] != 'cancelled':
         raise ValueError('Reviewer cancellation is still pending.')
