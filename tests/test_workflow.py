@@ -278,21 +278,10 @@ else:
     def db(self):
         return json.loads(self.db_path.read_text())
 
-    def review_report(self, env, skill, target=None, **overrides):
-        db = self.db()
-        issue = db['issues'][env['MULTICA_ISSUE_ID']]
-        state = config_ref(issue, 'sop.' + skill)
-        target = target or state.get('submission') or state['feature'].rsplit('](', 1)[1][:-1]
-        attachment = str(uuid.uuid4())
-        url = env['MULTICA_SERVER_URL'] + '/api/attachments/' + attachment + '/download'
-        row = dict(id=attachment, issue_id=issue['id'], uploader_type='agent', uploader_id=env['MULTICA_AGENT_ID'],
-                   filename='review.html', content_type='text/html; charset=utf-8', markdown_url=url,
-                   data=f'<!doctype html><html><p>Verified <a href="{target}">submission</a>.</p></html>')
-        row.update(overrides)
-        db['attachments'][attachment] = row
-        issue.setdefault('attachments', []).append(row)
-        self.db_path.write_text(json.dumps(db))
-        return f'[report]({url})'
+    def review_file(self, directory, body=None, name='review-input.html'):
+        path = Path(directory) / name
+        path.write_text(body or '<!doctype html><html><body>Reviewed submission.</body></html>')
+        return str(path)
 
     def assert_wakeup_after_save(self, issue, skill, parent, status):
         db = self.db()

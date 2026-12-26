@@ -77,21 +77,27 @@ def check_development(workflow, context, repo, remote):
     if git(remote, 'show', 'main:pending') != 'product edit' or git(repo, 'rev-parse', commit + '^') != base:
         raise ValueError('Submission must publish MAIN and rebase the feature.')
     context['phase'] = 'review'
-    report = repo.parent / 'review.html'
+    report = repo.parent / 'review-input.html'
     report.write_text(f'<html><a href="{remote.with_suffix("")}/commit/{commit}">Reviewed change</a></html>')
-    context['issue']['attachments'] = [dict(id='report', filename=report.name, issue_id=context['issue_id'],
-        uploader_type='agent', uploader_id='reviewer', markdown_url='/report', content_type='text/html')]
+    published = {'id': 'review-report', 'issue_id': context['issue_id'], 'filename': 'review.html',
+                 'uploader_type': 'agent', 'uploader_id': 'reviewer', 'markdown_url': '/review.html'}
 
     def approve():
-        with patch('shipping.run', return_value=json.dumps(dict(path=str(report)))):
-            return step('approve', finding='[Report](/report)')['phase']
+        revision = context['state'].get('review_report', {}).get('revision', 0) + 1
+        with patch('shipping.run', return_value=json.dumps(dict(published, artifact_revision=revision))) as upload:
+            phase = step('approve', finding='Verified.', report=str(report))['phase']
+        if (upload.call_args.args != ('multica', 'attachment', 'upload', 'review.html',
+                                      '--issue', context['issue_id'], '--replace', '--output', 'json')
+                or not upload.call_args.kwargs.get('cwd')):
+            raise ValueError('DEV approval must replace the stable review.html deliverable.')
+        return phase
 
     with patch('integration.cli', return_value=[]) as cli:
         with TestCase().assertRaisesRegex(ValueError, 'Reviewer'):
             approve()
         context['agent_id'] = 'reviewer'
-        with TestCase().assertRaisesRegex(ValueError, 'HTML'):
-            step('approve', finding='Verified.')
+        with TestCase().assertRaisesRegex(ValueError, 'local HTML file'):
+            step('approve', finding='Verified.', report=str(report.with_name('missing.html')))
         if approve() != 'final_approve':
             raise ValueError('DEV review must route to final approval without manual.')
         labels = [{'name': 'manual'}]

@@ -53,10 +53,52 @@ def main():
     elif args[:2] == ['attachment', 'get']:
         result = db['attachments'][args[2]]
     elif args[:2] == ['attachment', 'upload']:
+        if os.environ.get('FEATSSSHIP_FAIL_UPLOAD'):
+            raise ValueError('Interrupted before attachment publication')
         file = Path(args[2])
-        result = {'id': option('attachment-id') or new(), 'filename': file.name, 'data': file.read_text(),
-                  'markdown_url': 'http://fixture.invalid/' + file.name, 'created_at': new()}
-        db.setdefault('attachments', {})[result['id']] = result
+        issue_id = option('issue')
+        replace = '--replace' in args
+        key = option('artifact-key') or ''
+        existing = None
+        if issue_id and replace:
+            existing = next((row for row in db.setdefault('attachments', {}).values()
+                             if row.get('issue_id') == issue_id and row.get('filename') == file.name
+                             and row.get('artifact_revision')), None)
+        if existing is not None:
+            if key and existing.get('artifact_key') == key:
+                result = existing
+            else:
+                result = dict(existing, data=file.read_text(), created_at=new(),
+                              uploader_type='agent', uploader_id=os.environ.get('MULTICA_AGENT_ID', ''),
+                              artifact_revision=existing['artifact_revision'] + 1)
+                if key:
+                    result['artifact_key'] = key
+                else:
+                    result.pop('artifact_key', None)
+                db['attachments'][result['id']] = result
+                issue = db['issues'].get(issue_id)
+                if issue is not None and not file.name.endswith('-state.html'):
+                    rows = issue.setdefault('attachments', [])
+                    issue['attachments'] = [result if row.get('id') == result['id'] else row for row in rows]
+        else:
+            attachment_id = option('attachment-id') or new()
+            result = {'id': attachment_id, 'filename': file.name, 'data': file.read_text(),
+                      'markdown_url': 'http://fixture.invalid/attachments/' + attachment_id + '/download',
+                      'created_at': new(),
+                      'content_type': 'text/html; charset=utf-8' if file.suffix.lower() in ('.html', '.htm')
+                      else 'application/octet-stream', 'size_bytes': len(file.read_bytes())}
+            if issue_id:
+                result.update(issue_id=issue_id, uploader_type='agent',
+                              uploader_id=os.environ.get('MULTICA_AGENT_ID', ''))
+            if replace:
+                result['artifact_revision'] = 1
+                if key:
+                    result['artifact_key'] = key
+            db.setdefault('attachments', {})[result['id']] = result
+            if issue_id and not file.name.endswith('-state.html'):
+                issue = db['issues'].get(issue_id)
+                if issue is not None:
+                    issue.setdefault('attachments', []).append(result)
     elif args[:2] == ['issue', 'runs'] and args[3] == '--active':
         result = db.get('active_runs', {}).get(args[2], [])
     elif args[:2] == ['issue', 'get']:

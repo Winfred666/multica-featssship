@@ -14,10 +14,10 @@ REVIEW_PROMPT = (
     'Reviewer: inspect the submitted diff in this issue\'s shared folder and branch without source edits or tests. '
     'Answer the selected review questions in --finding. Approve or return corrections.\n'
     'The SoP runs all declared EXP pairs in BENCH_DEBUG=1 on the trusted host before approval and rechecks the revision after a wait or replay. '
-    'Before approve, attach your self-contained HTML report to this issue with a link to the exact submitted commit. '
-    'Include [report](attachment URL) in the review comment and --finding. Reuse it for the same revision. '
+    'Before approve, write one self-contained HTML report to a local file and pass its path with --report. '
+    'The SoP uploads it as review.html and replaces the prior report on every review round; do not upload or link it manually. '
     'Write the page directly or use `multica sop run one-page-report` if available in SiYuan or the skill hub. '
-    'Lead with the achievement, show visual evidence, '
+    'Lead with the achievement, show visual evidence and link the exact submitted commit, '
     'then compare the adopted solution with plausible alternatives in a textual code-route table. '
     'Cite a mainstream reference and explain why the chosen route is the cleanest viable approach.')
 
@@ -251,8 +251,9 @@ workflow = Workflow(
                    Parameter('--changes', 'JSON object: changed file paths to behavior explanations'),
                    Parameter('--published-revision', 'Recovery only: verified live and tracked feature revision to lease', required=False),
                    Parameter('--main-subject', 'Meaningful semantic subject for pending main product changes', required=False))),
-    Option('approve', prompt='Approve the revision. The child’s manual label requires human approval.', action=verdict,
-           params=(Parameter('--finding', 'Review answers and evidence'),)),
+    Option('approve', prompt='Approve the revision with a local HTML review report. The child’s manual label requires human approval.',
+           action=verdict, params=(Parameter('--finding', 'Review answers and evidence'),
+                                   Parameter('--report', 'Local path to the self-contained HTML review report'))),
     *approval_options('final_approve', merge_approved, verdict, approve_params=(
         Parameter('--on-label-change', 'Resume only if manual was removed from this approved revision.', required=False),)),
     Option('environment_repaired', prompt='Reviewer recovery completed: retry publication with required checks.', action=recover,

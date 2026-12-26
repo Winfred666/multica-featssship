@@ -52,7 +52,7 @@ class ExperimentTests(unittest.TestCase):
         self.base = git(self.repo, 'rev-parse', 'HEAD')
         self.actions = split_controller()
         self.actions['request'].return_value = dict(daemon_app_url='https://app.fixture.invalid', slug='fixture')
-        self.actions.update(run_pair=Mock(), comment=Mock(), git=Mock(wraps=git), require_review_html=Mock())
+        self.actions.update(run_pair=Mock(), comment=Mock(), git=Mock(wraps=git), publish_review_html=Mock())
 
     def variant(self, name, **settings):
         installed = {'installed_reviewer_id': 'reviewer', 'directions': [
@@ -204,7 +204,7 @@ class ExperimentTests(unittest.TestCase):
         metadata = issue['metadata']
         actions['link_config'] = lambda owner, value, key: metadata.update({key: json.dumps(value)})
         actions['measure'](None, context)
-        review = SimpleNamespace(review='Resume improved from 0 to 6 but took longer. [Report](/report)')
+        review = SimpleNamespace(review='Resume improved from 0 to 6 but took longer.', report='review-input.html')
         actions['comment'].return_value = {'id': 'posted'}
         update = Mock(side_effect=[TimeoutError('status update failed'), 'in_review'])
 
@@ -224,7 +224,7 @@ class ExperimentTests(unittest.TestCase):
         actions['submit'](review, context)
         self.assertEqual(issue['status'], 'in_review')
         actions['comment'].assert_called_once()
-        actions['require_review_html'].assert_called_once_with(context, review.review, state['submission'])
+        actions['publish_review_html'].assert_called_once_with(context, review.report)
         actions['evaluate'].assert_not_called()
 
     def test_pinned_variants_measure_before_report_and_retry_once(self):
@@ -243,8 +243,8 @@ class ExperimentTests(unittest.TestCase):
                 prompt = actions['review'](context)['instruction']
                 self.assertIn(head, prompt)
                 self.assertIn(context['state']['submission'], prompt)
-                conclusion = f'{name} improved quality from 4 to {score} but ran slower. [Report](/report)'
-                review = SimpleNamespace(review=conclusion)
+                conclusion = f'{name} improved quality from 4 to {score} but ran slower.'
+                review = SimpleNamespace(review=conclusion, report=f'{name}-review.html')
                 with self.assertRaisesRegex(ValueError, 'Measure'):
                     actions['submit'](review, context)
                 def save(issue, value, key):
@@ -260,7 +260,7 @@ class ExperimentTests(unittest.TestCase):
                 self.assertIn(context['binding']['questions'][0], instruction)
                 for invalid in ('', conclusion + '\n\nextra'):
                     with self.assertRaises(ValueError):
-                        actions['submit'](SimpleNamespace(review=invalid), context)
+                        actions['submit'](SimpleNamespace(review=invalid, report=review.report), context)
                 if name == 'first':
                     actions['comment'].return_value = {'id': 'posted'}
                     actions['submit'](review, context)

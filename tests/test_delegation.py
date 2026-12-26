@@ -81,19 +81,27 @@ class DelegationTests(WorkflowFixture):
         def step(*args, ok=True):
             return json.loads(self.call(MULTICA, 'sop', 'run', skill, *args, cwd=tree, env=env, ok=ok).stdout)
 
-        def review(message, *flags, previous='Verified.'):
+        report = self.review_file(self.base, '<!doctype html><html><body>First review.</body></html>')
+
+        def review(message, *flags):
             env['MULTICA_AGENT_ID'] = developer
             step()
             (tree / 'message.txt').write_text(message)
             self.call('git', 'commit', *flags, '-am', child['title'], cwd=tree)
             step('submit', '--summary', message, '--changes', json.dumps({'message.txt': message}))
             env['MULTICA_AGENT_ID'] = config_ref(main)['installed_reviewer_id']
-            self.assertEqual(step('approve', '--finding', previous, ok=False)['status'], 'review')
-            finding = 'Verified. ' + self.review_report(env, skill)
-            self.assertEqual(step('approve', '--finding', finding)['status'], 'manual_approve')
-            return finding
+            before_report = config_ref(self.db()['issues'][issue], 'sop.' + skill).get('review_report')
+            failed = self.call(MULTICA, 'sop', 'run', skill, 'approve', '--finding', 'Verified.', '--report', report,
+                               cwd=tree, env=dict(env, FEATSSSHIP_FAIL_UPLOAD='1'), ok=False)
+            self.assertEqual(json.loads(failed.stdout)['status'], 'review')
+            self.assertEqual(config_ref(self.db()['issues'][issue], 'sop.' + skill).get('review_report'), before_report)
+            Path(report).write_text(f'<!doctype html><html><body>Report for {message}.</body></html>')
+            self.assertEqual(step('approve', '--finding', 'Verified.', '--report', report)['status'], 'manual_approve')
+            uploads = [call for call in self.db()['calls'] if call[:3] == ['attachment', 'upload', 'review.html']]
+            self.assertEqual(uploads[-1][3:], ['--issue', issue, '--replace', '--output', 'json'])
+            return config_ref(self.db()['issues'][issue], 'sop.' + skill)['review_report']
 
-        draft = review('draft')
+        first_report = review('draft')
         self.assertIn('--finding', step('rework', ok=False)['error']['message'])
         finding = 'Use the new product name.'
         command, actor = self.batch_callback(skill, env, 'rework', finding=finding)
@@ -102,7 +110,12 @@ class DelegationTests(WorkflowFixture):
         self.assertEqual(db['issues'][issue]['status'], 'in_progress')
         self.assertTrue(any('mention://agent/' + developer in row['content'] and finding in row['content']
                             for row in db['comments'] if row['issue_id'] == issue))
-        review('revised', '--amend', previous=draft)
+        second_report = review('revised', '--amend')
+        self.assertEqual((second_report['id'], second_report['url']), (first_report['id'], first_report['url']))
+        self.assertEqual(second_report['revision'], first_report['revision'] + 1)
+        attachment = self.db()['attachments'][second_report['id']]
+        self.assertEqual((attachment['filename'], attachment['artifact_revision']), ('review.html', 2))
+        self.assertEqual(attachment['data'], '<!doctype html><html><body>Report for revised.</body></html>')
         self.assertIn('--reason', step('cancel', ok=False)['error']['message'])
         reason = 'The product launch was cancelled.'
         command, actor = self.batch_callback(skill, env, 'cancel', reason=reason)
@@ -123,8 +136,9 @@ class DelegationTests(WorkflowFixture):
         (tree / 'message.txt').write_text('shipped\n')
         self.call('git', 'commit', '-am', child['title'], cwd=tree)
         self.call(*run, 'submit', '--summary', 'Ship', '--changes', '{"message.txt":"Ship"}', cwd=tree, env=env)
+        report = self.review_file(self.base)
         env['MULTICA_AGENT_ID'] = config_ref(main)['installed_reviewer_id']
-        self.call(*run, 'approve', '--finding', 'Verified. ' + self.review_report(env, skill), cwd=tree, env=env)
+        self.call(*run, 'approve', '--finding', 'Verified.', '--report', report, cwd=tree, env=env)
         state = config_ref(self.db()['issues'][issue], 'sop.' + skill)
         self.assertEqual(Path(state['workdir']), tree.resolve())
         self.assertEqual(state['remote_lease'], state['commit'])
@@ -192,16 +206,17 @@ class DelegationTests(WorkflowFixture):
             self.assertEqual(mention['parent_id'], json.loads(db['issues'][issue]['metadata']['sop.' + skill])['reply_parent'])
             commit = self.call('git', 'rev-parse', 'HEAD', cwd=tree).stdout.strip()
             self.assertEqual(remote(), [commit, ref] if reserved else [])
-            self.assertIn('Reviewer', step('approve', '--finding', 'Self-review', ok=False)['error']['message'])
+            report = self.review_file(self.base, f'<html><body>{title}</body></html>', name=f'{title}.html')
+            self.assertIn('Reviewer', step('approve', '--finding', 'Self-review', '--report', report,
+                                           ok=False)['error']['message'])
             env['MULTICA_AGENT_ID'] = reviewer
-            finding = 'Verified. ' + self.review_report(env, skill)
             db = self.db()
             del db['issues'][issue]['labels']
             self.db_path.write_text(json.dumps(db))
-            self.assertEqual(step('approve', '--finding', finding, ok=False)['status'], 'review')
+            self.assertEqual(step('approve', '--finding', 'Verified.', '--report', report, ok=False)['status'], 'review')
             set_manual(not reserved)
             before = len(self.db()['calls'])
-            result = step('approve', '--finding', finding)
+            result = step('approve', '--finding', 'Verified.', '--report', report)
             reads = [call for call in self.db()['calls'][before:] if call[:3] == ['issue', 'label', 'list']]
             self.assertEqual([call[3] for call in reads], [issue])
             if not reserved:
@@ -312,7 +327,9 @@ class DelegationTests(WorkflowFixture):
         self.assertEqual(state['owner']['thread'], state['developer_thread'])
         forwarded = next(row for row in db['comments'] if row['id'] == state['questionnaire']['forwarded_comment_id'])
         self.assertEqual(forwarded['parent_id'], state['developer_thread'])
-        self.assertIn('multica-featssship-devrev-split-state.html', self.uploads)
+        self.assertTrue(any(call[:2] == ['attachment', 'upload']
+                            and call[2].endswith('/multica-featssship-devrev-split-state.html')
+                            for call in db['calls']))
         tree = Path(state['worktree'])
         self.assertTrue((tree / '.codegraph/codegraph.db').is_file())
         folder = tree / 'solution/clip-curves'

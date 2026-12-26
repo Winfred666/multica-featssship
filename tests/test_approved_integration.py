@@ -39,21 +39,33 @@ class PackagedApprovalTests(WorkflowFixture):
         self.call('git', 'push', 'origin', 'main')
         upstream = git(self.remote, 'rev-parse', 'main')
         env['MULTICA_AGENT_ID'] = config_ref(main)['installed_reviewer_id']
-        finding = 'Verified. ' + self.review_report(env, skill)
-        for changes in (dict(uploader_id=child['assignee_id']), dict(issue_id=main['id']),
-                        dict(filename=skill + '-state.html'), dict(content_type='text/plain'),
-                        dict(data=f'<html><a href="https://elsewhere.invalid/commit/{approved}">{approved}</a></html>')):
-            invalid = self.review_report(env, skill, **changes)
-            failed = step('approve', '--finding', invalid, ok=False)
-            self.assertEqual(failed['status'], 'review')
-            self.assertIn('HTML', failed['error']['message'])
+        finding = 'Verified.'
+        report = self.review_file(self.base, '<!doctype html><html><body>Approved review.</body></html>')
+        failed = step('approve', '--finding', finding, '--report', str(self.base / 'missing.html'), ok=False)
+        self.assertEqual(failed['status'], 'review')
+        self.assertIn('local HTML file', failed['error']['message'])
+        failed = self.call(MULTICA, 'sop', 'run', skill, 'approve', '--finding', finding, '--report', report,
+                           cwd=tree, env=dict(env, FEATSSSHIP_FAIL_UPLOAD='1'), ok=False)
+        self.assertEqual(json.loads(failed.stdout)['status'], 'review')
+        self.assertIn('attachment publication', json.loads(failed.stdout)['error']['message'])
+        self.assertFalse(any(row.get('issue_id') == child['id'] and row.get('filename') == 'review.html'
+                             for row in self.db().get('attachments', {}).values()))
         with patch.dict(env, FEATSSSHIP_FAIL_KEY='sop.' + skill):
-            failure = step('approve', '--finding', finding, ok=False)
+            failure = step('approve', '--finding', finding, '--report', report, ok=False)
         self.assertEqual(failure['error']['code'], 'state_write_failed')
+        first_report, = [row for row in self.db()['attachments'].values()
+                         if row.get('issue_id') == child['id'] and row.get('filename') == 'review.html']
+        self.assertEqual(first_report['artifact_revision'], 1)
         self.assertEqual(git(tree, 'rev-parse', 'HEAD'), approved)
         self.assertEqual(git(self.repo, 'rev-parse', 'main'), upstream)
         self.assertEqual(git(self.remote, 'rev-parse', 'main'), upstream)
-        self.assertEqual(step('approve', '--finding', finding)['status'], 'done')
+        Path(report).write_text('<!doctype html><html><body>Retried review.</body></html>')
+        self.assertEqual(step('approve', '--finding', finding, '--report', report)['status'], 'done')
+        final_report, = [row for row in self.db()['attachments'].values()
+                         if row.get('issue_id') == child['id'] and row.get('filename') == 'review.html']
+        self.assertEqual((final_report['id'], final_report['markdown_url']), (first_report['id'], first_report['markdown_url']))
+        self.assertEqual(final_report['artifact_revision'], 2)
+        self.assertEqual(final_report['data'], '<!doctype html><html><body>Retried review.</body></html>')
         self.assertEqual(git(self.repo, 'rev-parse', 'main'), git(self.remote, 'rev-parse', 'main'))
         self.assertEqual(git(self.remote, 'rev-parse', 'main^'), upstream)
         self.assertEqual(git(self.remote, 'show', 'main:message.txt'), 'shipped')

@@ -8,7 +8,7 @@ from featssship import (DELEGATION_KEY, bind_direction, check_feature_diff, chec
                        clean, cli, comment, config_ref, feature_config, git, index_worktree, link_config, mention, repo_root)
 from adoption import EVALUATION_KEY, amend, finish, locked_issue, pair_status, push, request_integration, reserve
 from exp_layout import check_pairs, public_checks, run_pair
-from shipping import COMPLETION_EDGES, approval_options, completion_nodes, require_replay, require_review_html
+from shipping import COMPLETION_EDGES, approval_options, completion_nodes, publish_review_html, require_replay
 from thread import deliver_handoff as artifacts, handoff_on_save, require_member_answer
 from score import REPORT_GUIDANCE, REVIEW_GUIDANCE, evaluate, needs_heal, report, review
 from sop import Branch, Completed, Option, Parameter, State, Workflow
@@ -237,7 +237,6 @@ def delivery(conclusion, context):
     if not evidence or not evidence.get('passed') or any(evidence[key] != state[key] for key in ('commit', 'variant', 'submission')):
         raise ValueError('Measure this candidate before reporting.')
     paragraph(conclusion)
-    require_review_html(context, conclusion, evidence['submission'])
     reviewer = context['issue'].get('identifier') or context['issue_id']
     links = [f"[candidate {evidence['commit'][:12]}](./{reviewer})"]
     if evidence['visual']:
@@ -248,13 +247,14 @@ def delivery(conclusion, context):
 
 def submit(args, context):
     """```dot
-    digraph submit { saved_evidence -> reviewer_html -> two_paragraph_note -> human_decision; }
+    digraph submit { saved_evidence -> reviewer_report -> two_paragraph_note -> human_decision; }
     ```"""
     require_replay(context)
     state, binding = context['state'], context['binding']
     check_pairs(Path(state['worktree']), state['commit'])
     if not state.get('delivered'):
         note = delivery(args.review, context)
+        publish_review_html(context, args.report)
         main, thread = binding['main_issue_id'], binding['dispatch_thread']
         if state.get('publishing'):
             replies = cli('issue', 'comment', 'list', main, '--thread', thread, '--full')
@@ -325,8 +325,9 @@ workflow = Workflow(
           precheck=observed, owner=human),
     State('report', 'Write the measured conclusion.', precheck=observed, owner=reviewer,
           view=report, preview=REPORT_GUIDANCE),
-    Option('submit', 'Send the conclusion and original route to MAIN.', submit,
-           params=(Parameter('--review', 'One conclusion-first measured comparison and tradeoff paragraph'),)),
+    Option('submit', 'Send the conclusion and original route to MAIN with a local HTML review report.', submit,
+           params=(Parameter('--review', 'One conclusion-first measured comparison and tradeoff paragraph'),
+                   Parameter('--report', 'Local path to the self-contained HTML review report'))),
     State('manual_approve', 'Adopt this variant and cancel its module competitors after integration?', precheck=observed, owner=human),
     *approval_options('approve', decide, decide),
     State('integration', 'MAIN: integrate the approved candidate. Preserve the experiment on failure and retry integrate.',

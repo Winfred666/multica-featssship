@@ -36,7 +36,9 @@ class ExperimentWinnerTests(ExperimentFixture):
                 self.step('rework', '--finding', 'Improve the score.', actor=actor)
                 ws.call('git', 'commit', '--allow-empty', '-m', 'rework in progress', cwd=tree)
             else:
-                self.step('submit', '--review', f'{variant} scored {score}. ' + ws.review_report(actor, SKILL), actor=actor)
+                report = ws.review_file(ws.base, f'<html><body>{variant} scored {score}.</body></html>',
+                                        name=f'{variant}-review.html')
+                self.step('submit', '--review', f'{variant} scored {score}.', '--report', report, actor=actor)
             pairs[variant] = review, config_ref(ws.db()['issues'][review], 'sop.' + SKILL)
         return pairs
 

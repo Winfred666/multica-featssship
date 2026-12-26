@@ -83,6 +83,7 @@ test "$BENCH_DEBUG" = 1 && grep -qx ready "$1/input" || exit 10
         broken.write_text('broken')
         changes = {path: 'Connect the pair.' for path in (manifest.name, 'solution/one/input', 'solution/two/input')}
         runs = self.base / 'runs'
+        report = self.review_file(self.base)
 
         def submit(*flags):
             env['MULTICA_AGENT_ID'] = child['assignee_id']
@@ -90,7 +91,7 @@ test "$BENCH_DEBUG" = 1 && grep -qx ready "$1/input" || exit 10
             self.call('git', 'commit', *flags, '-m', child['title'], cwd=tree)
             self.call(*run, 'submit', '--summary', 'Connect', '--changes', json.dumps(changes), cwd=tree, env=env)
             env['MULTICA_AGENT_ID'] = config_ref(main)['installed_reviewer_id']
-            return (*run, 'approve', '--finding', self.review_report(env, skill))
+            return (*run, 'approve', '--finding', 'Verified.', '--report', report)
 
         failure = json.loads(self.call(*submit(), cwd=tree, env=env, ok=False).stdout)
         self.assertIn('row 2 needs exactly benchmark and solution', failure['error']['message'])

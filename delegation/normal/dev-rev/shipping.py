@@ -1,9 +1,9 @@
 """Verify and publish approved work from the prepared worktree."""
-from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 from tempfile import TemporaryDirectory
 from time import sleep
@@ -14,37 +14,42 @@ from sop import Branch, Option, Parameter, State, Workflow
 
 FINAL_DONE = 'directly and silently end this turn'
 COMPLETION_EDGES = (('merge_result', 'done'), ('done', 'amend'), ('amend', 'amending'), ('amending', 'push'))
+REVIEW_HTML = 'review.html'
 
 
-class ReviewPage(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.links = set()
-
-    def handle_starttag(self, tag, attrs):
-        if tag == 'a' and (href := dict(attrs).get('href')):
-            self.links.add(href)
-
-
-def require_review_html(context, text, target):
-    links = set(re.findall(r'\[[^]\n]*\]\(([^)\s]+)\)', text))
-    links.update(re.findall(r'(?:^|\s|<)(https?://[^\s<>]+)', text))
-    for row in context['issue'].get('attachments') or []:
-        name = row.get('filename', '').lower()
-        if (row.get('issue_id') != context['issue_id'] or row.get('uploader_type') != 'agent'
-                or row.get('uploader_id') != context['binding']['reviewer_id']
-                or row.get('content_type', '').split(';')[0].lower() != 'text/html'
-                or not name.endswith(('.html', '.htm')) or name.endswith('-state.html')
-                or not links.intersection(row.get(key) for key in ('markdown_url', 'url', 'download_url'))):
-            continue
-        with TemporaryDirectory() as directory:
-            file = json.loads(run('multica', 'attachment', 'download', row['id'], '--output-dir', directory))
-            page = ReviewPage()
-            page.feed(Path(file['path']).read_text(encoding='utf-8'))
-            page.close()
-        if target in page.links:
-            return
-    raise ValueError(f'Link the assigned Reviewer’s HTML report attached to this issue. The page must link to {target}.')
+def publish_review_html(context, path):
+    """Publish the reviewer's local HTML report as one replaced issue attachment."""
+    source = Path(path).expanduser()
+    if not source.is_file():
+        raise ValueError(f'Review report is not a local HTML file: {path}')
+    with TemporaryDirectory(prefix='.featssship-', dir=Path.cwd()) as directory:
+        try:
+            shutil.copyfile(source, Path(directory) / REVIEW_HTML)
+        except OSError as error:
+            raise ValueError(f'Cannot read the local HTML report {source}: {error}') from error
+        output = run('multica', 'attachment', 'upload', REVIEW_HTML, '--issue', context['issue_id'],
+                     '--replace', '--output', 'json', cwd=directory)
+    try:
+        row = json.loads(output)
+    except json.JSONDecodeError as error:
+        raise ValueError('Reviewer HTML publication returned invalid JSON.') from error
+    if (not isinstance(row, dict)
+            or not row.get('id') or not row.get('markdown_url')
+            or row.get('issue_id') != context['issue_id']
+            or row.get('filename') != REVIEW_HTML
+            or row.get('uploader_type') != 'agent'
+            or row.get('uploader_id') != context['binding']['reviewer_id']
+            or not isinstance(row.get('artifact_revision'), int) or row['artifact_revision'] < 1):
+        raise ValueError('Reviewer HTML publication did not return the expected replaced issue attachment.')
+    report = {'id': row['id'], 'url': row['markdown_url'], 'revision': row['artifact_revision']}
+    previous = context['state'].get('review_report')
+    if previous:
+        if (report['id'], report['url']) != (previous.get('id'), previous.get('url')):
+            raise ValueError('Replacing the reviewer HTML changed its attachment ID or URL.')
+        if report['revision'] <= previous.get('revision', 0):
+            raise ValueError('Replacing the reviewer HTML did not advance its artifact revision.')
+    context['state']['review_report'] = report
+    return report
 
 
 def approval_options(approve_name, approve, respond, *, approve_params=()):

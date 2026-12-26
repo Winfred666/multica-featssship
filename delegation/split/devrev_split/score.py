@@ -10,9 +10,11 @@ REWORK_GUIDANCE = 'Use rework --finding with a public reason for an invalid form
 REVIEW_GUIDANCE = (
     'outer_decide already authorized scoring. Inspect the pinned solution without editing it. Run measure. '
     f'{RESCUE} {REWORK_GUIDANCE} Keep private inputs, logs and results protected. '
-    'After a pass, attach your HTML report here linking to the pinned submission. Link the report in --review.')
+    'After a pass, write your self-contained HTML report to a local file for submit --report.')
 REPORT_GUIDANCE = (
-    'Before submit, attach your self-contained HTML report to this issue linking to the pinned submission by its full permalink. '
+    'Before submit, write your self-contained HTML report to a local file and pass its path with --report. '
+    'The SoP uploads it as review.html and replaces the prior report on every report round; do not upload or link it manually. '
+    'Include the pinned submission permalink in the report. '
     'Write the page directly or use `multica sop run one-page-report` if available in SiYuan or the skill hub. '
     'Lead with the conclusion, show visual evidence of '
     'the measured baseline-to-candidate comparison and material tradeoff, then explain the Developer route.\n'
@@ -20,9 +22,8 @@ REPORT_GUIDANCE = (
     'strongest measured baseline-to-candidate comparison and material tradeoff; then the Developer route copied '
     'verbatim with traceable links. Do not dump raw score JSON, repeated branch/worktree identifiers or internal '
     'protocol records into the delivery prose.\n'
-    'Use the protected comparison to answer the questions. In --review, submit only the Reviewer paragraph '
-    'with an inline link to the attachment. Keep private inputs and logs out of both the page and the review. '
-    'The SoP appends the linked Developer route.')
+    'Use the protected comparison to answer the questions. In --review, submit only the Reviewer paragraph. '
+    'Keep private inputs and logs out of both the page and the review. The SoP appends the linked Developer route.')
 
 
 def needs_heal(state):

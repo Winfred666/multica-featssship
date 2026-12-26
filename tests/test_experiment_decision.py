@@ -221,18 +221,31 @@ sys.exit(int(urlopen(request).read()))
         self.candidate(score)
         self.step('measure')
         review = f'Variant improved from 4 to {score} at higher cost.'
+        report_path = self.ws.review_file(self.ws.base, f'<!doctype html><html><body>Measured score {score}.</body></html>',
+                                          name=f'review-{score}.html')
         if previous:
             before = self.ws.db()['comments']
-            pin = self.saved()['submission'].split('/issues/')[1]
-            for prefix in ('./', 'https://elsewhere.invalid/fixture/issues/', 'https://app.fixture.invalid/other/issues/'):
-                link = self.ws.review_report(self.env, SKILL, prefix + pin)
-                self.assertEqual(self.step('submit', '--review', review + ' ' + link, ok=False)['status'], 'report')
-            self.assertEqual(self.step('submit', '--review', review + ' ' + previous, ok=False)['status'], 'report')
+            missing = self.step('submit', '--review', review, '--report', str(self.ws.base / 'missing.html'), ok=False)
+            self.assertEqual(missing['status'], 'report')
+            failed = self.step('submit', '--review', review, '--report', report_path,
+                               actor=dict(self.env, FEATSSSHIP_FAIL_UPLOAD='1'), ok=False)
+            self.assertEqual(failed['status'], 'report')
+            self.assertIn('attachment publication', failed['error']['message'])
             self.assertEqual(self.ws.db()['comments'], before)
-        self.report_link = self.ws.review_report(self.env, SKILL)
-        review += ' ' + self.report_link
-        self.assertEqual(self.step('submit', '--review', review)['status'], 'manual_approve')
+        self.assertEqual(self.step('submit', '--review', review, '--report', report_path)['status'], 'manual_approve')
         state, db = self.saved(), self.ws.db()
+        uploads = [call for call in db['calls'] if call[:3] == ['attachment', 'upload', 'review.html']]
+        self.assertEqual(uploads[-1][3:], ['--issue', self.issue, '--replace', '--output', 'json'])
+        report = state['review_report']
+        attachment = db['attachments'][report['id']]
+        self.assertEqual((attachment['filename'], attachment['data']),
+                         ('review.html', Path(report_path).read_text()))
+        if previous:
+            self.assertEqual((report['id'], report['url']), (previous['id'], previous['url']))
+            self.assertEqual(report['revision'], previous['revision'] + 1)
+        else:
+            self.assertEqual(report['revision'], 1)
+        self.report_link = report
         self.assert_pair('in_review')
         question = state['questionnaire']
         rows = {row['id']: row for row in db['comments']}
