@@ -2,14 +2,13 @@
 import json
 from pathlib import Path
 import shlex
-import shutil
 
 from featssship import (DELEGATION_KEY, bind_direction, check_repo, cli, config_ref, docs_work, entry_command,
                        git, has_manual, index_worktree, link_config, read_config)
 from github_issue import issue_link
 from experiment import dispatch_experiment, validate_experiment
 from environment import prepare_environment
-from project_python import main_root, python, uses_python
+from project_python import link_feature, main_root, python, uses_python
 from thread import deliver_handoff as artifacts, require_member_answer
 from batch import (batch_children, batch_config, configured, dispatch_lock, hotpatch_filename, lock_main, outer_owner,
                    outer_view, publish, reference, refresh, request_changes, view, DRAFT_PROMPT, OUTER_PROMPT, REPLY_GUIDANCE)
@@ -190,10 +189,7 @@ def dispatch_item(child, request):
     if not interpreter and uses_python(repo, request):
         interpreter = python(repo)
     index_worktree(worktree)
-    skill = Path('.agents/skills/multica-featssship-develop-review')
-    if not (worktree / skill).exists():
-        shutil.copytree(repo / skill, worktree / skill,
-                        ignore=shutil.ignore_patterns('.state', '__pycache__', '.errors'))
+    link_feature(repo / '.agents/skills/multica-featssship-develop-review', worktree)
     if not metadata.get('git_remote_branch'):
         reserve_branch(child, worktree, branch, base)
     commit = shlex.join(['git', 'commit', '-m', title])

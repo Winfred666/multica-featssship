@@ -152,6 +152,52 @@ class NextStageTests(WorkflowFixture):
             self.assertEqual(read_config(new)['directions'], settings['directions'])
             self.assertFalse(read_config(new)['manual'])
 
+    def test_update_resumes_reviewer_after_conflict_decision(self):
+        main, _, _, env, child = self.manual_child()
+        tree = self.repo / '.git/featsship' / child['id']
+        skill = tree / '.agents/skills' / DEV
+        reviewer = config_ref(main)['installed_reviewer_id']
+
+        def step(*args):
+            return json.loads(self.call(MULTICA, 'sop', 'run', DEV, *args, cwd=tree, env=env).stdout)
+
+        step()
+        message = tree / 'message.txt'
+        message.write_text('incoming\n')
+        self.git(tree, 'commit', '-am', child['title'])
+        (self.repo / 'message.txt').write_text('upstream\n')
+        self.commit('Change main')
+        self.git(self.repo, 'push', 'origin', 'main')
+        step('submit', '--summary', 'Repair', '--changes', '{"message.txt":"Repair"}')
+        env['MULTICA_AGENT_ID'] = reviewer
+        self.assertIn('Rebase conflict in message.txt', step()['instruction'])
+        table = '| File | Upstream | Incoming |\n| --- | --- | --- |\n| message.txt | upstream | incoming |'
+        step('report_conflict', '--comparison', table)
+        self.assertTrue(any(table in c['content'] for c in self.db()['comments'] if c['issue_id'] == main['id']))
+        command, actor = self.batch_callback(DEV, env, 'custom_resolution', steer='Keep both lines.')
+        parent = config_ref(self.db()['issues'][child['id']], 'sop.' + DEV)['reply_parent']
+        conflict = message.read_text()
+        (skill / 'config.json').write_text('{"DEBUG":false}')
+        for name, old in [('controller.py', 'from thread import wake_callback'), ('thread.py', 'def wake_callback(): pass')]:
+            (skill / name).unlink()
+            (skill / name).write_text(old)
+        self.assertNotIn('Update stopped', self.installer('update')['instruction'])
+        self.assertEqual((skill / 'config.json').read_text(), '{"DEBUG":false}')
+        self.assertEqual(message.read_text(), conflict)
+
+        self.call(*command, cwd=tree, env=actor)
+        db = self.db()
+        wake, = db['wakeups'].values()
+        self.assertEqual((wake['agent_id'], wake['parent'], wake['mode']), (reviewer, parent, 'once'))
+        self.assertIn(f'Resume integration_error in {tree} with `multica sop run {DEV}`', wake['instruction'])
+        self.assertEqual(sum('mention://agent/' + reviewer in c['content'] for c in db['comments']
+                             if c['issue_id'] == child['id']), 1)
+        resumed = step()
+        self.assertEqual(resumed['status'], 'integration_error')
+        self.assertIn('Keep both lines.', resumed['instruction'])
+        self.assertIn(table, resumed['instruction'])
+        self.assertNotIn('git rebase --abort', resumed['instruction'])
+
     def test_update_keeps_docs_experiment_as_the_default(self):
         self.check_docs_collision('exp')
 

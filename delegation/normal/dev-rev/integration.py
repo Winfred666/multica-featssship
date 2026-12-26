@@ -1,11 +1,11 @@
 """Review, integrate or amend a normal feature."""
 import json
 import os
-import shutil
 from pathlib import Path
 
 from exp_layout import check_pairs
 from featssship import check_feature_diff, check_repo, cli, git, has_manual, test
+from project_python import link_feature
 from shipping import (FINAL_DONE, advance_parent, amended_commit, feature_repo, finish,
                       integrate_approved, reopen, replay_tree, require_replay, require_review_html, retained_rebase, shared_repo,
                       verify_approved_revision)
@@ -48,9 +48,16 @@ def handoff(context, role, message):
                            message + f'\n\nSubmitted revision: {state["feature"]}\n\n{state["diff"]}')
 
 
+def recovery_detail(state):
+    detail = state['integration_error']
+    if 'git rebase --continue' in detail and (paths := git('.', 'diff', '--name-only', '--diff-filter=U')):
+        return state.get('conflict_comparison') or 'Rebase conflict in ' + ', '.join(paths.splitlines())
+    return detail
+
+
 def wake_recovery(context):
     return {'phase': 'integration_error',
-            **handoff_on_save(context, context['binding']['reviewer_id'], context['state']['integration_error'])}
+            **handoff_on_save(context, context['binding']['reviewer_id'], recovery_detail(context['state']))}
 
 
 def manual_required(context):
@@ -219,10 +226,7 @@ def merge_approved(args, context):
 
 def amend(args, context):
     repo = reopen(context, context['issue_id'])
-    skill = context['sop_dir']
-    target = repo / '.agents/skills' / skill.name
-    if not target.exists():
-        shutil.copytree(skill, target, ignore=shutil.ignore_patterns('.state', '__pycache__', '.errors'))
+    link_feature(context['sop_dir'], repo)
     os.chdir(repo)
     cli('issue', 'status', context['issue_id'], 'in_progress')
     return handoff_on_save(context, context['binding']['developer_id'], 'Amend the delivered feature: ' + args.finding)

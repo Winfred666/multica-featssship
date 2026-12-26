@@ -4,7 +4,7 @@ from pathlib import Path
 import re
 
 from featssship import check_repo, check_subject, cli, feature_config, git, test
-from integration import amend, diff_report, feature_link, handoff, merge_approved, push, verdict, wake_recovery
+from integration import amend, diff_report, feature_link, handoff, merge_approved, push, recovery_detail, verdict, wake_recovery
 from shipping import (COMPLETION_EDGES, FINAL_DONE, approval_options, completion_nodes, parent_worktrees, retained_rebase,
                       shared_repo)
 from thread import deliver_handoff, handoff_on_save, post, reply_parent
@@ -21,10 +21,8 @@ REVIEW_PROMPT = (
     'then compare the adopted solution with plausible alternatives in a textual code-route table. '
     'Cite a mainstream reference and explain why the chosen route is the cleanest viable approach.')
 
-INTEGRATION_PROMPT = ('Reviewer, preserve interrupted Git operations, main edits and stashes. '
-                      'Repair within your authority without editing tracked code or bypassing checks, then run environment_repaired. '
-                      'Clean rebases retain approval. Use rework for source changes requiring fresh review and approval. '
-                      'Use report_conflict only if upstream and incoming intent are ambiguous.')
+INTEGRATION_PROMPT = ('Reviewer, preserve Git state, main edits and stashes. Use rework for tracked changes. '
+                      'After repairs, run environment_repaired. Clean rebases retain approval.')
 
 
 def owner(role):
@@ -34,7 +32,7 @@ def owner(role):
 def outer_owner(context):
     binding = context['binding']
     return {'issue_id': binding['main_issue_id'], 'thread': binding['dispatch_thread'],
-            'id': None, 'content': ('Resolve upstream versus incoming feature intent.' if context['phase'] == 'conflict_decide'
+            'id': None, 'content': (conflict_view(context)['instruction'] if context['phase'] == 'conflict_decide'
                                   else 'Review passed. Approve integration or return corrections to Developer.')}
 
 
@@ -45,10 +43,9 @@ def review_view(context):
 
 
 def integration_view(context):
-    stage = ('Main publication and feature checks must succeed before review. Retry preparation, not approval.\n\n'
-             if context['state'].get('submission') else '')
-    return {'instruction': stage + INTEGRATION_PROMPT + '\n\n' + context['state']['integration_error'] +
-            '\n\n' + context['state'].get('conflict_decision', '')}
+    state = context['state']
+    parts = INTEGRATION_PROMPT, recovery_detail(state), state.get('conflict_decision')
+    return {'instruction': '\n\n'.join(filter(None, parts))}
 
 
 def artifacts(context):
@@ -60,25 +57,20 @@ def artifacts(context):
 
 def report_conflict(args, context):
     context['state']['conflict_comparison'] = args.comparison
-    return {'this_round_reply_guidance': 'Explain upstream versus incoming with one minimal visual in the MAIN dispatch thread. '
-            'Use the actual feature descriptions and conflicting files; do not infer newer intent from timestamps. '
-            'The native questionnaire forwards the decision to MAIN. End this turn without choosing for outer.'}
+    return {'this_round_reply_guidance': 'End this turn silently.'}
 
 
 def conflict_view(context):
-    return {'instruction': 'Which feature should survive? Upstream = main; incoming = this feature. '
-            'Custom supplies resolution instructions to Reviewer.\n\n' + context['state']['conflict_comparison']}
+    return {'instruction': 'Which change should we keep?\n\n' + context['state']['conflict_comparison']}
 
 
 def choose_conflict(args, context):
-    decision = {'use_upstream': 'Keep upstream main in the reported conflict.',
-                'use_incoming': 'Keep the incoming feature in the reported conflict.',
+    decision = {'use_upstream': 'Keep upstream (main).',
+                'use_incoming': 'Keep incoming (feature).',
                 'custom_resolution': getattr(args, 'steer', '')}[args.event]
-    context['state']['conflict_decision'] = 'Outer conflict decision: ' + decision
-    return handoff_on_save(context, context['binding']['reviewer_id'],
-                           decision + ' Resolve only the reported conflict, preserve Git state and run required checks. '
-                           'Do not treat this content decision as approval of unrelated edits or alter approval checkpoints. '
-                           'If the resolved revision needs fresh review, use the existing rework/submission path.')
+    state = context['state']
+    state['conflict_decision'] = 'Conflict decision: ' + decision
+    return handoff_on_save(context, context['binding']['reviewer_id'], state['conflict_decision'])
 
 
 def observed(context):
@@ -258,8 +250,8 @@ workflow = Workflow(
     Option('environment_repaired', prompt='Reviewer recovery completed: retry publication with required checks.', action=recover,
            params=(Parameter('--main-subject', 'Semantic subject for pending main product changes', required=False),
                    Parameter('--previous-main', 'Explicit parent boundary to replace a verified history-wide replay', required=False))),
-    Option('report_conflict', prompt='Cannot determine newer intent: ask MAIN.', action=report_conflict,
-           params=(Parameter('--comparison', 'Minimal visual comparing actual upstream/incoming features and conflicted files'),)),
+    Option('report_conflict', prompt='If intent is unclear, ask MAIN with one table: File | Upstream (main) | Incoming (feature).',
+           action=report_conflict, params=(Parameter('--comparison', 'Conflict table'),)),
     Option('use_upstream', prompt='Keep upstream', action=choose_conflict),
     Option('use_incoming', prompt='Keep incoming', action=choose_conflict),
     Option('custom_resolution', prompt='Custom resolution', action=choose_conflict,

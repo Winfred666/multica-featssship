@@ -9,9 +9,10 @@ import exp_layout
 from featssship import (ROLE_IDS, active_pair, attachment, check_active, check_repo, cli, config_ref, exclude_local,
                         feature_branch, git, link_config, read_config, repo_root, run, with_docs)
 from guardrails import equip, preflight
-from project_python import check_python, runtime
+from project_python import check_python, link_feature, runtime
 from packages import build, skill_name
 from role_tools import provision, runtime_path
+from uninstall import worktrees
 
 DUTIES = {'delegator': 'Draft and delegate features with the repository-local featssship skill and receive results. For human-approved experiments, run the MAIN integration handoff on the existing pair.',
           'developer': 'Own only development: implement, test, correct and submit via the selected repository-local workflow. In experiments, answer the addressed development questionnaire when finished; do not run the Reviewer SoP.',
@@ -304,6 +305,11 @@ def deploy(config, issue, root, *, installer=None):
             cli('issue', 'update', root['id'], '--description-stdin', '--no-start',
                 input=hooks.main_description(root.get('description'), config))
     exp_layout.layout(repo, config, create=True)
+    if installer:
+        feature = Path('.agents/skills') / workflows['feature'][0]
+        for tree in worktrees(repo):
+            if tree.parent == repo / '.git/featsship' and (tree / feature / 'SKILL.md').is_file():
+                link_feature(repo / feature, tree)
     return shlex.join(['multica', 'sop', 'run', command_name])
 
 

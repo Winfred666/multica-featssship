@@ -1,6 +1,7 @@
 """Select and verify project Python environments for MAIN and its worktrees."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -10,6 +11,18 @@ def main_root(worktree=None):
     package = Path(__file__).resolve().parent
     root = worktree or (package if package.parent.name == 'skills' else Path.cwd())
     return Path(git(root, 'worktree', 'list', '--porcelain', '-z').split('\0', 1)[0].removeprefix('worktree '))
+
+
+def link_feature(skill, worktree):
+    """Share the installed DEV runtime while keeping each child's settings local."""
+    target = worktree / '.agents/skills' / skill.name
+    if not target.exists():
+        shutil.copytree(skill, target, ignore=shutil.ignore_patterns('*.py', '.state', '__pycache__', '.errors'))
+    for script in skill.glob('*.py'):
+        link = target / script.name
+        if link.resolve() != script:
+            link.unlink(missing_ok=True)
+            link.symlink_to(script)
 
 
 def python(repo):
