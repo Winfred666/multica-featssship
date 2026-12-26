@@ -39,13 +39,22 @@ class PackagedApprovalTests(WorkflowFixture):
         self.call('git', 'push', 'origin', 'main')
         upstream = git(self.remote, 'rev-parse', 'main')
         env['MULTICA_AGENT_ID'] = config_ref(main)['installed_reviewer_id']
-        invalid = self.review_report(env, skill, f'https://elsewhere.invalid/commit/{approved}')
         text = self.base / 'plain.html'
         text.write_text('Reviewed.')
-        for path in ('missing.html', str(text), invalid):
+        for path in self.incomplete_reports(env, skill):
+            self.assertEqual(step('approve', '--report', path, ok=False)['status'], 'review')
+        tracked = self.repo / 'results' / 'report.html'
+        tracked.parent.mkdir()
+        tracked.write_text(Path(self.review_report(env, skill)).read_text())
+        self.call('git', 'add', 'results/report.html')
+        for path in ('missing.html', str(text), str(tracked)):
             failed = step('approve', '--report', path, ok=False)
             self.assertEqual(failed['status'], 'review')
             self.assertIn('HTML', failed['error']['message'])
+        self.call('git', 'restore', '--staged', 'results/report.html')
+        tracked.unlink()
+        invalid = self.review_report(env, skill, f'https://elsewhere.invalid/commit/{approved}')
+        self.assertIn('link', step('approve', '--report', invalid, ok=False)['error']['message'])
         self.assertFalse(any(row['filename'] == 'review.html' for row in self.db()['attachments'].values()))
         report = self.review_report(env, skill)
         with patch.dict(env, FEATSSSHIP_FAIL_REPORT='1'):

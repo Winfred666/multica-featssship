@@ -270,15 +270,31 @@ else:
     def db(self):
         return json.loads(self.db_path.read_text())
 
-    def review_report(self, env, skill, target=None):
+    def report_path(self, issue):
+        return self.repo / '.multica/featssship/results' / issue / 'review.html'
+
+    def review_report(self, env, skill, target=None, *, style='',
+                      visual='<figure><table><tr><th>Checks</th><td>Passed</td></tr></table></figure>'):
         state = config_ref(self.db()['issues'][env['MULTICA_ISSUE_ID']], 'sop.' + skill)
         target = target or state.get('submission') or state['feature'].rsplit('](', 1)[1][:-1]
-        report = self.base / 'findings.html'
-        report.write_text(f'<!doctype html><html><p>Verified <a href="{target}">submission</a>.</p></html>')
+        report = self.report_path(env['MULTICA_ISSUE_ID'])
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text(f'<!doctype html><html>{style}<body><a href="{target}">submission</a>'
+                          f'<section><p>Verified.</p>{visual}</section></body></html>')
         return str(report)
 
+    def incomplete_reports(self, env, skill):
+        yield self.review_report(env, skill, style='<style>section { display:none }</style>')
+        for visual in ('<figure></figure>', '', '<img src="plot.png">', '<figure><table></table></figure>',
+                       '<table><tr><td>  </td></tr></table>', '<svg></svg>', '<video></video>', '<canvas></canvas>'):
+            yield self.review_report(env, skill, visual=visual)
+
     def stale_reports(self, env, skill, submission):
-        yield str(self.base / 'findings.html')
+        report = self.report_path(env['MULTICA_ISSUE_ID'])
+        yield str(report)
+        alternate = report.with_name('new.html')
+        alternate.write_text(Path(self.review_report(env, skill)).read_text())
+        yield str(alternate)
         pin = submission.split('/issues/')[1]
         for prefix in ('./', 'https://elsewhere.invalid/fixture/issues/', 'https://app.fixture.invalid/other/issues/'):
             yield self.review_report(env, skill, prefix + pin)
@@ -286,7 +302,7 @@ else:
     def published_report(self, issue, previous=None):
         report, = [row for row in self.db()['attachments'].values()
                    if row.get('issue_id') == issue and row['filename'] == 'review.html']
-        self.assertEqual(report['data'], (self.base / 'findings.html').read_text())
+        self.assertEqual(report['data'], self.report_path(issue).read_text())
         if previous:
             self.assertEqual((report['id'], report['markdown_url']), (previous['id'], previous['markdown_url']))
             self.assertGreater(report['artifact_revision'], previous['artifact_revision'])

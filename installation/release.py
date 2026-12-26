@@ -76,8 +76,10 @@ def check_development(workflow, context, repo, remote):
     if git(remote, 'show', 'main:pending') != 'product edit' or git(repo, 'rev-parse', commit + '^') != base:
         raise ValueError('Submission must publish MAIN and rebase the feature.')
     context['phase'] = 'review'
-    report = repo.parent / 'review.html'
-    report.write_text(f'<html><a href="{remote.with_suffix("")}/commit/{commit}">Reviewed change</a></html>')
+    report = repo.parent / 'results' / 'review.html'
+    report.parent.mkdir()
+    report.write_text(f'<html><body><a href="{remote.with_suffix("")}/commit/{commit}">Change</a>'
+                      '<p>Approved after retry.</p><svg><text y="20">Checks failed → passed</text></svg></body></html>')
 
     def approve():
         with patch('common.upload_issue_file', return_value=dict(id='report', issue_id=context['issue_id'],

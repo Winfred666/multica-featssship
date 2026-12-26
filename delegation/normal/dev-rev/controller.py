@@ -6,14 +6,16 @@ import re
 from featssship import check_repo, check_subject, cli, feature_config, git, test
 from integration import amend, diff_report, feature_link, handoff, merge_approved, push, recovery_detail, verdict, wake_recovery
 from shipping import (COMPLETION_EDGES, FINAL_DONE, REPORT_GUIDANCE, approval_options, completion_nodes,
-                      parent_worktrees, retained_rebase, shared_repo)
+                      parent_worktrees, report_location, retained_rebase, shared_repo)
 from thread import deliver_handoff, handoff_on_save, post, reply_parent
 from sop import Branch, Completed, Option, Parameter, State, Workflow
 
 REVIEW_PROMPT = (
     'Reviewer: inspect the submitted diff in this issue\'s shared folder and branch without source edits or tests. '
     'The SoP checks declared EXP pairs with BENCH_DEBUG=1 before approval and after a wait or replay. '
-    'Approve or return corrections. ' + REPORT_GUIDANCE)
+    'Approve or return corrections. ' + REPORT_GUIDANCE +
+    ' Compare the chosen route with alternatives in a table. Cite a mainstream reference and explain why '
+    'the chosen route is the cleanest viable option.')
 
 INTEGRATION_PROMPT = ('Reviewer, preserve Git state, main edits and stashes. Use rework for tracked changes. '
                       'After repairs, run environment_repaired. Clean rebases retain approval.')
@@ -36,6 +38,7 @@ def outer_owner(context):
 
 def review_view(context):
     return {'instruction': REVIEW_PROMPT +
+            '\n' + report_location(context) +
             '\nSubmitted commit: ' + context['state']['feature'] +
             '\nPrerequisites: ' + json.dumps(context['binding'].get('prerequisites', [])) + '\n\nReview questions:\n' + '\n'.join(f'Q{i}: {q}' for i, q in enumerate(context['binding']['questions'], 1))}
 

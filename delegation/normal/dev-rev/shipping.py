@@ -1,5 +1,4 @@
 """Verify and publish approved work from the prepared worktree."""
-from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
@@ -7,42 +6,36 @@ import sys
 
 from exp_layout import check_pairs
 from featssship import bind_direction, check_repo, clean, cli, comment, git, retry_network, run
+from review_html import read_report
 from sop import Branch, Option, Parameter, State, Workflow
 
-REPORT_GUIDANCE = ('Answer the questions with a verdict and visual evidence in one self-contained HTML page outside Git. '
-                   'Link the exact submission URL shown. On later rounds, edit only what changed in the same file. '
-                   'Pass --report PATH. The SoP publishes review.html automatically.')
+REPORT_GUIDANCE = (
+    'Before manual review, save one complete, intuitive, self-contained HTML report in an untracked local results folder. '
+    'Lead with the conclusion or achievement, then show embedded visual evidence, then explain the route. '
+    'Link the exact submission URL and answer every question. Show all work honestly, including checks, failures, '
+    'corrections and limitations. Never hide details or redact content. On rework, update the same file and preserve its history. '
+    'Check offline and pass --report PATH for visual review. The SoP publishes review.html.')
 FINAL_DONE = 'directly and silently end this turn'
 COMPLETION_EDGES = (('merge_result', 'done'), ('done', 'amend'), ('amend', 'amending'), ('amending', 'push'))
 
 
-class ReviewPage(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.links = set()
-
-    def handle_starttag(self, tag, attrs):
-        if tag == 'a' and (href := dict(attrs).get('href')):
-            self.links.add(href)
+def report_location(context):
+    if previous := context['state'].get('report_path'):
+        return 'Update the existing report at ' + previous
+    return f"For example, use .multica/featssship/results/{context['issue_id']}/review.html"
 
 
 def require_review_html(context, path, target):
     from common import upload_issue_file
 
-    report = Path(path)
-    if not report.is_file() or report.suffix.lower() not in ('.html', '.htm') or report.name.endswith('-state.html'):
-        raise ValueError('Supply a local HTML review report with --report PATH.')
-    content = report.read_text(encoding='utf-8')
-    page = ReviewPage()
-    page.feed(content)
-    page.close()
-    if target not in page.links:
-        raise ValueError(f'The HTML report must link to {target}.')
+    report = Path(path).expanduser().resolve()
+    content = read_report(report, target, context['state'].get('report_path'))
     ref = dict(issue_id=context['issue_id'], filename='review.html')
     row = retry_network(upload_issue_file, ref, content, '--replace')
     if (not row.get('id') or not row.get('artifact_revision')
             or row.get('issue_id') != ref['issue_id'] or row.get('uploader_id') != context['binding']['reviewer_id']):
         raise ValueError('Multica did not confirm publication of the Reviewer’s HTML report.')
+    context['state']['report_path'] = str(report)
     return row['id']
 
 

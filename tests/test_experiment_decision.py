@@ -325,6 +325,9 @@ class ExperimentDecisionTests(ExperimentFixture):
         self.assertEqual(self.saved()['commit'], commit)
         self.assertEqual(self.saved()['failure_count'], 0)
         self.assertEqual(self.measurements, ['1', '2', '3', '4', '3', '3', '8'])
+        for path in self.ws.incomplete_reports(self.env, SKILL):
+            self.assertEqual(self.step('submit', '--report', path, ok=False)['status'], 'report')
+        self.assertFalse(any(row['filename'] == 'review.html' for row in self.ws.db()['attachments'].values()))
         with patch.dict(self.env, FEATSSSHIP_FAIL_REPORT='1'):
             failed = self.step('submit', '--report', self.ws.review_report(self.env, SKILL), ok=False)
             self.assertEqual(failed['status'], 'report')
