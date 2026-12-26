@@ -67,6 +67,7 @@ def validate(config):
     if not isinstance(config.get('directions'), list) or not config['directions']:
         raise ValueError('Configure at least one direction.')
     config['directions'] = with_docs(config['directions'])
+    exp_layout.defaults(config)
     names = set()
     for direction in config['directions']:
         required(direction, 'name')
@@ -287,7 +288,6 @@ def deploy(config, issue, root, *, installer=None):
         raise ValueError('The selected root and project must belong to the target workspace/project.')
     if root.get('assignee_type') != 'agent':
         raise ValueError('The MAIN root must be assigned to a MAIN agent.')
-    exp_layout.defaults(config)
     exclude_local(repo)
     workflows = bundles(issue['project_id'], config)
     command_name = workflows['delegation'][1]
@@ -327,6 +327,7 @@ if __name__ == '__main__':
         deploy(config, issue, main)
     else:
         updated = dict(config, directions=with_docs(config['directions']))
+        exp_layout.defaults(updated)
         previous = config_ref(main) if updated != config else None
         if previous:
             ref = dict(issue_id=issue['id'], filename=previous['filename'])
@@ -335,7 +336,7 @@ if __name__ == '__main__':
                 direction.setdefault('branch_prefix', 'feat/' + direction['name'])
             if attachment(ref, issue)['id'] != previous['attachment_id'] or current != config:
                 command = shlex.join(['multica', 'sop', 'run', skill_name('installation'), 'update', '--issue', issue['id']])
-                sys.exit('The installed controller would overwrite the docs migration. From the merged featssship '
+                sys.exit('The installed controller would overwrite the settings migration. From the merged featssship '
                          f'source root, run `MULTICA_SOP_SKILL_ROOTS="$PWD" {command}` with the same patch.')
         installer = build('installation', repo / '.agents/skills' / skill_name('installation'), settings=config)
         deploy(dict(updated), issue, main, installer=installer)

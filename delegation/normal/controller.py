@@ -18,11 +18,11 @@ from wrapper import delete_state, save_state
 SOP_DISPLAY_NAME = 'multica-featssship-delegation'
 
 
-def validate_requests(batch, installed, state):
-    directions = {direction['name'] for direction in installed['directions']}
+def validate_requests(batch, context, state):
+    directions = {direction['name'] for direction in context['installed']['directions']}
     for index, request in enumerate(batch):
         if request['type'] == 'exp':
-            request['git_base_commit'] = validate_experiment(request, state.setdefault('exp_bases', {}), dispatch=True)
+            request['git_base_commit'] = validate_experiment(request, state.setdefault('exp_bases', {}), context['main'], dispatch=True)
         missing = [key for key in ('name', 'request', 'direction', 'scope') if not (request.get(key) or '').strip()]
         if missing or request['direction'] not in directions:
             raise ValueError('issues[' + str(index) + '] needs an installed direction and: ' + ', '.join(missing))
@@ -51,7 +51,7 @@ def hotpatch(args, context):
             raise ValueError('Retry this hotpatch unchanged or use a new request thread.')
         config = original
     else:
-        validate_requests(config['resolved'], context['installed'], {})
+        validate_requests(config['resolved'], context, {})
         row = publish(context, hotpatch_filename(thread), config)
     context['attachment'] = row
     dispatch_requests(context, config['resolved'])
@@ -65,7 +65,7 @@ def dispatch(args, context):
     ```"""
     require_member_answer(context, context['initial'])
     batch = context['config']['resolved']
-    validate_requests(batch, context['installed'], context['batch_state'])
+    validate_requests(batch, context, context['batch_state'])
     dispatch_requests(context, batch)
 
 

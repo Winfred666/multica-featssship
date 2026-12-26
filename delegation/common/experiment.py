@@ -6,7 +6,7 @@ from project_python import main_root
 from featssship import check_repo, cli, comment, git
 
 
-def validate_experiment(request, bases, *, dispatch=False):
+def validate_experiment(request, bases, main, *, dispatch=False):
     repo = main_root()
     check_repo(repo, request)
     branch = request['parent_branch']
@@ -15,7 +15,7 @@ def validate_experiment(request, bases, *, dispatch=False):
         git(repo, 'fetch', '--no-recurse-submodules', '--no-write-fetch-head', 'origin', '+refs/heads/' + branch + ':' + parent)
         bases[branch] = git(repo, 'rev-parse', parent + '^{commit}')
     base = bases[branch]
-    pair = select_pair(repo, base, request['experiment'])
+    pair = select_pair(repo, base, request['experiment'], main)
     if dispatch:
         run_pair(repo, base, pair, request['scope'])
     return base

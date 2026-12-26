@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
 from test_workflow import WorkflowFixture
 from install import DUTIES, ROLE_DEFAULTS, agent, role_tools
 from featssship import config_ref, test as run_test
-from exp_layout import link_benchmarks
+from exp_layout import MAP, link_benchmarks
 
 
 class RoleToolsTests(unittest.TestCase):
@@ -143,7 +143,8 @@ sys.exit(0 if read_score(Path(sys.argv[1])) == Path('benchmark/data/common/score
         for folder in (scope, *others):
             (self.repo / folder).mkdir(parents=True)
             (self.repo / folder / 'score').write_text('pass')
-        self.git('add', 'benchmark', 'solution')
+        (self.repo / MAP).write_text(json.dumps([dict(benchmark=entry, solution=scope)]))
+        self.git('add', 'benchmark', 'solution', MAP)
         self.git('commit', '-m', 'Shared public fixture')
         tree = self.repo / '.git/featsship/trial'
         self.git('worktree', 'add', '-b', 'trial', tree)
@@ -181,8 +182,10 @@ Path('benchmark/results/rev/output').write_text('measured')
                 self.assertIn('No such file', self.call(*run, 'cat', root / name, cwd=tree, ok=False).stderr)
         self.git('commit', '-am', 'Fail the public fixture', cwd=tree)
         (tree / 'benchmark/untracked.py').touch()
-        code = """from score import evaluate
-import sys
+        code = """import sys
+from unittest.mock import Mock, patch
+with patch.dict(sys.modules, sop=Mock()):
+    from score import evaluate
 for commit, passed in [('HEAD^', True), ('HEAD', False)]:
     state = dict(base='HEAD^', commit=commit, worktree=sys.argv[1])
     binding = dict(scope=sys.argv[3], experiment=dict(benchmark=sys.argv[2], solution=sys.argv[3]))

@@ -111,7 +111,7 @@ def verdict(args, context):
         if context['agent_id'] != binding['reviewer_id'] or context['agent_id'] == binding['developer_id']:
             raise ValueError('Only the assigned Reviewer can approve the submitted revision.')
         require_replay(context)
-        check_pairs(Path.cwd(), state['commit'])
+        check_pairs(Path.cwd(), state['commit'], context['issue'])
         manual = manual_required(context)
         state['report_id'] = require_review_html(context, args.report, commit_url(binding, state['commit']))
         return wait_for_approval(context) if manual else {'phase': 'final_approve'}

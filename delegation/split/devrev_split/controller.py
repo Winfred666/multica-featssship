@@ -237,7 +237,7 @@ def submit(args, context):
     ```"""
     require_replay(context)
     state = context['state']
-    check_pairs(Path(state['worktree']), state['commit'])
+    check_pairs(Path(state['worktree']), state['commit'], context['issue'])
     evidence = config_ref(context['issue'], EVALUATION_KEY)
     if not evidence or not evidence.get('passed') or any(evidence[key] != state[key] for key in ('commit', 'variant', 'submission')):
         raise ValueError('Measure this candidate before reporting.')

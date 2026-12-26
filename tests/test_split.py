@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / 'installation'), str(ROOT / 'delegation/common'),
                 str(ROOT / 'delegation/split/devrev_split'), str(ROOT / 'delegation/normal/dev-rev')]
 from packages import build
+from exp_layout import MAP, layout, run_pair, select_pair
 from featssship import git, request_config
 
 
@@ -48,7 +49,17 @@ class ExperimentTests(unittest.TestCase):
         identity.start()
         self.addCleanup(identity.stop)
         git(self.repo, 'init', '-b', 'main')
-        git(self.repo, 'commit', '--allow-empty', '-m', 'baseline')
+        layout(self.repo, dict(exp_enabled=True), create=True)
+        self.pair = dict(benchmark='benchmark/scripts/rev/check', solution='solution/reference')
+        entry = self.repo / self.pair['benchmark']
+        entry.write_text('#!/bin/sh\ntest "$BENCH_DEBUG" = 1 && test -f "$1/input"\n')
+        entry.chmod(0o755)
+        solution = self.repo / self.pair['solution']
+        solution.mkdir()
+        (solution / 'input').write_text('ready')
+        (self.repo / MAP).write_text(json.dumps([self.pair]))
+        git(self.repo, 'add', MAP, solution)
+        git(self.repo, 'commit', '-m', 'baseline')
         self.base = git(self.repo, 'rev-parse', 'HEAD')
         self.actions = split_controller()
         self.actions['request'].return_value = dict(daemon_app_url='https://app.fixture.invalid', slug='fixture')
@@ -71,6 +82,31 @@ class ExperimentTests(unittest.TestCase):
         args = SimpleNamespace(summary=f'{name} uses **sampling**.  Public checks passed.', commit=None,
                                visual_attachment=None)
         return tree, args, context
+
+    @patch('exp_layout.installed_exp', return_value=True)
+    def test_exp_selection_and_report_check_the_pinned_map(self, installed):
+        tree, _, context = self.variant('mapping')
+        state = context['state']
+        manifest = tree / MAP
+        manifest.unlink()
+        for data, message in ((None, MAP), ([], 'nonempty list'), ([{}], 'needs exactly benchmark and solution')):
+            if data is not None:
+                manifest.write_text(json.dumps(data))
+            git(tree, 'add', MAP)
+            git(tree, 'commit', '-m', 'Edit map')
+            state['commit'] = git(tree, 'rev-parse', 'HEAD')
+            manifest.write_text(json.dumps([self.pair]))
+            with self.assertRaisesRegex(ValueError, message):
+                select_pair(tree, state['commit'], self.pair, context['issue'])
+            with self.assertRaisesRegex(ValueError, message):
+                run_pair(tree, self.base, self.pair, self.pair['solution'], commit=state['commit'])
+            with self.assertRaisesRegex(ValueError, message):
+                self.actions['submit'](None, context)
+        state.update(commit=self.base, variant='mapping', submission='answer', passed=True, report_id='report')
+        context['issue']['metadata'][self.actions['EVALUATION_KEY']] = state
+        manifest.write_text('[]')
+        self.assertEqual(select_pair(tree, self.base, self.pair, context['issue']), self.pair)
+        self.actions['submit'](None, context)
 
     def test_interrupted_variant_preparation(self):
         git(self.repo, 'remote', 'add', 'origin', str(self.repo))

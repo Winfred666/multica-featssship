@@ -217,7 +217,7 @@ def refresh(args, context):
     bases = {}
     for item in config['resolved']:
         if item['type'] == 'exp':
-            validate_experiment(item, bases)
+            validate_experiment(item, bases, context['main'])
     row = publish(context, Path(context['config_path']).name, config)
     context['attachment'] = row
     context['state']['attachment_id'] = row['id']

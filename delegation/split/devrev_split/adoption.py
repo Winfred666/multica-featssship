@@ -247,7 +247,7 @@ def finish(args, context):
                 hooks = prepare_hook(cwd, directory, context, approved)
                 commit = shipping.integrate_approved(cwd, context, state['base'], hooks=hooks, allow_push=module == approved)
             if not commit:
-                check_pairs(tree, state['commit'])
+                check_pairs(tree, state['commit'], issue)
                 del evidence['approved_module']
                 link_config(context['issue_id'], evidence, EVALUATION_KEY)
                 return {'phase': 'manual_approve', 'instruction': f'The Reviewer moved to {module}. Approve for this module?'}

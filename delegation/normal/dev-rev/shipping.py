@@ -278,7 +278,7 @@ def integrate_approved(repo, context, base, *, prepare=None, check_replay=None, 
             commit = git(repo, 'commit-tree', tree, '-p', upstream, '-m', message)
         original = check_replay(upstream, commit) if check_replay else None
         if context['phase'] != 'review' or commit != approved:
-            check_pairs(repo, commit)
+            check_pairs(repo, commit, context['issue'])
         if previous and previous != commit:
             state['replacing'] = previous
         state['integrated'] = commit

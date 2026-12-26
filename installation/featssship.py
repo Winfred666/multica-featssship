@@ -159,7 +159,7 @@ def feature_config(issue):
     config = request_config(read_config(reference), index=reference['index'])
     if config['type'] == 'exp':
         from exp_layout import select_pair
-        pair = select_pair(repo_root(), issue['metadata']['git_base_commit'], config['experiment'])
+        pair = select_pair(repo_root(), issue['metadata']['git_base_commit'], config['experiment'], issue)
         config['experiment'].update(pair)
     elif not config['test_command'].strip():
         raise ValueError('Installation config needs a test_command for direction ' + str(config['direction']))

@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 from project_python import check_python, main_root, python, uses_python, uv_project
-from featssship import exclude_local, git, ignore_directory_link, ignored, run
+from featssship import active_pair, cli, config_ref, exclude_local, git, ignore_directory_link, ignored, read_config, run
 
 EXP_INPUTS = {'benchmark': '', 'solution': ''}
 EXP_SCRIPTS = 'benchmark/scripts/rev/'
@@ -83,8 +83,8 @@ def pairs(repo, base):
         rows = json.loads(git(repo, '--no-replace-objects', 'cat-file', 'blob', f'{base}:{MAP}'))
     except ValueError as error:
         raise ValueError(f'{MAP}: {error}') from None
-    if not isinstance(rows, list):
-        raise ValueError(f'{MAP} must be a list of pairs.')
+    if not isinstance(rows, list) or not rows:
+        raise ValueError(f'{MAP} must be a nonempty list of benchmark and solution pairs.')
     main = main_root(repo)
     result = {}
     for number, row in enumerate(rows, 1):
@@ -106,7 +106,23 @@ def pairs(repo, base):
     return result
 
 
-def select_pair(repo, base, settings):
+def installed_exp(repo, issue):
+    """Follow the active MAIN's installer attachment, even for an older batch."""
+    if not (project := issue.get('project_id')):
+        return False
+    path = active_pair(main_root(repo), project)
+    main_id = json.loads(path.read_text())['main']
+    main = issue if issue['id'] == main_id else cli('issue', 'get', main_id)
+    return enabled(read_config(config_ref(main)))
+
+
+def select_pair(repo, base, settings, issue):
+    if not installed_exp(repo, issue):
+        raise ValueError('Enable EXP in the installed project configuration before selecting a benchmark.')
+    return declared_pair(repo, base, settings)
+
+
+def declared_pair(repo, base, settings):
     key = settings['benchmark'], settings['solution'].rstrip('/')
     pair = pairs(repo, base).get(key)
     if not pair:
@@ -119,6 +135,8 @@ def benchmark_env(root, env):
 
 
 def run_pair(worktree, base, pair, scope, *, commit=None, debug=True):
+    if commit:
+        declared_pair(worktree, commit, pair)
     entry = pair['benchmark']
     label = f'EXP {entry} on {scope}'
     try:
@@ -147,9 +165,9 @@ def run_pair(worktree, base, pair, scope, *, commit=None, debug=True):
     return result.returncode
 
 
-def check_pairs(repo, commit):
+def check_pairs(repo, commit, issue):
     """Check every declared pair against the revision awaiting approval or publication."""
-    if not git(repo, '--no-replace-objects', 'ls-tree', commit, '--', MAP):
+    if not installed_exp(repo, issue):
         return
     failures = []
     for pair in pairs(repo, commit).values():
@@ -212,13 +230,15 @@ def public(scope, command, *, require_python):
 
 
 def enabled(config):
-    return any(d.get('type') == 'exp' for d in config.get('directions', []))
+    return config.get('exp_enabled') is True
 
 
 def defaults(config):
-    if enabled(config):
+    if any(d.get('type') == 'exp' for d in config.get('directions', [])):
+        config['exp_enabled'] = True
         config['sandbox'] = POLICY
     else:
+        config.pop('exp_enabled', None)
         config.pop('sandbox', None)
 
 
