@@ -1,6 +1,5 @@
 """Check the shipping contracts on the workflows loaded by the native validator."""
 from contextlib import ExitStack
-import json
 import os
 from pathlib import Path
 import shutil
@@ -79,19 +78,18 @@ def check_development(workflow, context, repo, remote):
     context['phase'] = 'review'
     report = repo.parent / 'review.html'
     report.write_text(f'<html><a href="{remote.with_suffix("")}/commit/{commit}">Reviewed change</a></html>')
-    context['issue']['attachments'] = [dict(id='report', filename=report.name, issue_id=context['issue_id'],
-        uploader_type='agent', uploader_id='reviewer', markdown_url='/report', content_type='text/html')]
 
     def approve():
-        with patch('shipping.run', return_value=json.dumps(dict(path=str(report)))):
-            return step('approve', finding='[Report](/report)')['phase']
+        with patch('common.upload_issue_file', return_value=dict(id='report', issue_id=context['issue_id'],
+                   uploader_id='reviewer', markdown_url='/report', artifact_revision=1)):
+            return step('approve', report=str(report))['phase']
 
     with patch('integration.cli', return_value=[]) as cli:
         with TestCase().assertRaisesRegex(ValueError, 'Reviewer'):
             approve()
         context['agent_id'] = 'reviewer'
         with TestCase().assertRaisesRegex(ValueError, 'HTML'):
-            step('approve', finding='Verified.')
+            step('approve', report='missing.html')
         if approve() != 'final_approve':
             raise ValueError('DEV review must route to final approval without manual.')
         labels = [{'name': 'manual'}]

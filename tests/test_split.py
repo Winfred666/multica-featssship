@@ -204,7 +204,7 @@ class ExperimentTests(unittest.TestCase):
         metadata = issue['metadata']
         actions['link_config'] = lambda owner, value, key: metadata.update({key: json.dumps(value)})
         actions['measure'](None, context)
-        review = SimpleNamespace(review='Resume improved from 0 to 6 but took longer. [Report](/report)')
+        review = SimpleNamespace(report='report.html')
         actions['comment'].return_value = {'id': 'posted'}
         update = Mock(side_effect=[TimeoutError('status update failed'), 'in_review'])
 
@@ -224,13 +224,13 @@ class ExperimentTests(unittest.TestCase):
         actions['submit'](review, context)
         self.assertEqual(issue['status'], 'in_review')
         actions['comment'].assert_called_once()
-        actions['require_review_html'].assert_called_once_with(context, review.review, state['submission'])
+        actions['require_review_html'].assert_called_once_with(context, review.report, state['submission'])
         actions['evaluate'].assert_not_called()
 
     def test_pinned_variants_measure_before_report_and_retry_once(self):
         actions = self.actions
         with patch.dict(actions, evaluate=Mock(return_value=True)):
-            for name, score in [('first', 7), ('second', 9)]:
+            for name in ('first', 'second'):
                 tree, args, context = self.variant(name, pipeline='flow.txt', baseline_score=4)
                 metadata = context['issue']['metadata']
                 actions['cli'].return_value['attachments'] = [
@@ -243,8 +243,8 @@ class ExperimentTests(unittest.TestCase):
                 prompt = actions['review'](context)['instruction']
                 self.assertIn(head, prompt)
                 self.assertIn(context['state']['submission'], prompt)
-                conclusion = f'{name} improved quality from 4 to {score} but ran slower. [Report](/report)'
-                review = SimpleNamespace(review=conclusion)
+                actions['require_review_html'].return_value = '/report'
+                review = SimpleNamespace(report='report.html')
                 with self.assertRaisesRegex(ValueError, 'Measure'):
                     actions['submit'](review, context)
                 def save(issue, value, key):
@@ -258,9 +258,6 @@ class ExperimentTests(unittest.TestCase):
                 instruction = actions['report'](context)['instruction']
                 self.assertIn('Baseline 4', instruction)
                 self.assertIn(context['binding']['questions'][0], instruction)
-                for invalid in ('', conclusion + '\n\nextra'):
-                    with self.assertRaises(ValueError):
-                        actions['submit'](SimpleNamespace(review=invalid), context)
                 if name == 'first':
                     actions['comment'].return_value = {'id': 'posted'}
                     actions['submit'](review, context)
@@ -271,7 +268,7 @@ class ExperimentTests(unittest.TestCase):
                 main, note, thread = actions['comment'].call_args.args
                 self.assertEqual((main, thread), ('original-main', 'original-thread'))
                 first, second = note.split('\n\n')
-                self.assertEqual(first, '/note ' + conclusion)
+                self.assertEqual(first, f'/note [Review {name}](/report)')
                 self.assertEqual(second, f'[Developer’s route](https://app.fixture.invalid/fixture/issues/review-{name}#comment-question-{name}): {args.summary} '
                                          f'[candidate {head[:12]}](./review-{name}) · [visual](/{name})')
                 public = json.dumps([context['state'], prompt, evidence, instruction, note])

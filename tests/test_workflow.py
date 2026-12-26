@@ -173,13 +173,6 @@ class WorkflowFixture(unittest.TestCase):
                 self.wfile.write(json.dumps(row).encode())
 
             def do_POST(self):
-                if self.path == '/api/upload-file':
-                    body = self.rfile.read(int(self.headers['Content-Length']))
-                    fixture.uploads.append(body.split(b'filename="', 1)[1].split(b'"', 1)[0].decode())
-                    self.send_response(201)
-                    self.end_headers()
-                    self.wfile.write(json.dumps({'id': str(uuid.uuid4())}).encode())
-                    return
                 if not (self.path.startswith('/api/issues/') and self.path.endswith('/comments')):
                     self.send_error(404)
                     return
@@ -192,7 +185,6 @@ class WorkflowFixture(unittest.TestCase):
                 self.send_header('Content-Type', 'application/json')
                 self.end_headers()
                 self.wfile.write(json.dumps(row).encode())
-        self.uploads = []
         server = HTTPServer(('127.0.0.1', 0), NativeTransport)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
@@ -278,21 +270,28 @@ else:
     def db(self):
         return json.loads(self.db_path.read_text())
 
-    def review_report(self, env, skill, target=None, **overrides):
-        db = self.db()
-        issue = db['issues'][env['MULTICA_ISSUE_ID']]
-        state = config_ref(issue, 'sop.' + skill)
+    def review_report(self, env, skill, target=None):
+        state = config_ref(self.db()['issues'][env['MULTICA_ISSUE_ID']], 'sop.' + skill)
         target = target or state.get('submission') or state['feature'].rsplit('](', 1)[1][:-1]
-        attachment = str(uuid.uuid4())
-        url = env['MULTICA_SERVER_URL'] + '/api/attachments/' + attachment + '/download'
-        row = dict(id=attachment, issue_id=issue['id'], uploader_type='agent', uploader_id=env['MULTICA_AGENT_ID'],
-                   filename='review.html', content_type='text/html; charset=utf-8', markdown_url=url,
-                   data=f'<!doctype html><html><p>Verified <a href="{target}">submission</a>.</p></html>')
-        row.update(overrides)
-        db['attachments'][attachment] = row
-        issue.setdefault('attachments', []).append(row)
-        self.db_path.write_text(json.dumps(db))
-        return f'[report]({url})'
+        report = self.base / 'findings.html'
+        report.write_text(f'<!doctype html><html><p>Verified <a href="{target}">submission</a>.</p></html>')
+        return str(report)
+
+    def stale_reports(self, env, skill, submission):
+        yield str(self.base / 'findings.html')
+        pin = submission.split('/issues/')[1]
+        for prefix in ('./', 'https://elsewhere.invalid/fixture/issues/', 'https://app.fixture.invalid/other/issues/'):
+            yield self.review_report(env, skill, prefix + pin)
+
+    def published_report(self, issue, previous=None):
+        report, = [row for row in self.db()['attachments'].values()
+                   if row.get('issue_id') == issue and row['filename'] == 'review.html']
+        self.assertEqual(report['data'], (self.base / 'findings.html').read_text())
+        if previous:
+            self.assertEqual((report['id'], report['markdown_url']), (previous['id'], previous['markdown_url']))
+            self.assertGreater(report['artifact_revision'], previous['artifact_revision'])
+            self.assertNotEqual(report['data'], previous['data'])
+        return report
 
     def assert_wakeup_after_save(self, issue, skill, parent, status):
         db = self.db()

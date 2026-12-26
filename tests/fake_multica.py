@@ -54,9 +54,18 @@ def main():
         result = db['attachments'][args[2]]
     elif args[:2] == ['attachment', 'upload']:
         file = Path(args[2])
-        result = {'id': option('attachment-id') or new(), 'filename': file.name, 'data': file.read_text(),
-                  'markdown_url': 'http://fixture.invalid/' + file.name, 'created_at': new()}
-        db.setdefault('attachments', {})[result['id']] = result
+        issue = option('issue')
+        if file.name == 'review.html' and os.environ.get('FEATSSSHIP_FAIL_REPORT'):
+            raise ValueError('HTML upload unavailable')
+        rows = db.setdefault('attachments', {})
+        old = next((r for r in rows.values() if r.get('issue_id') == issue and r['filename'] == file.name
+                    and r.get('artifact_revision') and '--replace' in args), {})
+        key = old.get('id') or new()
+        result = dict(id=key, issue_id=issue, filename=file.name, data=file.read_text(), created_at=new(),
+                      markdown_url='https://fixture.invalid/' + key, uploader_id=os.environ['MULTICA_AGENT_ID'])
+        if '--replace' in args:
+            result['artifact_revision'] = old.get('artifact_revision', 0) + 1
+        rows[key] = result
     elif args[:2] == ['issue', 'runs'] and args[3] == '--active':
         result = db.get('active_runs', {}).get(args[2], [])
     elif args[:2] == ['issue', 'get']:

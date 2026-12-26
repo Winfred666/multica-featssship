@@ -220,18 +220,14 @@ sys.exit(int(urlopen(request).read()))
     def report(self, score, previous=None):
         self.candidate(score)
         self.step('measure')
-        review = f'Variant improved from 4 to {score} at higher cost.'
         if previous:
             before = self.ws.db()['comments']
-            pin = self.saved()['submission'].split('/issues/')[1]
-            for prefix in ('./', 'https://elsewhere.invalid/fixture/issues/', 'https://app.fixture.invalid/other/issues/'):
-                link = self.ws.review_report(self.env, SKILL, prefix + pin)
-                self.assertEqual(self.step('submit', '--review', review + ' ' + link, ok=False)['status'], 'report')
-            self.assertEqual(self.step('submit', '--review', review + ' ' + previous, ok=False)['status'], 'report')
+            for path in self.ws.stale_reports(self.env, SKILL, self.saved()['submission']):
+                self.assertEqual(self.step('submit', '--report', path, ok=False)['status'], 'report')
             self.assertEqual(self.ws.db()['comments'], before)
-        self.report_link = self.ws.review_report(self.env, SKILL)
-        review += ' ' + self.report_link
-        self.assertEqual(self.step('submit', '--review', review)['status'], 'manual_approve')
+        report = self.ws.review_report(self.env, SKILL)
+        self.assertEqual(self.step('submit', '--report', report)['status'], 'manual_approve')
+        self.published = self.ws.published_report(self.issue, previous)
         state, db = self.saved(), self.ws.db()
         self.assert_pair('in_review')
         question = state['questionnaire']
@@ -242,7 +238,7 @@ sys.exit(int(urlopen(request).read()))
         for row in (note, forward):
             self.assertEqual((row['issue_id'], row['parent_id']), (self.main, self.thread))
         self.assertLess(db['comments'].index(note), db['comments'].index(card))
-        self.assertIn(review, note['content'])
+        self.assertIn(self.published['markdown_url'], note['content'])
         self.assertIn('[visual](/plot)', note['content'])
         self.assertIn(state['commit'][:12], note['content'])
         self.assertIn('#comment-' + card['id'], forward['content'])
@@ -250,7 +246,7 @@ sys.exit(int(urlopen(request).read()))
         owner = json.loads(header.removeprefix(f'!sop-render {SKILL} '))
         self.assertEqual(owner, dict(issue_id=self.main, thread=self.thread, id=None))
         self.ws.assert_approval_options(body, 'approve')
-        self.assertNotIn(review, body)
+        self.assertNotIn(self.published['markdown_url'], body)
         self.assertNotIn('/plot', body)
         self.step()
         self.assertEqual(self.ws.db()['comments'], db['comments'])
@@ -336,7 +332,11 @@ class ExperimentDecisionTests(ExperimentFixture):
         self.assertEqual(self.saved()['commit'], commit)
         self.assertEqual(self.saved()['failure_count'], 0)
         self.assertEqual(self.measurements, ['1', '2', '3', '4', '3', '3', '8'])
-        self.assertEqual(self.step('submit', '--review', 'Passed.', ok=False)['status'], 'report')
+        with patch.dict(self.env, FEATSSSHIP_FAIL_REPORT='1'):
+            failed = self.step('submit', '--report', self.ws.review_report(self.env, SKILL), ok=False)
+            self.assertEqual(failed['status'], 'report')
+            self.assertIn('upload unavailable', failed['error']['message'])
+            self.assertNotIn('publishing', self.saved())
         self.assertNotIn('unpublished client output', json.dumps(self.ws.db()))
 
     def test_cancel(self):
@@ -374,7 +374,7 @@ class ExperimentDecisionTests(ExperimentFixture):
         self.assertEqual(ws.db()['comments'], db['comments'])
         unchanged = self.answer('candidate_ready', 'agent', summary='Public checks passed.', ok=False)
         self.assertIn('Revise', unchanged['error']['message'])
-        second = self.report(7, previous=self.report_link)
+        second = self.report(7, previous=self.published)
         self.answer('approve', question=first['questionnaire']['que_comment_id'], ok=False)
         self.answer('approve')
         self.assert_pair('in_review')

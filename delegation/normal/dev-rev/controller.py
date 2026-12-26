@@ -5,21 +5,15 @@ import re
 
 from featssship import check_repo, check_subject, cli, feature_config, git, test
 from integration import amend, diff_report, feature_link, handoff, merge_approved, push, recovery_detail, verdict, wake_recovery
-from shipping import (COMPLETION_EDGES, FINAL_DONE, approval_options, completion_nodes, parent_worktrees, retained_rebase,
-                      shared_repo)
+from shipping import (COMPLETION_EDGES, FINAL_DONE, REPORT_GUIDANCE, approval_options, completion_nodes,
+                      parent_worktrees, retained_rebase, shared_repo)
 from thread import deliver_handoff, handoff_on_save, post, reply_parent
 from sop import Branch, Completed, Option, Parameter, State, Workflow
 
 REVIEW_PROMPT = (
     'Reviewer: inspect the submitted diff in this issue\'s shared folder and branch without source edits or tests. '
-    'Answer the selected review questions in --finding. Approve or return corrections.\n'
-    'The SoP runs all declared EXP pairs in BENCH_DEBUG=1 on the trusted host before approval and rechecks the revision after a wait or replay. '
-    'Before approve, attach your self-contained HTML report to this issue with a link to the exact submitted commit. '
-    'Include [report](attachment URL) in the review comment and --finding. Reuse it for the same revision. '
-    'Write the page directly or use `multica sop run one-page-report` if available in SiYuan or the skill hub. '
-    'Lead with the achievement, show visual evidence, '
-    'then compare the adopted solution with plausible alternatives in a textual code-route table. '
-    'Cite a mainstream reference and explain why the chosen route is the cleanest viable approach.')
+    'The SoP checks declared EXP pairs with BENCH_DEBUG=1 before approval and after a wait or replay. '
+    'Approve or return corrections. ' + REPORT_GUIDANCE)
 
 INTEGRATION_PROMPT = ('Reviewer, preserve Git state, main edits and stashes. Use rework for tracked changes. '
                       'After repairs, run environment_repaired. Clean rebases retain approval.')
@@ -31,9 +25,12 @@ def owner(role):
 
 def outer_owner(context):
     binding = context['binding']
-    return {'issue_id': binding['main_issue_id'], 'thread': binding['dispatch_thread'],
-            'id': None, 'content': (conflict_view(context)['instruction'] if context['phase'] == 'conflict_decide'
-                                  else 'Review passed. Approve integration or return corrections to Developer.')}
+    content = 'Approve integration or return corrections.'
+    if context['phase'] == 'conflict_decide':
+        content = conflict_view(context)['instruction']
+    elif url := context['state'].get('report_url'):
+        content = f'[Review report]({url}). ' + content
+    return {'issue_id': binding['main_issue_id'], 'thread': binding['dispatch_thread'], 'id': None, 'content': content}
 
 
 def review_view(context):
@@ -244,7 +241,7 @@ workflow = Workflow(
                    Parameter('--published-revision', 'Recovery only: verified live and tracked feature revision to lease', required=False),
                    Parameter('--main-subject', 'Meaningful semantic subject for pending main product changes', required=False))),
     Option('approve', prompt='Approve the revision. The child’s manual label requires human approval.', action=verdict,
-           params=(Parameter('--finding', 'Review answers and evidence'),)),
+           params=(Parameter('--report', 'Local HTML report path'),)),
     *approval_options('final_approve', merge_approved, verdict, approve_params=(
         Parameter('--on-label-change', 'Resume only if manual was removed from this approved revision.', required=False),)),
     Option('environment_repaired', prompt='Reviewer recovery completed: retry publication with required checks.', action=recover,

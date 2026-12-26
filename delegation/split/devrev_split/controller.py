@@ -231,18 +231,17 @@ def measure(args, context):
     return {'phase': 'report'}
 
 
-def delivery(conclusion, context):
+def delivery(path, context):
     state = context['state']
     evidence = config_ref(context['issue'], EVALUATION_KEY)
     if not evidence or not evidence.get('passed') or any(evidence[key] != state[key] for key in ('commit', 'variant', 'submission')):
         raise ValueError('Measure this candidate before reporting.')
-    paragraph(conclusion)
-    require_review_html(context, conclusion, evidence['submission'])
+    url = require_review_html(context, path, evidence['submission'])
     reviewer = context['issue'].get('identifier') or context['issue_id']
     links = [f"[candidate {evidence['commit'][:12]}](./{reviewer})"]
     if evidence['visual']:
         links.append('[visual](' + evidence['visual']['url'] + ')')
-    return (f"/note {conclusion}\n\n[Developer’s route]({evidence['submission']}): {evidence['route']} "
+    return (f"/note [Review {state['variant']}]({url})\n\n[Developer’s route]({evidence['submission']}): {evidence['route']} "
             + ' · '.join(links))
 
 
@@ -254,7 +253,7 @@ def submit(args, context):
     state, binding = context['state'], context['binding']
     check_pairs(Path(state['worktree']), state['commit'])
     if not state.get('delivered'):
-        note = delivery(args.review, context)
+        note = delivery(args.report, context)
         main, thread = binding['main_issue_id'], binding['dispatch_thread']
         if state.get('publishing'):
             replies = cli('issue', 'comment', 'list', main, '--thread', thread, '--full')
@@ -325,8 +324,8 @@ workflow = Workflow(
           precheck=observed, owner=human),
     State('report', 'Write the measured conclusion.', precheck=observed, owner=reviewer,
           view=report, preview=REPORT_GUIDANCE),
-    Option('submit', 'Send the conclusion and original route to MAIN.', submit,
-           params=(Parameter('--review', 'One conclusion-first measured comparison and tradeoff paragraph'),)),
+    Option('submit', 'Publish the report and send the original route to MAIN.', submit,
+           params=(Parameter('--report', 'Local HTML report path'),)),
     State('manual_approve', 'Adopt this variant and cancel its module competitors after integration?', precheck=observed, owner=human),
     *approval_options('approve', decide, decide),
     State('integration', 'MAIN: integrate the approved candidate. Preserve the experiment on failure and retry integrate.',

@@ -3,14 +3,15 @@ from html.parser import HTMLParser
 import json
 import os
 from pathlib import Path
-import re
 import sys
-from tempfile import TemporaryDirectory
 
 from exp_layout import check_pairs
 from featssship import bind_direction, check_repo, clean, cli, comment, git, retry_network, run
 from sop import Branch, Option, Parameter, State, Workflow
 
+REPORT_GUIDANCE = ('Answer the questions with a verdict and visual evidence in one self-contained HTML page outside Git. '
+                   'Link the exact submission URL shown. On later rounds, edit only what changed in the same file. '
+                   'Pass --report PATH. The SoP publishes review.html automatically.')
 FINAL_DONE = 'directly and silently end this turn'
 COMPLETION_EDGES = (('merge_result', 'done'), ('done', 'amend'), ('amend', 'amending'), ('amending', 'push'))
 
@@ -25,25 +26,24 @@ class ReviewPage(HTMLParser):
             self.links.add(href)
 
 
-def require_review_html(context, text, target):
-    links = set(re.findall(r'\[[^]\n]*\]\(([^)\s]+)\)', text))
-    links.update(re.findall(r'(?:^|\s|<)(https?://[^\s<>]+)', text))
-    for row in context['issue'].get('attachments') or []:
-        name = row.get('filename', '').lower()
-        if (row.get('issue_id') != context['issue_id'] or row.get('uploader_type') != 'agent'
-                or row.get('uploader_id') != context['binding']['reviewer_id']
-                or row.get('content_type', '').split(';')[0].lower() != 'text/html'
-                or not name.endswith(('.html', '.htm')) or name.endswith('-state.html')
-                or not links.intersection(row.get(key) for key in ('markdown_url', 'url', 'download_url'))):
-            continue
-        with TemporaryDirectory() as directory:
-            result = retry_network(run, 'multica', 'attachment', 'download', row['id'], '--output-dir', directory)
-            page = ReviewPage()
-            page.feed(Path(json.loads(result)['path']).read_text(encoding='utf-8'))
-            page.close()
-        if target in page.links:
-            return
-    raise ValueError(f'Link the assigned Reviewer’s HTML report attached to this issue. The page must link to {target}.')
+def require_review_html(context, path, target):
+    from common import upload_issue_file
+
+    report = Path(path)
+    if not report.is_file() or report.suffix.lower() not in ('.html', '.htm') or report.name.endswith('-state.html'):
+        raise ValueError('Supply a local HTML review report with --report PATH.')
+    content = report.read_text(encoding='utf-8')
+    page = ReviewPage()
+    page.feed(content)
+    page.close()
+    if target not in page.links:
+        raise ValueError(f'The HTML report must link to {target}.')
+    ref = dict(issue_id=context['issue_id'], filename='review.html')
+    row = retry_network(upload_issue_file, ref, content, '--replace')
+    if (not row.get('id') or not row.get('markdown_url') or not row.get('artifact_revision')
+            or row.get('issue_id') != ref['issue_id'] or row.get('uploader_id') != context['binding']['reviewer_id']):
+        raise ValueError('Multica did not confirm publication of the Reviewer’s HTML report.')
+    return row['markdown_url']
 
 
 def approval_options(approve_name, approve, respond, *, approve_params=()):

@@ -96,7 +96,7 @@ def verdict(args, context):
     """```dot
     digraph verdict { node [shape=box]; inspect [label="Read submitted revision"];
         rework [label="Return corrections to Developer"];
-        approve [label="Verify Reviewer HTML and read live child labels"];
+        approve [label="Publish Reviewer HTML and read live child labels"];
         inspect -> rework [label="rework"]; inspect -> approve [label="approve"]; }
     ```"""
     if context['phase'] == 'manual_approve':
@@ -110,10 +110,11 @@ def verdict(args, context):
     if args.event == 'approve':
         if context['agent_id'] != binding['reviewer_id'] or context['agent_id'] == binding['developer_id']:
             raise ValueError('Only the assigned Reviewer can approve the submitted revision.')
-        require_review_html(context, args.finding, commit_url(binding, state['commit']))
         require_replay(context)
         check_pairs(Path.cwd(), state['commit'])
-        return wait_for_approval(context) if manual_required(context) else {'phase': 'final_approve'}
+        manual = manual_required(context)
+        state['report_url'] = require_review_html(context, args.report, commit_url(binding, state['commit']))
+        return wait_for_approval(context) if manual else {'phase': 'final_approve'}
     if args.event == 'rework':
         if context['phase'] == 'integration_error':
             state.pop('integration_error', None)

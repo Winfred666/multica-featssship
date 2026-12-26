@@ -1,4 +1,5 @@
 """Run MAIN's local driver and guide the Reviewer through measurement and reporting."""
+from shipping import REPORT_GUIDANCE
 from pathlib import Path
 
 from exp_layout import run_pair
@@ -10,19 +11,7 @@ REWORK_GUIDANCE = 'Use rework --finding with a public reason for an invalid form
 REVIEW_GUIDANCE = (
     'outer_decide already authorized scoring. Inspect the pinned solution without editing it. Run measure. '
     f'{RESCUE} {REWORK_GUIDANCE} Keep private inputs, logs and results protected. '
-    'After a pass, attach your HTML report here linking to the pinned submission. Link the report in --review.')
-REPORT_GUIDANCE = (
-    'Before submit, attach your self-contained HTML report to this issue linking to the pinned submission by its full permalink. '
-    'Write the page directly or use `multica sop run one-page-report` if available in SiYuan or the skill hub. '
-    'Lead with the conclusion, show visual evidence of '
-    'the measured baseline-to-candidate comparison and material tradeoff, then explain the Developer route.\n'
-    'MAIN receives exactly two paragraphs: one self-contained, conclusion-first Reviewer paragraph with the '
-    'strongest measured baseline-to-candidate comparison and material tradeoff; then the Developer route copied '
-    'verbatim with traceable links. Do not dump raw score JSON, repeated branch/worktree identifiers or internal '
-    'protocol records into the delivery prose.\n'
-    'Use the protected comparison to answer the questions. In --review, submit only the Reviewer paragraph '
-    'with an inline link to the attachment. Keep private inputs and logs out of both the page and the review. '
-    'The SoP appends the linked Developer route.')
+    'Submit only after a pass. ' + REPORT_GUIDANCE)
 
 
 def needs_heal(state):

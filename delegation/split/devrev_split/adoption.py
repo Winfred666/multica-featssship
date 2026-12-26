@@ -13,7 +13,6 @@ from urllib.request import Request, urlopen
 from exp_layout import check_pairs, run_pair
 from featssship import DELEGATION_KEY, check_feature_diff, cli, config_ref, feature_config, git, link_config, retry_network
 from project_python import main_root, runtime
-from score import evaluate
 from thread import dispatch_lock, handoff_on_save, require_member_answer
 
 EVALUATION_KEY = 'featssship.experiment_evaluation'
@@ -90,6 +89,7 @@ def push(args, context):
     digraph push { Reviewer -> committed_amendment -> scorer -> MAIN; scorer -> amending [label="failed"]; }
     ```"""
     import shipping
+    from score import evaluate
 
     state, binding = context['state'], context['binding']
     base = state['integrated']
