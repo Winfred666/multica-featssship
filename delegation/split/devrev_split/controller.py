@@ -3,11 +3,11 @@ import shlex
 import shutil
 from pathlib import Path
 
-from common import request
 from featssship import (DELEGATION_KEY, bind_direction, check_feature_diff, check_main, check_repo, check_subject,
                        clean, cli, comment, config_ref, feature_config, git, index_worktree, link_config, mention, repo_root)
 from adoption import EVALUATION_KEY, amend, finish, locked_issue, pair_status, push, request_integration, reserve
 from exp_layout import check_pairs, public_checks, run_pair
+from review_html import review_issue_url
 from shipping import COMPLETION_EDGES, approval_options, completion_nodes, require_replay, require_review_html
 from thread import deliver_handoff as artifacts, handoff_on_save, require_member_answer
 from score import REPORT_GUIDANCE, REVIEW_GUIDANCE, evaluate, needs_heal, report, review
@@ -165,15 +165,6 @@ def current_question(context):
     return question
 
 
-def submission_link(context, question):
-    config = request('/api/config')
-    app = 'https://multica.ai' if config.get('daemon_setup_target') == 'cloud' else config.get('daemon_app_url')
-    if not app or not app.startswith(('https://', 'http://')):
-        raise ValueError('Configure the Multica app URL to link the pinned submission.')
-    slug = request('/api/workspaces/' + context['workspace_id'])['slug']
-    return f"{app.rstrip('/')}/{slug}/issues/{context['issue_identifier']}#comment-{question}"
-
-
 def submitted(args, context):
     state, binding = context['state'], context['binding']
     question = current_question(context)
@@ -197,7 +188,7 @@ def submitted(args, context):
     visual = visual_reference(child, settings, args)
     run_pair(repo, state['base'], settings, binding['scope'], commit=commit)
     state.update(commit=commit, route=paragraph(args.summary), visual=visual,
-                 variant=binding['name'], submission=submission_link(context, question))
+                 variant=binding['name'], submission=f"{review_issue_url(context)}#comment-{question}")
     state.pop('finding', None)
     return handoff_on_save(context, binding['reviewer_id'], 'Candidate ready: ' + state['variant'] + '.',
                            parent=state['review_thread'])

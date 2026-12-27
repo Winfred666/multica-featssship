@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import os
@@ -271,7 +272,26 @@ else:
         return json.loads(self.db_path.read_text())
 
     def report_path(self, issue):
-        return self.repo / '.multica/featssship/results' / issue / 'review.html'
+        tree = self.repo / '.git/featsship' / issue
+        return (tree if tree.is_dir() else self.repo) / '.multica/featssship/results' / issue / 'review.html'
+
+    def review_draft(self, env, skill, previous):
+        issue = env['MULTICA_ISSUE_ID']
+        state = config_ref(self.db()['issues'][issue], 'sop.' + skill)
+        path = self.report_path(issue)
+        self.assertIn(str(path), state['output']['instruction'])
+        page = path.read_text()
+        if previous:
+            self.assertEqual(page, previous['data'])
+        else:
+            self.assertIn(f'<a href="https://app.fixture.invalid/fixture/issues/{issue}">{issue}</a>', page)
+            stamp = datetime.fromisoformat(page.split('<time datetime="')[1].split('"')[0])
+            self.assertEqual(stamp.tzinfo, UTC)
+            self.assertIn(stamp.strftime('%Y-%m-%d %H:%M UTC'), page)
+        target = state.get('submission') or state['feature'].rsplit('](', 1)[1][:-1]
+        self.assertIn(target, state['output']['instruction'])
+        edit = f'<p>Verified <a href="{target}">this revision</a>.</p><meter value="1">Passed</meter>'
+        return path, page.replace('</h1>', '</h1>' + edit)
 
     def review_report(self, env, skill, target=None, *, style='',
                       visual='<figure><table><tr><th>Checks</th><td>Passed</td></tr></table></figure>'):

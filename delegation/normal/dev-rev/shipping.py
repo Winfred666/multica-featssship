@@ -6,23 +6,24 @@ import sys
 
 from exp_layout import check_pairs
 from featssship import bind_direction, check_repo, clean, cli, comment, git, retry_network, run
-from review_html import read_report
+from review_html import read_report, start_report
 from sop import Branch, Option, Parameter, State, Workflow
 
 REPORT_GUIDANCE = (
-    'Before manual review, save one complete, intuitive, self-contained HTML report in an untracked local results folder. '
-    'Lead with the conclusion or achievement, then show embedded visual evidence, then explain the route. '
-    'Link the exact submission URL and answer every question. Show all work honestly, including checks, failures, '
-    'corrections and limitations. Never hide details or redact content. On rework, update the same file and preserve its history. '
-    'Check offline and pass --report PATH for visual review. The SoP publishes review.html.')
+    'Cover one topic on one self-contained HTML page. Lead with the verdict, embed representative visual evidence, '
+    'then draw the route from input through method to output. Keep the body free-form. '
+    'When comparing images, prefer a labeled grid. If available, use the dense-visual-grid skill '
+    'and embed its released figure.png inline. '
+    'Link the exact submission URL and answer every question. Show all checks, failures, corrections and limitations. '
+    'On rework, update the same file and preserve its history. Check offline and pass the file to --report. '
+    'The SoP publishes review.html.')
 FINAL_DONE = 'directly and silently end this turn'
 COMPLETION_EDGES = (('merge_result', 'done'), ('done', 'amend'), ('amend', 'amending'), ('amending', 'push'))
 
 
-def report_location(context):
-    if previous := context['state'].get('report_path'):
-        return 'Update the existing report at ' + previous
-    return f"For example, use .multica/featssship/results/{context['issue_id']}/review.html"
+def report_location(context, issue_url=None):
+    path = context['state'].get('report_path') or start_report(context, issue_url)
+    return f'Edit the HTML directly at {path}'
 
 
 def require_review_html(context, path, target):

@@ -1,8 +1,37 @@
-"""Check the local report before DEV approval or EXP publication."""
+"""Start and check the local report before DEV approval or EXP publication."""
+from datetime import UTC, datetime
+from html import escape
 from html.parser import HTMLParser
+from pathlib import Path
 import re
+from string import Template
 
 from featssship import git
+
+
+def review_issue_url(context):
+    from common import request
+
+    config = request('/api/config')
+    app = 'https://multica.ai' if config.get('daemon_setup_target') == 'cloud' else config.get('daemon_app_url')
+    if not app or not app.startswith(('https://', 'http://')):
+        raise ValueError('Configure the Multica app URL to link the review issue.')
+    slug = request('/api/workspaces/' + context['workspace_id'])['slug']
+    return f"{app.rstrip('/')}/{slug}/issues/{context['issue_identifier']}"
+
+
+def start_report(context, issue_url):
+    path = Path(context['state']['workdir']) / '.multica/featssship/results' / context['issue_id'] / 'review.html'
+    if not path.exists():
+        template = Template(Path(__file__).resolve().with_name('review.html').read_text(encoding='utf-8'))
+        now = datetime.now(UTC)
+        page = template.substitute(
+            issue=escape(context['issue_identifier']), url=escape(issue_url or review_issue_url(context)),
+            timestamp=now.isoformat(timespec='seconds'), date=now.strftime('%Y-%m-%d %H:%M UTC'))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open('x', encoding='utf-8') as output:
+            output.write(page)
+    return path
 
 
 def check_styles(css):

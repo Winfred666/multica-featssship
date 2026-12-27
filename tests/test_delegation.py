@@ -88,7 +88,10 @@ class DelegationTests(WorkflowFixture):
             self.call('git', 'commit', *flags, '-am', child['title'], cwd=tree)
             step('submit', '--summary', message, '--changes', json.dumps({'message.txt': message}))
             env['MULTICA_AGENT_ID'] = config_ref(main)['installed_reviewer_id']
-            report = self.review_report(env, skill)
+            report, page = self.review_draft(env, skill, previous)
+            report.write_text(page)
+            self.assertIn(str(report), step()['instruction'])
+            self.assertEqual(report.read_text(), page)
             before = len(self.db()['comments'])
             self.assertEqual(step('approve', '--report', report)['status'], 'manual_approve')
             uploaded = self.published_report(issue, previous)

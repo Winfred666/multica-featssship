@@ -34,7 +34,7 @@ class SplitContractTests(unittest.TestCase):
 
 
 def split_controller():
-    with patch.dict(sys.modules, sop=Mock(), common=Mock()), patch('featssship.cli'):
+    with patch.dict(sys.modules, sop=Mock()), patch('featssship.cli'):
         module = runpy.run_path(str(ROOT / 'delegation/split/devrev_split/controller.py'))
     return module['submitted'].__globals__
 
@@ -63,7 +63,9 @@ class ExperimentTests(unittest.TestCase):
         git(self.repo, 'commit', '-m', 'baseline')
         self.base = git(self.repo, 'rev-parse', 'HEAD')
         self.actions = split_controller()
-        self.actions['request'].return_value = dict(daemon_app_url='https://app.fixture.invalid', slug='fixture')
+        common = Mock()
+        common.request.return_value = dict(daemon_app_url='https://app.fixture.invalid', slug='fixture')
+        self.enterContext(patch.dict(sys.modules, common=common))
         self.actions.update(run_pair=Mock(), comment=Mock(), git=Mock(wraps=git), require_review_html=Mock())
 
     def variant(self, name, **settings):
@@ -74,8 +76,8 @@ class ExperimentTests(unittest.TestCase):
         binding = request_config(batch, installed, index=0)
         tree = self.repo / '.git/featsship' / name
         git(self.repo, 'worktree', 'add', '-b', binding['branch'], str(tree), self.base)
-        state = dict(worktree=str(tree), base=self.base, developer_issue_id=name, review_thread='review-thread',
-                     questionnaire={'que_comment_id': 'question-' + name, 'forwarded_comment_id': 'prompt-' + name})
+        state = dict(workdir=str(self.repo), worktree=str(tree), base=self.base, developer_issue_id=name,
+                     review_thread='review-thread', questionnaire={'que_comment_id': 'question-' + name, 'forwarded_comment_id': 'prompt-' + name})
         context = dict(native_comment_id='answer-' + name, native_issue_id='review-' + name,
                        workspace_id='workspace', issue_identifier='review-' + name,
                        state=state, binding=binding, issue_id='review-' + name, issue={'metadata': {}}, save_state=Mock())

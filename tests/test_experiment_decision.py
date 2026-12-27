@@ -220,12 +220,13 @@ sys.exit(int(urlopen(request).read()))
     def report(self, score, previous=None):
         self.candidate(score)
         self.step('measure')
+        report, page = self.ws.review_draft(self.env, SKILL, previous)
         if previous:
             before = self.ws.db()['comments']
             for path in self.ws.stale_reports(self.env, SKILL, self.saved()['submission']):
                 self.assertEqual(self.step('submit', '--report', path, ok=False)['status'], 'report')
             self.assertEqual(self.ws.db()['comments'], before)
-        report = self.ws.review_report(self.env, SKILL)
+        report.write_text(page)
         before = len(self.ws.db()['comments'])
         self.assertEqual(self.step('submit', '--report', report)['status'], 'manual_approve')
         self.published = self.ws.published_report(self.issue, previous)
