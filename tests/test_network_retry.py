@@ -39,22 +39,32 @@ class NetworkRetryTests(unittest.TestCase):
                 git('.', 'stash', 'push')
             retry.assert_not_called()
 
+    def test_fetch_retries_truncated_http_responses(self):
+        errors = [ValueError('fatal: unable to access remote: end of response with 403 bytes missing'),
+                  ValueError('fatal: unable to access remote: transfer closed with outstanding read data remaining')]
+        with patch('featssship.run', side_effect=[*errors, 'ok']):
+            self.assertEqual(git('.', 'fetch', 'origin'), 'ok')
+        self.assertEqual(self.sleep.call_args_list, [call(2), call(4)])
+
     def test_multica_recovers_from_hidden_http_statuses(self):
-        statuses = iter([503, 404, 408, 429, 200])
+        statuses = iter([None, 503, 404, 408, 429, 200])
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
 
             def do_GET(self):
-                self.send_response(next(statuses, 409))
+                status = next(statuses, 409)
+                if status is None:
+                    return
+                self.send_response(status)
                 self.send_header('Content-Type', 'application/json')
                 self.end_headers()
                 self.wfile.write(b'{"identifier":"fixture"}')
 
         with HTTPServer(('127.0.0.1', 0), Handler) as server, patch.dict(os.environ,
                 MULTICA_SERVER_URL=f'http://127.0.0.1:{server.server_port}', MULTICA_TOKEN=str(uuid4()),
-                MULTICA_WORKSPACE_ID=str(uuid4()), NO_PROXY='127.0.0.1'):
+                MULTICA_WORKSPACE_ID=str(uuid4()), NO_PROXY='127.0.0.1', LC_ALL='zh_CN.UTF-8'):
             Thread(target=server.serve_forever, daemon=True).start()
             try:
                 issue = str(uuid4())
@@ -62,7 +72,7 @@ class NetworkRetryTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, '409') as caught:
                     cli('issue', 'get', issue)
                 self.assertNotIn('fixture', str(caught.exception))
-                self.assertEqual(self.sleep.call_count, 4)
+                self.assertEqual(self.sleep.call_count, 5)
             finally:
                 server.shutdown()
 

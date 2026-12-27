@@ -181,21 +181,21 @@ def run(*words, cwd=None, input=None, env=None):
             with tempfile.NamedTemporaryFile(mode='w', prefix='featssship-error-', suffix='.log', delete=False) as log:
                 log.write(result.stdout + result.stderr)
             message = 'Full command output: ' + log.name + '\n' + message.encode('utf-8')[-1200:].decode('utf-8', errors='ignore')
-        raise ValueError(message)
+        raise ValueError(f'Network error: {message}' if words[0] == 'multica' and result.returncode == 2 else message)
     return result.stdout.strip()
 
 def transient_network_error(error):
     error = error.code if isinstance(error, HTTPError) else getattr(error, 'reason', error)
     message = re.sub(r"https?://[^'\s]+", 'url', str(error).lower())
-    if re.search(r'\b(400|401|403|409|422)\b|auth(entication)? (fail|required|error)|unauthorized|credential|token|usage:|'
+    if re.search(r'\b(400|401|403|409|422)\b(?! bytes)|auth(entication)? (fail|required|error)|unauthorized|credential|token|usage:|'
                  r'permission|denied|publickey|ssh key|host key|(invalid|bad|unknown) (arg|request|flag|option|command|usage|cli)|'
                  r'non-fast-forward|rejected|failed to push some refs|\bhook\b|protected branch|policy violation', message):
         return False
     return (isinstance(error, (ConnectionError, TimeoutError, EOFError, MemoryError)) or getattr(error, 'errno', None) == errno.ENOMEM
             or bool(re.search(r'\b(404|408|429|5\d\d|vpn|dns|eof|oom|enomem)\b|proxy|connect|reset|tls|ssl|'
-                              r"repository 'url' not found|remote: (repository )?not found|timeout|timed out|"
-                              r'resolve host|name resolution|name or service not known|no such host|no route to host|'
-                              r'unreachable|empty reply|hung up|hangup|out of memory|cannot allocate memory', message)))
+                              r"repository 'url' not found|remote: (repository )?not found|timeout|timed out|network error|"
+                              r'resolve host|name resolution|name or service not known|no such host|no route to host|unreachable|'
+                              r'empty reply|transfer closed|end of response with|hung up|hangup|out of memory|cannot allocate memory', message)))
 
 def retry_network(call, *args, **kwargs):
     deadline = monotonic() + float(os.getenv('FEATSSSHIP_NET_RETRY_SECONDS', '3600'))
