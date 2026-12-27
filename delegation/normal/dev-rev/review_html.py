@@ -1,5 +1,5 @@
 """Start and check the local report before DEV approval or EXP publication."""
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from html import escape
 from html.parser import HTMLParser
 from pathlib import Path
@@ -24,7 +24,7 @@ def start_report(context, issue_url):
     path = Path(context['state']['workdir']) / '.multica/featssship/results' / context['issue_id'] / 'review.html'
     if not path.exists():
         template = Template(Path(__file__).resolve().with_name('review.html').read_text(encoding='utf-8'))
-        now = datetime.now(UTC)
+        now = datetime.now(timezone.utc)
         page = template.substitute(
             issue=escape(context['issue_identifier']), url=escape(issue_url or review_issue_url(context)),
             timestamp=now.isoformat(timespec='seconds'), date=now.strftime('%Y-%m-%d %H:%M UTC'))
