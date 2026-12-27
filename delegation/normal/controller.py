@@ -9,9 +9,10 @@ from github_issue import issue_link
 from experiment import dispatch_experiment, validate_experiment
 from environment import prepare_environment
 from project_python import link_feature, main_root, python, uses_python
-from thread import deliver_handoff as artifacts, require_member_answer
+from thread import deliver_handoff as artifacts
 from batch import (batch_children, batch_config, configured, dispatch_lock, hotpatch_filename, lock_main, outer_owner,
-                   outer_view, publish, reference, refresh, request_changes, view, DRAFT_PROMPT, OUTER_PROMPT, REPLY_GUIDANCE)
+                   outer_view, publish, reference, refresh, request_changes, require_outer_answer, view,
+                   DRAFT_PROMPT, OUTER_PROMPT, REPLY_GUIDANCE)
 from sop import FINISHED, Option, Parameter, State, Workflow
 from wrapper import delete_state, save_state
 
@@ -62,11 +63,11 @@ def hotpatch(args, context):
 
 def dispatch(args, context):
     """```dot
-    digraph dispatch { gate [label="Check human confirmation and current batch revision"];
+    digraph dispatch { gate [label="Check outer confirmation and current batch revision"];
         items [label="Create/resume children and branches; skip successes"]; report [label="All dispatched: finish; partial failures: report and allow retry"];
         gate -> items -> report; }
     ```"""
-    require_member_answer(context, context['initial'])
+    require_outer_answer(context)
     batch = context['config']['resolved']
     validate_requests(batch, context, context['batch_state'])
     dispatch_requests(context, batch)

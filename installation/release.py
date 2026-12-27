@@ -175,13 +175,14 @@ def check_approval(role, workflow):
     owner = workflow.states[gate].owner(context)
     expected_issue = 'main' if 'feature' in role else 'issue'
     if owner['id'] is not None or owner['thread'] != 'request' or owner['issue_id'] != expected_issue:
-        raise ValueError(f'{role}: {gate} must address the human request thread.')
+        raise ValueError(f'{role}: {gate} must address the original request thread.')
     if 'feature' in role and owner['attachment_id'] != 'report':
         raise ValueError(f'{role}: missing approval attachment.')
     events = {'split-feature': ('approve', 'rework', 'cancel'), 'delegation': ('confirm',)}
+    required = 'current delegation questionnaire' if role == 'delegation' else 'Only a human answer'
     for event in events.get(role, ()):
         with patch('controller.reserve', create=True), TestCase().assertRaisesRegex(
-                ValueError, 'Only a human answer', msg=f'{role}: {event} bypassed the human answer.'):
+                ValueError, required, msg=f'{role}: {event} bypassed the required answer.'):
             workflow.options[event].action(SimpleNamespace(event=event), context)
     if 'feature' in role:
         check_shipping(role, workflow, context)

@@ -17,7 +17,7 @@ from wrapper import save_state, state_key
 FIELDS = {**dict.fromkeys(('name', 'request', 'direction', 'title', 'module', 'action', 'scope', 'github_issue',
                            'branch', 'review_question_profile', 'parent_branch', 'developer_id'), str),
           'manual': bool, 'experiment': dict, 'sandbox': dict, 'questions': list}
-DRAFT_PROMPT = ('Read <file path>. Edit only issues offline. Use refresh --config-file PATH for human confirmation '
+DRAFT_PROMPT = ('Read <file path>. Edit only issues offline. Use refresh --config-file PATH for outer confirmation '
                 'or hotpatch for one explicitly requested short patch. '
                 'For EXP, copy benchmark and solution from one bench_solution_maps.json row into experiment.benchmark '
                 'and experiment.args[0]. Append any other arguments in order. Dispatch runs the pair with BENCH_DEBUG=1. '
@@ -25,7 +25,8 @@ DRAFT_PROMPT = ('Read <file path>. Edit only issues offline. Use refresh --confi
                 'across MAIN batches and directions. One winner per module. '
                 'Route only explicitly requested documentation to DEV direction "<docs direction>". Split mixed requests into separate '
                 'code and docs issues. No other direction may write Markdown. Keep READMEs brief and link to detailed docs.')
-OUTER_PROMPT = 'Only a human can confirm. A human or MAIN can request changes.'
+OUTER_PROMPT = ('Members, external agents and other authorized respondents can confirm this batch here or request changes. '
+                'MAIN can only request changes.')
 BATCH_CHANGED = ('stale_batch', 'This batch changed or was already dispatched.', 'Reload MAIN before continuing.')
 REPLY_GUIDANCE = ('Reply in this thread in one short paragraph naming only fields changed in this draft or revision. '
                   'Omit unchanged settings and questions. End the turn after linking the current full config: ')
@@ -200,6 +201,23 @@ def outer_owner(context):
 def outer_view(context):
     row = context['attachment']
     return {'instruction': OUTER_PROMPT + '\n\n[' + row['filename'] + '](' + row['markdown_url'] + ').'}
+
+
+def require_outer_answer(context):
+    question = context['initial'].get('questionnaire', {}).get('que_comment_id')
+    if question and context['native_comment_id'] and context['native_issue_id'] == context['issue_id']:
+        replies = cli('issue', 'comment', 'list', context['issue_id'], '--thread', question, '--full')
+        answer = next((row for row in replies if row['id'] == context['native_comment_id']
+                       and row.get('parent_id') == question), None)
+        if answer and answer.get('author_id') == context['main']['assignee_id']:
+            raise ValueError('MAIN cannot confirm its own batch. Ask an external respondent to confirm.')
+        prefix = '!sop-remote ' + context['skill'] + ' '
+        if answer and answer['content'].startswith(prefix):
+            payload = json.loads(answer['content'][len(prefix):])
+            if (isinstance(payload, dict) and payload.get('que_comment_id', question) == question
+                    and payload.get('args') == context['argv']):
+                return
+    raise ValueError('Confirm by replying to the current delegation questionnaire.')
 
 
 def request_changes(args, context):

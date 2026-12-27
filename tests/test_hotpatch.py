@@ -163,12 +163,38 @@ class HotpatchTests(PausableWorkflow):
         children = [row['title'] for row in self.db()['issues'].values() if row.get('parent_issue_id') == main['id']]
         self.assertCountEqual(children, ['feat(message): urgent', 'feat(message): next'])
 
-    def test_outer_decide_preserves_published_config_and_only_a_member_can_confirm(self):
+    def test_outer_decide_rejects_main_and_accepts_an_external_agent_reply(self):
+        self.install()
+        main, _, name, env, path = self.start_batch([{'name': 'normal', 'request': 'Fix now.'}])
+        self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', path, env=env)
+        command, actor = self.batch_callback(name, env, author='agent')
+        db = self.db()
+        reply = next(row for row in db['comments'] if row['id'] == actor['MULTICA_COMMENT_ID'])
+        reply['author_id'] = next(agent for agent in db['agents'] if agent != main['assignee_id'])
+        reply['content'] = f'!sop-remote {name} ' + json.dumps({'args': command[4:], 'que_comment_id': 'stale'})
+        self.db_path.write_text(json.dumps(db))
+        failed = self.call(*command, env=actor, ok=False)
+        self.assertIn('current delegation questionnaire', json.loads(failed.stdout)['error']['message'])
+        reply['content'] = f'!sop-remote {name} ' + json.dumps({'args': command[4:]})
+        self.db_path.write_text(json.dumps(db))
+        own = self.call('multica', 'issue', 'comment', 'add', main['id'], '--parent', reply['parent_id'],
+                        '--content', reply['content'], env=env)
+        internal = dict(env, MULTICA_COMMENT_ID=json.loads(own.stdout)['id'])
+        failed = self.call(*command, env=internal, ok=False)
+        self.assertIn('MAIN cannot confirm', json.loads(failed.stdout)['error']['message'])
+        self.assertEqual(self.db()['issues'], db['issues'])
+        self.assertEqual(json.loads(self.call(*command, env=actor).stdout)['status'], 'FINISHED')
+        child, = [row for row in self.db()['issues'].values() if row.get('parent_issue_id') == main['id']]
+        self.assertEqual(child['status'], 'todo')
+
+    def test_outer_decide_rejects_invalid_replies_before_member_confirmation(self):
         self.install()
         main, thread, name, env, path = self.start_batch([{'name': 'normal', 'request': 'Fix now.'}])
         run = (MULTICA, 'sop', 'run', name)
         self.call(*run, 'refresh', '--config-file', str(path), env=env)
-        command, actor = self.batch_callback(name, env, 'confirm', author='agent')
+        command, stale = self.batch_callback(name, env)
+        self.call(*run, 'request_changes', '--change-request', 'Revise the batch.', env=env)
+        self.call(*run, 'refresh', '--config-file', path, env=env)
         _, requester = self.batch_callback(name, env, 'request_changes')
         before = self.db()
         question = config_ref(before['issues'][main['id']], 'sop.' + name)['questionnaire']['que_comment_id']
@@ -178,9 +204,9 @@ class HotpatchTests(PausableWorkflow):
         self.assertNotIn('hotpatch', card['content'])
         failed = self.call(*run, 'hotpatch', env=env, ok=False)
         self.assertEqual(json.loads(failed.stdout)['error']['code'], 'invalid_transition')
-        for cmd, caller in [((*run, 'confirm'), env), (command, actor), (command, requester)]:
+        for cmd, caller in [((*run, 'confirm'), env), (command, stale), (command, requester)]:
             failed = self.call(*cmd, env=caller, ok=False)
-            self.assertIn('Only a human', json.loads(failed.stdout)['error']['message'])
+            self.assertIn('current delegation questionnaire', json.loads(failed.stdout)['error']['message'])
         after = self.db()
         for key in ('issues', 'comments', 'attachments'):
             self.assertEqual(after[key], before[key])
