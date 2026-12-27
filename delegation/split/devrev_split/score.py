@@ -35,7 +35,7 @@ def review(context):
         details.append('Target missed. ' + REWORK_GUIDANCE)
     else:
         if 'passed' in state and state['passed'] is None:
-            details.append('Unscored. Inspect the protected diagnostics before proceeding.')
+            details.append('Unscored.')
         details.append(REVIEW_GUIDANCE)
     return {'instruction': '\n'.join(details)}
 

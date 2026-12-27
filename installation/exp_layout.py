@@ -160,7 +160,7 @@ def run_pair(worktree, base, pair, scope, *, commit=None, debug=True):
             else:
                 env.pop('BENCH_DEBUG', None)
             result = subprocess.run([root / entry, solution, *extra], cwd=root, env=env, timeout=timeout,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL if debug else None)
     except subprocess.TimeoutExpired:
         raise ValueError(f'{label} timed out after {timeout:g}s. {hint}') from None
     except (ValueError, OSError, RuntimeError) as error:
