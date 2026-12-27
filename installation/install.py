@@ -228,7 +228,7 @@ def create_main(context, config):
     main = context['binding']['installed_delegator_id']
     command = shlex.join(['multica', 'sop', 'run', bundles(issue['project_id'], config)['delegation'][1]])
     root = cli('issue', 'create', '--title', f'MAIN DEV: {name} feature ship',
-               '--description-stdin', '--project', issue['project_id'], '--allow-duplicate',
+               '--description-stdin', '--parent', issue['id'], '--project', issue['project_id'], '--allow-duplicate',
                '--assignee-id', main, '--status', 'backlog',
                input=f'MAIN delegates features and receives results. Run `{command}` from the target repository root.')
     state['main_issue_id'] = root['id']

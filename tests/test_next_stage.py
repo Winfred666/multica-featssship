@@ -102,6 +102,8 @@ class NextStageTests(WorkflowFixture):
         self.installer('publish', '--patch', json.dumps({'delegator': {'id': self.ids['main']}}))
         self.assertEqual(self.installer('confirm')['status'], 'finished')
         install, main = self.db()['issues'].values()
+        self.assertEqual(main['parent_issue_id'], install['id'])
+        self.assertEqual((install['status'], main['status']), ('done', 'backlog'))
         self.assertEqual(main['assignee_id'], self.ids['main'])
         self.assertEqual(config_ref(main), config_ref(install))
         self.assertTrue(set(ROLE_IDS.values()) <= config_ref(main).keys())
@@ -119,7 +121,10 @@ class NextStageTests(WorkflowFixture):
             self.assertEqual(self.installer(*command, ok=False)['error']['code'], 'invalid_transition')
         before = self.binding.read_bytes()
         main = json.loads(before)['main']
-        old = config_ref(self.db()['issues'][main])
+        db = self.db()
+        db['issues'][main]['parent_issue_id'] = None
+        self.db_path.write_text(json.dumps(db))
+        old = config_ref(db['issues'][main])
         self.git(self.source, 'remote', 'set-url', 'origin', str(self.base / 'offline'))
         self.stopped('--patch', '{"manual":false}')
         self.assertEqual(config_ref(self.db()['issues'][main]), old)
@@ -144,6 +149,7 @@ class NextStageTests(WorkflowFixture):
         self.assertEqual(self.binding.read_bytes(), before)
         issues = self.db()['issues']
         self.assertEqual(len(issues), 2)
+        self.assertIsNone(issues[main]['parent_issue_id'])
         new = config_ref(issues[main])
         self.assertEqual(new, dict(old, attachment_id=new['attachment_id']))
         self.assertEqual(config_ref(issues[self.ids['installer']]), new)
@@ -398,6 +404,10 @@ class NextStageTests(WorkflowFixture):
         (self.repo / 'online').touch()
         self.assertEqual(self.installer('resume')['status'], 'retired')
         self.assertEqual(candidates.keys(), self.db()['issues'].keys())
+        pair = json.loads(self.binding.read_text())
+        self.assertNotEqual(pair['install'], self.ids['installer'])
+        self.assertIsNone(candidates[pair['install']]['parent_issue_id'])
+        self.assertEqual(candidates[pair['main']]['parent_issue_id'], pair['install'])
         self.assertEqual((self.repo / 'attempts').read_text().count('Stage activation in progress'), 3)
 
     def test_diy_conflict_and_resume(self):

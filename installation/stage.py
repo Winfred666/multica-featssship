@@ -103,8 +103,9 @@ def successors(context):
     for role, assignee in (('install', context['agent_id']), ('main', roles['installed_delegator_id'])):
         entry = draft[role]
         if role not in stage:
+            parent = ('--parent', stage['install']) if role == 'main' else ()
             created = cli('issue', 'create', '--project', project, '--status', 'backlog', '--allow-duplicate',
-                          '--assignee-id', assignee, '--title', entry['title'],
+                          '--assignee-id', assignee, '--title', entry['title'], *parent,
                           '--description-stdin', input=entry['description'])
             stage[role] = created['id']
             context['save_state']()
