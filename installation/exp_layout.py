@@ -136,6 +136,10 @@ def run_pair(worktree, base, pair, scope, *, commit=None, debug=True):
         declared_pair(worktree, commit, pair)
     entry = pair['benchmark']
     label = f'EXP {entry} on {scope}'
+    if debug:
+        label = f'Automatic offline BENCH_DEBUG=1 connectivity check (not scoring): {label}'
+    hint = 'Check the local debug case with the absolute solution path as argv[1].'
+    root = None
     try:
         main = main_root(worktree)
         with tempfile.TemporaryDirectory() as directory:
@@ -158,11 +162,14 @@ def run_pair(worktree, base, pair, scope, *, commit=None, debug=True):
             result = subprocess.run([root / entry, solution, *extra], cwd=root, env=env, timeout=timeout,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
-        raise ValueError(f'{label} timed out after {timeout:g}s.') from None
+        raise ValueError(f'{label} timed out after {timeout:g}s. {hint}') from None
     except (ValueError, OSError, RuntimeError) as error:
+        if debug and root and isinstance(error, OSError) and str(error.filename) == str(root / entry):
+            action = 'Grant execute permission to' if isinstance(error, PermissionError) else 'Restore'
+            error = f'{error.strerror}. {action} the mapped ignored Reviewer executable in the project checkout.'
         raise ValueError(f'{label}: {error}') from None
     if debug and result.returncode:
-        raise ValueError(f'{label} exited {result.returncode} in BENCH_DEBUG=1. Expected 0.')
+        raise ValueError(f'{label} exited {result.returncode} (expected 0). {hint}')
     return result.returncode
 
 
@@ -177,7 +184,7 @@ def check_pairs(repo, commit, issue):
         except ValueError as error:
             failures.append(str(error))
     if failures:
-        raise ValueError('\n'.join(failures))
+        raise ValueError('\n'.join([*failures, 'After repair, retry approval.']))
 
 
 def variant_scope(experiment, name):

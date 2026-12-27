@@ -116,6 +116,8 @@ assert sys.argv[2:] == ['--mode', 'a b', '', '--mode', 'c']
         entry = self.repo / rows[0]['benchmark']
         script = """#!/bin/sh
 echo "$BENCH_DEBUG ${1##*/}" >> "$HOME/runs"
+echo private-output
+echo private-error >&2
 test "$BENCH_DEBUG" = 1 && grep -qx ready "$1/input" || exit 10
 """
         entry.write_text(script)
@@ -151,16 +153,33 @@ test "$BENCH_DEBUG" = 1 && grep -qx ready "$1/input" || exit 10
         manifest.write_text(json.dumps(rows))
         approve = submit('--amend')
         self.assertFalse(runs.exists())
-        failure = json.loads(self.call(*approve, cwd=tree, env=env, ok=False).stdout)
+        result = self.call(*approve, cwd=tree, env=env, ok=False)
+        self.assertNotIn('private-', result.stdout + result.stderr)
+        failure = json.loads(result.stdout)
         self.assertEqual(failure['status'], 'review')
         self.assertIn('solution/two exited 10', failure['error']['message'])
+        self.assertIn('absolute solution path', failure['error']['message'])
         self.call(*run, 'rework', '--finding', 'Fix the input.', cwd=tree, env=env)
         broken.write_text('ready')
         approve = submit('--amend')
         entry.write_text('#!/bin/sh\nexec sleep 3\n')
         timeout = self.call(*approve, cwd=tree, env=dict(env, BENCH_DEBUG_TIMEOUT='0.1'), ok=False)
         self.assertEqual(json.loads(timeout.stdout)['error']['message'].count('timed out after 0.1s'), 2)
+        self.assertIn('absolute solution path', timeout.stdout)
+        entry.chmod(0o644)
+        denied = self.call(*approve, cwd=tree, env=env, ok=False)
+        self.assertIn('execute permission', denied.stdout)
+        entry.unlink()
+        missing = json.loads(self.call(*approve, cwd=tree, env=env, ok=False).stdout)
+        self.assertEqual(missing['status'], 'review')
+        message = missing['error']['message']
+        self.assertIn('offline BENCH_DEBUG=1 connectivity check (not scoring)', message)
+        self.assertIn(rows[0]['benchmark'] + ' on solution/one', message)
+        self.assertIn('Restore the mapped ignored Reviewer executable in the project checkout', message)
+        self.assertIn('retry approval', message)
+        self.assertNotIn('Errno', message)
         entry.write_text(script)
+        entry.chmod(0o755)
         self.assertEqual(json.loads(self.call(*approve, cwd=tree, env=env).stdout)['status'], 'manual_approve')
         base = self.call('git', 'rev-parse', 'main', cwd=self.remote).stdout
         entry.write_text('#!/usr/bin/env python3\nimport deleted_comparison\n')
