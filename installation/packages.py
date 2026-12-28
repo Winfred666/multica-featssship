@@ -23,7 +23,7 @@ def main_guide(path):
     intro, heading, section = path.read_text().partition('## Before dispatching EXP\n\n')
     if heading:
         intro = intro.replace('Only a human can\nconfirm.', 'An external respondent can confirm the batch.')
-        _, separator, tail = section.partition('\n\n')
+        _, separator, tail = section.rpartition('\n\n')
         path.write_text(intro + heading + EXP_PROMPT + separator + tail)
 
 
@@ -56,7 +56,6 @@ def build(role, destination, *, name=None, settings=None):
         main_guide(destination / 'SKILL.md')
         for filename in ('batch.py', 'github_issue.py', 'experiment.py', 'environment.py'):
             shutil.copyfile(DELEGATION / 'common' / filename, destination / filename)
-        shutil.copyfile(DELEGATION / 'split' / 'PROJECT.md', destination / 'PROJECT.md')
     elif role == 'installation':
         from guardrails import POLICY, SOURCE
         (destination / POLICY.parent).mkdir(exist_ok=True)

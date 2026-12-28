@@ -112,15 +112,17 @@ def prepare(args, context):
     state.update(worktree=str(worktree), base=base)
     context['save_state']()
     index_worktree(worktree)
-    requirements = [public_checks(binding, worktree)]
+    notes = ['Prefer a module dictionary naming responsibilities, inputs and outputs. '
+             'Connect the modules in a local pipeline using the project’s format.']
     if settings.get('pipeline') or settings.get('require_pipeline'):
-        requirements.append('Commit the pipeline required by the project.')
+        notes.append('Commit the pipeline required by the project.')
     if settings.get('visual_attachment') or settings.get('require_visual'):
-        requirements.append('Link the required visual image to this issue.')
-    description = (binding['request'] + '\n\nScope: ' + binding['scope'] + '\n\nVariant: ' + binding['name'] +
-                   f'\n\nWork in {folder} on the prepared branch. Commit with `git commit -m {shlex.quote(binding["title"])}`. '
+        notes.append('Link the required visual image to this issue.')
+    description = (binding['request'] + '\n\n' + ' '.join(notes) +
+                   f'\n\nWorkspace: `{worktree}` · Scope: {binding["scope"]}\n\n'
+                   f'Commit with `git commit -m {shlex.quote(binding["title"])}`. '
                    f'For each submission, inspect `git diff --numstat {base} HEAD`. '
-                   'No integration or push-to-main.\n\n' + '\n'.join([*requirements, DEVELOPER_REPLY_GUIDANCE]))
+                   'No integration or push-to-main.\n\n' + public_checks(binding, worktree))
     cli('issue', 'update', child_id, '--description-stdin', '--no-start', input=description)
     cli('issue', 'update', child_id, '--status', 'in_progress', '--no-start')
     return {'this_round_reply_guidance': 'End this turn silently.'}

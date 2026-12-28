@@ -6,7 +6,7 @@ import shlex
 from featssship import (DELEGATION_KEY, bind_direction, check_repo, cli, config_ref, docs_work, entry_command,
                        git, has_manual, index_worktree, link_config, read_config)
 from github_issue import issue_link
-from experiment import dispatch_experiment, validate_experiment
+from experiment import dispatch_experiment, reviewer_brief, validate_experiment
 from environment import prepare_environment
 from project_python import link_feature, main_root, python, uses_python
 from thread import deliver_handoff as artifacts
@@ -92,7 +92,7 @@ def claim_children(context, batch):
         child = cli('issue', 'create', '--title', ('rev-' if experiment else '') + request['title'],
                     '--description-stdin', '--parent', main['id'], '--project', main['project_id'],
                     '--assignee-id', request['reviewer_id' if experiment else 'developer_id'],
-                    '--status', 'backlog', input=request['request'])
+                    '--status', 'backlog', input=reviewer_brief(request) if experiment else request['request'])
         link_config(child['id'], dict(ref, index=index), DELEGATION_KEY)
         children[index] = child
         last = child['number']

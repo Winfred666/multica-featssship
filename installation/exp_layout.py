@@ -22,6 +22,9 @@ DIRECTORIES = sorted({p for folder in FOLDERS for p in (folder, *folder.parents)
 MAP = 'bench_solution_maps.json'
 EXP_PROMPT = (f'For each EXP issue, copy its chosen {MAP} row (benchmark_rev, benchmark_dev, solution) into experiment. '
               'Rows may differ within one batch. One confirmation covers the batch. '
+              'Write the research goal, deliverable and shared disqualifiers in request. '
+              'Use the questions list for the exact gate, prohibited shortcuts and authorized panels, controls and budgets. '
+              'Keep Reviewer scoring instructions out of request. Leave standard workflow guidance to the templates. '
               'Dispatch derives each variant path from its name and checks both scripts offline with BENCH_DEBUG=1. '
               'Developer must pass benchmark_dev. Reviewer scores with benchmark_rev. Only a human can approve EXP integration.')
 SUBJECT = 'chore: initialize EXP layout'

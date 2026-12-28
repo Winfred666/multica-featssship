@@ -1,6 +1,7 @@
 from contextlib import chdir
 import json
 import os
+import shlex
 from unittest.mock import patch
 
 from test_workflow import MULTICA, WorkflowFixture
@@ -9,6 +10,48 @@ from featssship import DELEGATION_KEY, config_ref, feature_config, link_config, 
 
 
 class DelegationScopeTests(WorkflowFixture):
+    def test_exp_role_briefs(self):
+        config = self.read_answers()
+        config['directions'].append(dict(name='trial', type='exp', experiment=dict(require_pipeline=True, require_visual=True)))
+        self.write_answers(config)
+        self.install()
+        target = 'Reduce curve overshoot. Deliver a clipping function that preserves both endpoints. No hard-coded outputs.'
+        questions = ['Does peak error fall by 10% on panel B against the unmodified control within 30 seconds?',
+                     'Reject panel lookups and skipped curves before locked scoring.']
+        main, _, name, env, path = self.start_batch([
+            dict(name='repair', direction='message', request='Repair benchmark.'),
+            dict(name='clip-curves', direction='trial', module='Curves', action='clip curves',
+                 request=target, questions=questions, experiment=self.experiment_paths())])
+        guide = (self.repo / '.agents/skills' / name / 'SKILL.md').read_text()
+        self.assertEqual(guide.count('BENCH_DEBUG=1'), 1)
+        draft = config_ref(self.db()['issues'][main['id']], 'sop.' + name)
+        for prompt in (guide, draft['output']['instruction']):
+            self.assertIn('shared disqualifiers in request', prompt)
+            self.assertIn('questions list for the exact gate', prompt)
+        self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', path, env=env)
+        self.confirm(name, env)
+        children = {row['title']: row for row in self.db()['issues'].values() if row.get('parent_issue_id') == main['id']}
+        self.assertNotIn(config['directions'][0]['questions'][0], children['feat(message): repair']['description'])
+        review = children['rev-exp(Curves): clip curves']
+        brief = review['description']
+        self.assertTrue(brief.startswith(
+            '## Gate / Audit\n\n' + '\n\n'.join(questions) + '\n\n## Read-only target reference\n\n' + target + '\n\nWorkspace:'))
+        self.assertNotIn('module dictionary', brief)
+        self.assertNotIn('git commit', brief)
+        self.assertNotIn('--public', brief)
+        env.update(MULTICA_ISSUE_ID=review['id'], MULTICA_AGENT_ID=review['assignee_id'], MULTICA_COMMENT_ID='')
+        command = shlex.split(next(part for part in brief.split('`') if part.startswith('multica sop run ')))
+        self.call(*command, env=env)
+        self.call(*command[:4], 'prepare', env=env)
+        developer, = [row for row in self.db()['issues'].values() if row.get('parent_issue_id') == review['id']]
+        brief = developer['description']
+        self.assertTrue(brief.startswith(target + '\n\n'))
+        self.assertLess(brief.index('module dictionary'), brief.index('local pipeline'))
+        self.assertLess(brief.index('Link the required visual'), brief.index('Workspace:'))
+        self.assertLess(brief.index('Scope: solution/clip-curves/'), brief.index('--public-python'))
+        for private in [*questions, 'sandbox', 'benchmark/scripts/rev/', 'hidden evaluation']:
+            self.assertNotIn(private, brief)
+
     def test_edited_exp_batch_resumes_each_mapping_under_one_confirmation(self):
         self.write_answers(dict(self.read_answers(), directions=[dict(name='trial', type='exp')]))
         self.install()
