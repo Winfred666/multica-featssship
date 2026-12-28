@@ -6,9 +6,10 @@ metadata: {sop: symbolic}
 
 Inputs: a batch request in MAIN DEV: and optional `--config '{"issues":[{}]}'`.
 Dev defaults to `manual: true`. Preserve explicit installation or item overrides
-when setting the initial child label. After dispatch, only the child’s `manual`
-label controls human approval. Use `review_question_profile` only to override the
-question preset. Do not copy preset or direction questions into the draft.
+when setting the initial child label. After dispatch, the DEV child’s `manual`
+label determines whether human approval is required. Use `review_question_profile`
+only to override the question preset. Do not copy preset or direction questions
+into the draft.
 
 Give each issue an action or `kind: action`. MAIN writes `kind(direction): action`
 to both `issues` and `resolved`, defaulting to `feat` and the short name in words.
@@ -17,8 +18,10 @@ Use that exact subject for the DEV title and commit. Only EXP issue titles add `
 From the target repository in MAIN DEV:, run
 `multica sop run multica-featssship --thread <request UUID>`.
 Confirmation resolves Git from this installed bundle's target checkout, even
-when the callback's saved workdir is MAIN's task context. Only a human can
-confirm. Retrying the approved batch reuses saved children.
+when the callback's saved workdir is MAIN's task context. One confirmation from
+an authorized external respondent at [`outer_decide`](./controller.py) covers
+the entire batch. MAIN cannot confirm its own batch. Retrying the approved
+batch reuses saved children.
 The SoP state owns the active batch; a leftover checkpoint cannot block a new
 draft. Successful dispatch clears progress and keeps child configuration
 references. Later `--help` shows this guide; start the next draft with `--thread <request UUID>` and optional `--config`.
@@ -33,9 +36,13 @@ the current full config. Do not repeat unchanged settings or questions.
 
 ## Before dispatching EXP
 
-MAIN must read the local `experiment.test_entry` driver. Dispatch only if its
-required `benchmark/data/rev/` files exist and its numeric pass threshold is set.
-Keep setup local. [Human confirmation at `outer_decide`](./controller.py) alone authorizes scoring.
+For each EXP child, independently choose a row from `bench_solution_maps.json`
+and copy its `benchmark` and `solution` into that child’s `experiment`. Children
+in the same batch may use different rows. No REV JSON or extra arguments are required.
+
+Dispatch derives each variant path from the child’s name and checks connectivity
+offline with `BENCH_DEBUG=1`. Reviewer scores the candidate. MAIN must obtain
+human approval before integrating any EXP candidate.
 
 See `../common/batch.py` for draft guidance and `../common/experiment.py` for
 validation (packaged as `./batch.py` and `./experiment.py`).
