@@ -207,18 +207,15 @@ Set `directions[].type` to `exp` for experiments or `dev` for shipping (the defa
 Follow [MAIN’s setup guide](delegation/normal/SKILL.md#before-dispatching-exp)
 before dispatch.
 
-MAIN creates one Reviewer `exp` issue per named variant. Reviewer prepares a
-Developer child. Developer commits on the prepared branch and answers
-`candidate_ready` with a short summary of the method and public checks.
-Reviewer measures the pinned commit and reports the comparison and tradeoff.
-MAIN receives the report, the Developer’s summary and any linked visual.
+From the target repository root, MAIN prepares the Reviewer and Developer
+issues, worktree and questionnaire for each variant, then wakes only Developer.
+Developer commits in the prepared worktree and answers `candidate_ready`.
+Private measurement runs automatically. Intermediate misses go back to Developer.
 
-The original MAIN thread shows the report followed by one human decision.
-**Approve** asks MAIN to publish the measured candidate and verify it on current
-main before closing both issues. **Rework** sends the same pair back for a
-revision and fresh approval. **Cancel** closes both without publication.
-Only MAIN integrates. [Retry a failed publication](docs/workflow.md#split-experiment-flow)
-without repeating measurement or creating a DEV issue.
+Reviewer wakes once on a pass or when misses reach the configured limit.
+Only MAIN can integrate a passing candidate after human approval.
+See the [split experiment flow](docs/workflow.md#split-experiment-flow) for
+retries, reports and decisions.
 
 感谢 [LINUX DO](https://linux.do/) 社区的支持。
 

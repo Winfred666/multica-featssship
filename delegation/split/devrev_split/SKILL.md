@@ -1,25 +1,40 @@
 ---
 name: multica-featssship-devrev-split
-description: Measure experiment revisions and hand human-approved results to MAIN.
+description: Review automatically measured experiments and hand human-approved results to MAIN.
 metadata: {sop: symbolic}
 ---
 
-Reviewer runs `multica sop run multica-featssship-devrev-split --thread <thread>`
-using the thread in the Reviewer exp issue description, from the target repository.
-Prepare the Developer exp child, then wait
-for its native questionnaire answer. Developer does not run this SoP.
-Developer commits in the prepared worktree and answers `candidate_ready` with
-`--summary`: one short route paragraph covering the method and public checks.
-Commit any required pipeline and link the visual as the project requires.
-Keep pipeline code, paths and links out of the summary and review.
+MAIN prepares the Reviewer (REV) issue, its Developer (DEV) child, the variant
+worktree and the questionnaire. Dispatch wakes only Developer. MAIN and Reviewer
+run repository-local SoP commands from the target repository root.
 
-Reviewer inspects the pinned variant and runs `measure`. If it passes,
-follow the live `report` instructions.
-Wait for the human questionnaire. Rework returns to the same Developer for
-a revised commit, a new measurement and a fresh decision. Cancel ends both
-issues. Neither experiment role merges or pushes main.
+Developer works from the prepared DEV worktree root. Use the public check
+command in the DEV issue, commit the variant and answer the linked
+`candidate_ready` question on REV. In `--summary`, describe the method and public
+checks in one short paragraph. In `--changes`, map the three largest changed
+paths to behavior summaries as JSON. Commit any required pipeline and link
+the visual as the project requires. Keep pipeline code, paths and links out
+of the summary and review. Developer does not run this SoP.
 
-On approval, only MAIN runs the handoff command from the target checkout
-on the MAIN issue, `multica sop run multica-featssship-devrev-split integrate --issue <Reviewer issue ID>`.
+The callback repeats the public check, pins the commit and measures it privately.
+Until scored misses reach `experiment.max_attempts`, only Developer receives
+a new question after each miss. Revise the variant and resubmit. Keep private
+inputs, logs and results isolated from Developer and candidate code.
+
+Reviewer wakes once on a pass (`report`) or the last allowed miss
+(`failure_report`). From REV, resume with
+`multica sop run multica-featssship-devrev-split` and follow the report
+instructions. Return suspect passes for rework. Otherwise submit the report
+for a human decision. Only a pass can be approved. Rework requires a revised
+commit from the same Developer, fresh measurement and a new decision. Cancel
+ends both issues. Neither Developer nor Reviewer merges or pushes main.
+
+After human approval, only MAIN runs the following command on the MAIN issue
+from the target repository root.
+
+```sh
+multica sop run multica-featssship-devrev-split integrate --issue "$REVIEWER_ISSUE_ID"
+```
+
 If publication or verification fails, preserve both issues and the worktree.
 Resolve the blocker and retry the same command. Never dispatch another DEV issue.

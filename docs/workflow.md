@@ -257,32 +257,35 @@ exit guidance. See `multica sop dev docs` for completion modes.
 ## Split experiment flow
 
 Follow [MAIN’s setup guide](../delegation/normal/SKILL.md#before-dispatching-exp)
-before dispatch.
+before dispatch. Run MAIN and Reviewer SoP commands from the target repository
+root so Multica resolves the repository-local skills. Run Developer commands
+from the root of the prepared DEV worktree.
 
-```text
-MAIN: delegation (same native batch confirmation)
-  -> Reviewer exp issue: ready -> prepare -> develop (addressed to Developer)
-       -> Developer exp issue: commit variant -> candidate_ready --summary TEXT
-     -> review -> measure -> report -> submit -> manual_approve
-          Approve -> MAIN integration -> verified publication -> both done
-          Rework  -> develop on the same branch
-          Cancel  -> both cancelled
-```
+For each variant, MAIN prepares the Reviewer issue (REV), its Developer child
+(DEV), the worktree and the questionnaire on REV. MAIN wakes only Developer
+by forwarding the question to the DEV thread with a mention. Retrying an
+interrupted dispatch reuses the saved pair and base.
 
-MAIN supplies the Reviewer thread via `--thread`. Reviewer prepares a Developer
-thread. The engine publishes the questionnaire on the Reviewer issue and
-forwards the link with a Developer mention. Developer answers `candidate_ready`
-via `!sop-remote` on the linked question. Multica executes the callback as
-Reviewer on the Reviewer issue. The callback pins the Developer commit, links
-the answered question and wakes Reviewer once in the original thread. Reviewer
-resumes `review` in the saved SoP workdir. The candidate stays in the Developer
-worktree.
+Developer commits the variant and answers the linked `candidate_ready` question
+via `!sop-remote` with `--summary` and `--changes`. The callback checks the
+committed variant with `benchmark_dev`. On failure, fix the variant and retry
+the same question. On success, the callback pins the commit and automatically
+runs `benchmark_rev` in the [private evaluation environment](#private-evaluation-boundary).
 
-Reviewer submits the measured report before the engine forwards a single
-human questionnaire to the original MAIN thread. Both issues stay `in_review`.
-Resuming reuses the report and question.
-The callback checks the native member reply to the active question on the
-Reviewer issue. The `manual` label has no effect on experiments.
+| Private result | Next action |
+| --- | --- |
+| Miss below `experiment.max_attempts` | Only Developer gets a new question. Revise and resubmit on the same branch without waking Reviewer. |
+| Pass | Reviewer wakes once in `report` to audit the candidate. Return a suspect pass for rework or submit the report for human approval. |
+| Miss at the limit | Reviewer wakes once in `failure_report` to submit a failure report. A human can request rework or cancel. |
+
+Only scored misses count toward the limit (default 5). Reviewer resumes on REV
+with `multica sop run multica-featssship-devrev-split`. Submitting the report
+puts both issues `in_review` and forwards one human questionnaire to the
+original MAIN thread. A pass opens `manual_approve`. A failure report opens
+`manual_heal` with only **Rework** and **Cancel**. Resuming reuses the report
+and question.
+The callback checks the native member reply to the active question on REV.
+The `manual` label has no effect on experiments.
 
 **Approve** hands the pinned commit to MAIN after the decision is saved.
 From the MAIN issue, its assigned delegator runs the following command in
@@ -303,9 +306,11 @@ after resolving the blocker. An already published revision skips the push.
 No DEV issue or new evaluation is needed.
 
 **Rework** returns both issues to `in_progress` and asks the same Developer for a
-changed candidate. Reviewer measures the revision once and submits a new report
-for a fresh decision. **Cancel** closes both as cancelled and releases the local
-experiment without changing main.
+changed candidate. The callback measures it automatically. A new report and
+human decision are required before integration.
+
+**Cancel** closes both as cancelled and releases the local experiment without
+changing main.
 
 The existing owner/filename/index config links resolve installation roles,
 directions, scope and questions. Developer receives the same public reference.
@@ -326,9 +331,10 @@ Set `visual_attachment` in the experiment settings or Developer issue metadata
 to select a linked image. Otherwise the callback looks for one among the issue's
 independent artifacts and attachments. Set `require_visual` to require an image.
 
-Reviewer uses the protected results to compare the candidate with the baseline.
-`featssship.experiment_evaluation` records the pass, base and candidate commits,
-variant, route, link to the Developer answer and any visual.
+On a pass or the final allowed miss, `featssship.experiment_evaluation` records
+the outcome, miss count, base and candidate commits, variant, route, link to
+the Developer answer and any visual. Reviewer compares the candidate with the
+baseline in the report.
 
 ### Private evaluation boundary
 
@@ -337,6 +343,7 @@ each other’s files even with mode 0600. Keep hidden inputs, checks, logs and
 results inaccessible to the Developer and candidate code. Never put them in
 shared settings, issue comments or SoP state.
 
-If setup fails, Reviewer inspects protected logs and retries `measure` on the
-same commit after repair. Keep the rules, data and solution unchanged. If the
-fault persists, report it without private details and leave review pending.
+If private setup fails or the benchmark returns no score, the attempt count
+stays unchanged. After repair, retry the same question on the pinned commit.
+Keep the rules, data and solution unchanged. If the fault persists, report it
+without private details and leave the question pending.
