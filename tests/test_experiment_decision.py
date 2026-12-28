@@ -219,16 +219,26 @@ sys.exit(int(urlopen(request).read()))
         self.ws.call('git', 'commit', '-m', 'exp(Ranking): try alpha', cwd=self.tree)
         self.answer('candidate_ready', 'agent', summary='Public checks passed.')
 
+    def submit_report(self, gate, previous=None, challenge=False):
+        before = len(self.ws.db()['comments'])
+        report = self.ws.review_report(self.env, SKILL, challenge=challenge)
+        if challenge:
+            with patch.dict(self.env, FEATSSSHIP_FAIL_REPORT='1'):
+                failed = self.step('submit', '--pdf', report, ok=False)
+            self.assertEqual(failed['status'], 'report')
+            self.assertIn('upload unavailable', failed['error']['message'])
+            self.assert_pair('in_progress')
+            self.assertNotIn('report_id', self.saved())
+        self.assertEqual(self.step('submit', '--pdf', report)['status'], gate)
+        self.assert_pair('in_review')
+        self.published = self.ws.published_report(self.issue, previous)
+        return self.ws.assert_approval_attachment(self.issue, SKILL, self.published, before)
+
     def report(self, score, previous=None):
         self.candidate(score)
         self.step('measure')
-        report = self.ws.review_report(self.env, SKILL)
-        before = len(self.ws.db()['comments'])
-        self.assertEqual(self.step('submit', '--pdf', report)['status'], 'manual_approve')
-        self.published = self.ws.published_report(self.issue, previous)
+        card, forward = self.submit_report('manual_approve', previous)
         state, db = self.saved(), self.ws.db()
-        self.assert_pair('in_review')
-        card, forward = self.ws.assert_approval_attachment(self.issue, SKILL, self.published, before)
         self.assertEqual(card['parent_id'], self.source)
         self.assertEqual((forward['issue_id'], forward['parent_id']), (self.main, self.thread))
         self.assertIn('[visual](/plot)', forward['content'])
@@ -295,13 +305,13 @@ class ExperimentDecisionTests(ExperimentFixture):
         self.assertEqual(self.step('measure')['status'], 'review')
         self.assertEqual(self.saved()['failure_count'], 4)
         self.setup_fault = False
-        self.assertEqual(self.step('measure')['status'], 'manual_heal')
-        state = self.saved()
-        self.assertEqual(state['failure_count'], 5)
-        self.assertNotIn('featssship.experiment_evaluation', self.ws.db()['issues'][self.issue]['metadata'])
-        rows = {row['id']: row for row in self.ws.db()['comments']}
-        card = rows[state['questionnaire']['que_comment_id']]
-        forward = rows[state['questionnaire']['forwarded_comment_id']]
+        self.assertEqual(self.step('measure')['status'], 'report')
+        evaluation = config_ref(self.ws.db()['issues'][self.issue], 'featssship.experiment_evaluation')
+        self.assertIs(evaluation['passed'], False)
+        self.assertEqual((evaluation['failure_count'], evaluation['commit']), (5, self.saved()['commit']))
+        card, forward = self.submit_report('manual_heal', challenge=True)
+        self.assertIn('failure report', forward['content'])
+        self.assertNotIn('/plot', forward['content'])
         self.assertEqual((forward['issue_id'], forward['parent_id']), (self.main, self.thread))
         choices = json.loads(card['content'].split('\n', 1)[1])['next_step']
         self.assertEqual([choice['instruction'] for choice in choices], ['Rework', 'Cancel'])
@@ -318,12 +328,7 @@ class ExperimentDecisionTests(ExperimentFixture):
         self.assertEqual(self.saved()['commit'], commit)
         self.assertEqual(self.saved()['failure_count'], 0)
         self.assertEqual(self.measurements, ['1', '2', '3', '4', '3', '3', '8'])
-        report = self.ws.review_report(self.env, SKILL, challenge=True)
-        with patch.dict(self.env, FEATSSSHIP_FAIL_REPORT='1'):
-            failed = self.step('submit', '--pdf', report, ok=False)
-            self.assertEqual(failed['status'], 'report')
-            self.assertIn('upload unavailable', failed['error']['message'])
-            self.assertNotIn('report_id', self.saved())
+        self.submit_report('manual_approve', self.published, challenge=True)
         self.assertNotIn('unpublished client output', json.dumps(self.ws.db()))
 
     def test_cancel(self):

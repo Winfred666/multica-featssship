@@ -121,7 +121,8 @@ class ExperimentTests(unittest.TestCase):
                 run_pair(tree, self.base, self.pair, self.pair['args'][0], commit=state['commit'])
             with self.assertRaisesRegex(ValueError, message):
                 self.actions['submit'](SimpleNamespace(pdf='report.pdf'), context)
-        state.update(commit=self.base, variant='mapping', submission='answer', passed=True, report_id='report', report_digest='digest')
+        state.update(commit=self.base, variant='mapping', submission='answer', passed=True, failure_count=0,
+                     report_id='report', report_digest='digest')
         context['issue']['metadata'][self.actions['EVALUATION_KEY']] = state
         manifest.write_text('[]')
         self.assertEqual(select_pair(tree, self.base, self.pair, context['issue']), self.pair)
@@ -268,19 +269,25 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(context['state']['visual']['id'], 'attached')
         self.assertNotIn('design.txt', json.dumps(context['state']))
 
-    def test_interrupted_report_reuses_pass_and_upload(self):
+    def test_interrupted_report_reuses_sixth_miss_and_upload(self):
         _, args, context = self.variant('resume')
         actions, state, issue = self.actions, context['state'], context['issue']
         state.update(commit=self.base, variant='resume', route=args.summary,
                      submission='https://app.fixture.invalid/fixture/issues/resume#comment-answer',
-                     visual=None, passed=True)
+                     visual=None, passed=False, failure_count=6)
         issue.update(status='in_progress', assignee_id='reviewer')
         context.update(agent_id='reviewer', args=SimpleNamespace(thread=None))
         actions['feature_config'] = Mock(return_value=context['binding'])
         actions['evaluate'] = Mock()
         metadata = issue['metadata']
         actions['link_config'] = lambda owner, value, key: metadata.update({key: json.dumps(value)})
-        actions['measure'](None, context)
+        self.assertEqual(actions['measure'](None, context)['phase'], 'report')
+        key = actions['EVALUATION_KEY']
+        evidence = json.loads(metadata[key])
+        for mismatch in (dict(commit='other'), dict(passed=True), dict(failure_count=4)):
+            with patch.dict(metadata, {key: dict(evidence, **mismatch)}), self.assertRaisesRegex(ValueError, 'Measure'):
+                actions['submit'](SimpleNamespace(pdf='report.pdf'), context)
+        self.upload.assert_not_called()
         self.upload.return_value = dict(id='report-id', issue_id=context['issue_id'], artifact_revision=1, filename='review.pdf',
                                         uploader_id='reviewer')
         context['save_state'].reset_mock()
@@ -300,7 +307,8 @@ class ExperimentTests(unittest.TestCase):
         context['save_state'].assert_called_once_with()
         self.assertEqual(issue['status'], 'in_progress')
         actions['observed'](context)
-        actions['submit'](SimpleNamespace(pdf='report.pdf'), context)
+        result = actions['submit'](SimpleNamespace(pdf='report.pdf'), context)
+        self.assertEqual(result['phase'], 'manual_heal')
         self.assertEqual(issue['status'], 'in_review')
         actions['comment'].assert_not_called()
         self.upload.assert_called_once()

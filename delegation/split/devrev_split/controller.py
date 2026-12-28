@@ -11,7 +11,7 @@ from exp_layout import check_pairs, public_checks, run_pair
 from review_flow import publish_report
 from shipping import COMPLETION_EDGES, approval_options, completion_nodes, require_replay
 from thread import deliver_handoff as artifacts, handoff_on_save, require_member_answer
-from score import LOG_RESULT, REVIEW_GUIDANCE, evaluate, needs_heal, report, review
+from score import REVIEW_GUIDANCE, evaluate, needs_heal, report, report_context, review
 from sop import Branch, Completed, Option, Parameter, State, Workflow
 
 DEVELOPER_REPLY_GUIDANCE = (
@@ -224,9 +224,8 @@ def submitted(args, context):
 def measure(args, context):
     """```dot
     digraph measure { pinned_commit -> driver -> measurement;
-        measurement -> report [label="pass, reset count"];
-        measurement -> review [label="unscored halt or misses 1-4"];
-        measurement -> manual_heal [label="fifth or later miss"]; }
+        measurement -> report [label="pass or fifth and later miss"];
+        measurement -> review [label="unscored halt or misses 1-4"]; }
     ```"""
     state = context['state']
     if state.get('passed') is None:
@@ -235,12 +234,10 @@ def measure(args, context):
             return {'phase': 'review'}
         state['failure_count'] = 0 if state['passed'] else state.get('failure_count', 0) + 1
         context['save_state']()
-    if needs_heal(state):
-        pair_status(context, 'in_review')
-        return {'phase': 'manual_heal', 'this_round_reply_guidance': LOG_RESULT + ' End this turn silently.'}
-    if not state['passed']:
+    if not state['passed'] and not needs_heal(state):
         return {'phase': 'review'}
-    evidence = {key: state[key] for key in ('variant', 'base', 'commit', 'route', 'submission', 'visual', 'passed')}
+    evidence = {key: state[key] for key in ('variant', 'base', 'commit', 'route', 'submission', 'visual',
+                                           'passed', 'failure_count')}
     settings = context['binding'].get('experiment', {})
     baseline = context['issue']['metadata'].get('baseline_score', settings.get('baseline_score'))
     if baseline is not None:
@@ -251,31 +248,38 @@ def measure(args, context):
 
 def submit(args, context):
     """```dot
-    digraph submit { saved_evidence -> reviewer_pdf -> human_decision; }
+    digraph submit { saved_evidence -> verify_pdf -> publish;
+        publish -> manual_approve [label="pass"];
+        publish -> manual_heal [label="budget exhausted"]; }
     ```"""
     require_replay(context)
     state = context['state']
     check_pairs(Path(state['worktree']), state['commit'], context['issue'], context['binding'])
     evidence = config_ref(context['issue'], EVALUATION_KEY)
-    if not evidence or not evidence.get('passed') or any(evidence[key] != state[key] for key in ('commit', 'variant', 'submission')):
+    if (not evidence or evidence.get('passed') is not state.get('passed')
+            or any(evidence.get(key) != state[key] for key in ('base', 'commit', 'variant', 'submission', 'failure_count'))):
         raise ValueError('Measure this candidate before reporting.')
-    publish_report(context, args.pdf)
+    publication = report_context(context)
+    publish_report(publication, args.pdf)
+    state.update(report_id=publication['state']['report_id'], report_digest=publication['state']['report_digest'])
     context['save_state']()
     pair_status(context, 'in_review')
-    return {'this_round_reply_guidance': 'End this turn silently.'}
+    return {'phase': 'manual_approve' if state['passed'] else 'manual_heal',
+            'this_round_reply_guidance': 'End this turn silently.'}
 
 
 def human(context):
     binding, state = context['binding'], context['state']
-    owner = {'issue_id': binding['main_issue_id'], 'thread': binding['dispatch_thread'], 'id': None}
+    owner = {'issue_id': binding['main_issue_id'], 'thread': binding['dispatch_thread'], 'id': None,
+             'attachment_id': state['report_id']}
     if context['phase'] == 'manual_heal':
-        return dict(owner, content=f"/note {state['variant']} missed the target. Request rework or cancel this experiment.")
+        return dict(owner, content=f"/note {state['variant']} missed the target. See the attached failure report.")
     reviewer = context['issue'].get('identifier') or context['issue_id']
     content = (f"/note Review {state['variant']}\n\n[Developer’s route]({state['submission']}): {state['route']} "
                f"[candidate {state['commit'][:12]}](./{reviewer})")
     if state['visual']:
         content += ' · [visual](' + state['visual']['url'] + ')'
-    return dict(owner, content=content, attachment_id=state['report_id'])
+    return dict(owner, content=content)
 
 
 def decide(args, context):
@@ -318,12 +322,12 @@ workflow = Workflow(
     State('review', 'Inspect the pinned variant.', precheck=observed, owner=reviewer,
           view=review, preview=REVIEW_GUIDANCE),
     Option('measure', 'Score the pinned candidate with benchmark_rev.', measure),
-    Branch('measurement', 'Pass, unscored halt, first four misses or fifth and later misses?'),
-    State('manual_heal', 'Target missed. Request rework on this pair or cancel the experiment?',
+    Branch('measurement', 'Report a pass or miss 5+? Return unscored runs and misses 1-4 to review.'),
+    State('manual_heal', 'Review the attached failure report. Request rework or cancel?',
           precheck=observed, owner=human),
     State('report', 'Write the measured conclusion.', precheck=observed, owner=reviewer,
-          view=report, preview='Reviewer: report the measured result.'),
-    Option('submit', 'Verify the submitted Typst Daily Report and send the original route to MAIN.', submit,
+          view=report, preview='Reviewer: report the pass or exhausted budget.'),
+    Option('submit', 'Verify and publish the Typst Daily Report for human review.', submit,
            params=(Parameter('--pdf', 'Submitted release/report.pdf'),)),
     State('manual_approve', 'Adopt this variant and cancel its module competitors after integration?', precheck=observed, owner=human),
     *approval_options('approve', decide, decide),
@@ -337,9 +341,9 @@ workflow = Workflow(
     edges=(('ready', 'setup_fault'), ('setup_fault', 'ready'), ('ready', 'prepare'), ('prepare', 'develop'),
            ('develop', 'candidate_ready'), ('candidate_ready', 'review'),
            ('review', 'measure'), ('measure', 'measurement'), ('review', 'rework'),
-           ('measurement', 'report'), ('measurement', 'review'), ('measurement', 'manual_heal'),
+           ('measurement', 'report'), ('measurement', 'review'),
+           ('report', 'submit'), ('submit', 'manual_approve'), ('submit', 'manual_heal'),
            ('manual_heal', 'rework'), ('manual_heal', 'cancel'),
-           ('report', 'submit'), ('submit', 'manual_approve'),
            ('manual_approve', 'approve'), ('approve', 'integration'), ('integration', 'integrate'),
            ('integrate', 'merge_result'), ('merge_result', 'manual_approve'),
            *COMPLETION_EDGES, ('push', 'review'), ('manual_approve', 'rework'),

@@ -16,7 +16,7 @@ REVIEW_GUIDANCE = (
 
 
 def needs_heal(state):
-    return state.get('passed') is False and state['failure_count'] >= 5
+    return state.get('passed') is False and state.get('failure_count', 0) >= 5
 
 
 def submission(context):
@@ -52,9 +52,27 @@ def evaluate(context):
     return {0: True, 10: False}.get(code)
 
 
+def report_context(context):
+    """Use one outcome-qualified revision in the shared report prompt and reference check."""
+    state = context['state']
+    if state.get('passed') is True:
+        outcome = 'pass'
+    elif needs_heal(state):
+        outcome = 'budget_exhausted'
+    else:
+        raise ValueError('Measure a pass or at least five misses before reporting.')
+    reference = f"EXP {outcome} {state['commit']}"
+    return dict(context, state=dict(state, commit=reference))
+
+
 def report(context):
-    return {'instruction': '\n'.join([*submission(context), LOG_RESULT, report_instructions(context),
-                                     'Compare at least two candidate proposals and report whether the evidence shows '
-                                     'the adopted solution is better than the alternatives. '
-                                     'Compare measurements with the baseline when available, explain tradeoffs, '
-                                     'and flag any claimed gains the evidence cannot support.'])}
+    state = context['state']
+    conclusion = (f"Target missed after {state['failure_count']} attempts. Assess rework or cancellation."
+                  if needs_heal(state) else 'Target met. Assess adoption.')
+    return {'instruction': '\n'.join([
+        *submission(context), LOG_RESULT, conclusion, report_instructions(report_context(context)),
+        'Compare the measured candidate with the control (baseline) and at least one alternative. '
+        'Summarize the attempt history, identify the best pin and distinguish it from the current revision. '
+        'Explain the failure diagnosis and tradeoffs. Flag missing evidence and unsupported gains.',
+        'Run submit --pdf release/report.pdf.'
+    ])}

@@ -39,7 +39,8 @@ print(Path(sys.argv[2]).with_name('rules.json').read_text())
             self.assertEqual(response['status'], state['status'])
             return response
 
-        self.assertIn(project, step()['instruction'])
+        instruction = step()['instruction']
+        self.assertIn(project, instruction)
         if challenge:
             step(action, ok=False)
             step(action, '--pdf', report, ok=False)
@@ -51,17 +52,28 @@ print(Path(sys.argv[2]).with_name('rules.json').read_text())
         url = 'https://github.com/org/repo'
         ref = (dict(label='Revision', url=url + '/commit/' + state['commit']) if challenge
                else dict(label='Revision ' + state['commit'], url=url))
+        if action == 'submit':
+            outcome = 'pass' if state['passed'] else 'budget_exhausted'
+            ref['label'] = f"EXP {outcome} {state['commit']}"
+            self.assertIn(ref['label'], instruction)
         rules = dict(author=env['MULTICA_AGENT_ID'], pdf='fixture-digest-' + state['commit'])
         receipt = report.with_name('rules.json')
         if challenge:
             receipt.write_text(json.dumps(dict(rules, author='other', references=[ref])))
             step(action, '--pdf', report, ok=False)
             wrong = dict(label='Old revision', url=url + '/commit/' + '0' * 40)
-            for invalid in (rules, dict(rules, references=[]), dict(rules, references=[wrong])):
+            invalid_reports = [rules, dict(rules, references=[]), dict(rules, references=[wrong])]
+            if action == 'submit':
+                opposite = 'budget_exhausted' if state['passed'] else 'pass'
+                mismatch = dict(ref, label=f"EXP {opposite} {state['commit']}")
+                invalid_reports.append(dict(rules, references=[mismatch]))
+            for invalid in invalid_reports:
                 receipt.write_text(json.dumps(invalid))
                 rejected = step(action, '--pdf', report, ok=False)
                 self.assertIn('current submission', rejected['error']['message'])
-            self.assertFalse(any(a['filename'] == 'review.pdf' for a in self.db()['attachments'].values()))
+            for key, row in self.db()['attachments'].items():
+                if row['filename'] == 'review.pdf':
+                    self.assertEqual(row, db['attachments'].get(key))
         receipt.write_text(json.dumps(dict(rules, references=[ref])))
         return report
 
