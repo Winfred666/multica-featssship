@@ -88,7 +88,7 @@ class ExperimentTests(unittest.TestCase):
         git(self.repo, 'worktree', 'add', '-b', binding['branch'], str(tree), self.base)
         state = dict(workdir=str(self.repo), worktree=str(tree), base=self.base, developer_issue_id=name,
                      review_thread='review-thread', questionnaire={'que_comment_id': 'question-' + name, 'forwarded_comment_id': 'prompt-' + name})
-        context = dict(phase='develop', native_comment_id='answer-' + name, native_issue_id='review-' + name,
+        context = dict(skill='split-feature', phase='develop', native_comment_id='answer-' + name, native_issue_id='review-' + name,
                        workspace_id='workspace', issue_identifier='review-' + name,
                        state=state, binding=binding, issue_id='review-' + name, issue={'metadata': {}}, save_state=Mock())
         self.actions['cli'].return_value = dict(id=name, metadata={})
@@ -275,7 +275,8 @@ class ExperimentTests(unittest.TestCase):
         state.update(commit=self.base, variant='resume', route=args.summary,
                      submission='https://app.fixture.invalid/fixture/issues/resume#comment-answer',
                      visual=None, passed=False, failure_count=6)
-        issue.update(status='in_progress', assignee_id='reviewer')
+        issue.update(status='in_progress', assignee_id='reviewer', parent_issue_id='original-main')
+        state['status'] = 'failure_report'
         context.update(agent_id='reviewer', args=SimpleNamespace(thread=None))
         actions['feature_config'] = Mock(return_value=context['binding'])
         actions['evaluate'] = Mock()

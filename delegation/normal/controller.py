@@ -91,7 +91,7 @@ def claim_children(context, batch):
         save_state(context, state)
         child = cli('issue', 'create', '--title', ('rev-' if experiment else '') + request['title'],
                     '--description-stdin', '--parent', main['id'], '--project', main['project_id'],
-                    '--assignee-id', request['reviewer_id' if experiment else 'developer_id'],
+                    '--assignee-id', request['delegator_id' if experiment else 'developer_id'],
                     '--status', 'backlog', input=reviewer_brief(request) if experiment else request['request'])
         link_config(child['id'], dict(ref, index=index), DELEGATION_KEY)
         children[index] = child
@@ -110,13 +110,11 @@ def dispatch_requests(context, batch):
     for index, request in enumerate(batch):
         try:
             child = children[index]
-            if child['status'] != 'backlog':
-                continue
             if request['type'] == 'exp':
                 dispatch_experiment(child, request)
-            else:
+            elif child['status'] == 'backlog':
                 dispatch_item(child, request)
-            cli('issue', 'status', child['id'], 'todo')
+                cli('issue', 'status', child['id'], 'todo')
         except ValueError as error:
             failures.append('issues[' + str(index) + '] ' + request['name'] + ': ' + str(error))
     if failures:

@@ -1,7 +1,6 @@
 from contextlib import chdir
 import json
 import os
-import shlex
 from unittest.mock import patch
 
 from test_workflow import MULTICA, WorkflowFixture
@@ -10,6 +9,31 @@ from featssship import DELEGATION_KEY, config_ref, feature_config, link_config, 
 
 
 class DelegationScopeTests(WorkflowFixture):
+    def test_retry_after_pair_activation_publishes_one_question(self):
+        skill = 'multica-featssship-devrev-split'
+        self.write_answers(dict(self.read_answers(), directions=[dict(name='trial', type='exp')]))
+        self.install()
+        main, _, name, env, path = self.start_batch([
+            dict(name='one', module='score', action='one', request='Score at least 5.', experiment=self.experiment_paths())])
+        self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', path, env=env)
+        command, actor = self.batch_callback(name, env)
+        actor['MULTICA_SOP_SKILL_ROOTS'] = str(self.repo / '.agents/skills')
+        failure = dict(actor, FEATSSSHIP_FAIL_KEY='sop.' + skill, FEATSSSHIP_FAIL_AT='5')
+        failed = self.call(*command, cwd=self.base, env=failure, ok=False)
+        self.assertIn('Interrupted before metadata write', failed.stdout)
+        db = self.db()
+        review, = [row for row in db['issues'].values() if row.get('parent_issue_id') == main['id']]
+        pending = config_ref(review, 'sop.' + skill)
+        self.assertEqual((review['status'], pending['status']), ('in_progress', 'ready'))
+        self.call(*command, cwd=self.base, env=actor)
+        resumed = self.db()
+        self.assertEqual(resumed['issues'].keys(), db['issues'].keys())
+        state = config_ref(resumed['issues'][review['id']], 'sop.' + skill)
+        self.assertEqual((state['status'], state['workdir']), ('develop', str(self.repo)))
+        forward, = [row for row in resumed['comments'] if 'mention://agent/' in row['content']]
+        self.assertEqual(forward['issue_id'], pending['developer_issue_id'])
+        self.assertEqual(forward['id'], state['questionnaire']['forwarded_comment_id'])
+
     def test_exp_role_briefs(self):
         config = self.read_answers()
         config['directions'].append(dict(name='trial', type='exp', experiment=dict(require_pipeline=True, require_visual=True)))
@@ -39,10 +63,7 @@ class DelegationScopeTests(WorkflowFixture):
         self.assertNotIn('module dictionary', brief)
         self.assertNotIn('git commit', brief)
         self.assertNotIn('--public', brief)
-        env.update(MULTICA_ISSUE_ID=review['id'], MULTICA_AGENT_ID=review['assignee_id'], MULTICA_COMMENT_ID='')
-        command = shlex.split(next(part for part in brief.split('`') if part.startswith('multica sop run ')))
-        self.call(*command, env=env)
-        self.call(*command[:4], 'prepare', env=env)
+        self.assertNotIn('multica sop run', brief)
         developer, = [row for row in self.db()['issues'].values() if row.get('parent_issue_id') == review['id']]
         brief = developer['description']
         self.assertTrue(brief.startswith(target + '\n\n'))
@@ -99,17 +120,17 @@ test "$1" = "$PWD/solution/{variant}/{variant}" && test -f "$1/score"
         failed = self.call(*command, env=dict(confirm, FEATSSSHIP_FAIL_KEY='git_base_commit', FEATSSSHIP_FAIL_AT='3'), ok=False)
         self.assertIn('Interrupted before metadata write', failed.stdout)
         pending = children()
-        self.assertCountEqual([row['status'] for row in pending.values()], ['todo', 'backlog', 'todo'])
+        self.assertCountEqual([row['status'] for row in pending.values()], ['in_progress', 'backlog', 'in_progress'])
         self.call('git', 'commit', '--allow-empty', '-m', 'Advance main')
         self.call('git', 'push', 'origin', 'main')
         self.call(*command, env=confirm)
         resumed = children()
         self.assertEqual(resumed.keys(), pending.keys())
         for child in resumed.values():
-            self.assertEqual(child['assignee_id'], config_ref(main)['installed_reviewer_id'])
+            self.assertEqual(child['assignee_id'], main['assignee_id'])
             link = config_ref(child, DELEGATION_KEY)
             self.assertEqual(link['attachment_id'], attachment['id'])
-            self.assertEqual((child['status'], child['metadata']['git_base_commit']), ('todo', base))
+            self.assertEqual((child['status'], child['metadata']['git_base_commit']), ('in_progress', base))
             variant = variants[link['index']]
             self.assertIn(f'Scope: solution/{variant}/{variant}/', child['description'])
 

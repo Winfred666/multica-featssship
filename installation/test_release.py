@@ -116,7 +116,7 @@ class ReleaseTests(unittest.TestCase):
         ws.git('add', '.env.example')
         self.assertIn('credentials', ws.git('hook', 'run', 'pre-commit', rejects=True))
 
-    def test_update_keeps_verification_and_reviewer_command(self):
+    def test_update_keeps_verification_and_experiment_dispatch(self):
         ws = self.fixture(test_next_stage.NextStageTests)
         python = ws.python_project()
         (ws.installer_package / 'project.py').write_text(
@@ -147,26 +147,23 @@ class ReleaseTests(unittest.TestCase):
         main, _, name, env, draft = ws.start_batch([dict(name='score', direction='grid', module='search', action='try grid',
                                                         request='Try a grid.', experiment=paths)])
         ws.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', draft, env=env)
-        ws.confirm(name, env)
-        db = ws.db()
-        exp, = [issue for issue in db['issues'].values() if issue.get('parent_issue_id') == main['id']]
-        skill = skill_name('split-feature')
-        thread = next(row['id'] for row in db['comments'] if row['issue_id'] == exp['id'])
-        actor = dict(env, MULTICA_AGENT_ID=exp['assignee_id'], MULTICA_ISSUE_ID=exp['id'], MULTICA_COMMENT_ID='')
-        exp_run = [MULTICA, 'sop', 'run', skill]
-        ws.call(*exp_run, '--thread', thread, env=actor)
+        confirm, dispatch = ws.batch_callback(name, env)
         indexer = ws.base / 'bin/codegraph'
         original = indexer.read_text()
         indexer.write_text('#!/bin/sh\nexit 1\n')
-        failed = ws.call(*exp_run, 'prepare', env=actor, ok=False)
+        failed = ws.call(*confirm, env=dispatch, ok=False)
         self.assertIn('CodeGraph', failed.stdout)
+        db = ws.db()
+        exp, = [issue for issue in db['issues'].values() if issue.get('parent_issue_id') == main['id']]
+        skill = skill_name('split-feature')
+        actor = dict(env, MULTICA_AGENT_ID=exp['assignee_id'], MULTICA_ISSUE_ID=exp['id'], MULTICA_COMMENT_ID='')
         pending = config_ref(ws.db()['issues'][exp['id']], 'sop.' + skill)
         tree = ws.repo / '.git/featsship' / pending['developer_issue_id']
         score = tree / 'solution/score/score'
         self.assertEqual(score.read_text(), '0')
         score.write_text('8')
         indexer.write_text(original)
-        ws.call(*exp_run, 'prepare', env=actor)
+        ws.call(*confirm, env=dispatch)
         db = ws.db()
         state = config_ref(db['issues'][exp['id']], 'sop.' + skill)
         self.assertEqual(Path(state['worktree']), tree)

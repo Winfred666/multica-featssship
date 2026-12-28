@@ -5,7 +5,7 @@ from pathlib import Path
 
 from diff_report import CHANGES_GUIDANCE, diff_table, parse_changes
 from featssship import (DELEGATION_KEY, bind_direction, check_feature_diff, check_main, check_repo, check_subject,
-                       clean, cli, comment, config_ref, feature_config, git, index_worktree, link_config, mention, repo_root)
+                       clean, cli, comment, config_ref, feature_config, git, index_worktree, label_exp, link_config, mention, repo_root)
 from adoption import EVALUATION_KEY, amend, finish, locked_issue, pair_status, push, request_integration, reserve
 from exp_layout import check_pairs, public_checks, run_pair
 from review_flow import publish_report
@@ -15,52 +15,43 @@ from score import attempt_limit, evaluate, needs_heal, report, report_context
 from sop import Branch, Completed, Option, Parameter, State, Workflow
 
 def observed(context):
+    """The questionnaire author must also own its callback until the card closes."""
     issue = context.get('issue') or locked_issue(context)
     state, args = context['state'], context['args']
     if not state and (issue['status'] in ('done', 'cancelled') or EVALUATION_KEY in issue['metadata']):
         raise Completed('Experiment already closed. End this turn silently.', target=Workflow.FINISHED)
     binding = feature_config(issue)
-    if binding['type'] != 'exp' or issue['assignee_id'] != binding['reviewer_id']:
-        raise ValueError('Use the assigned Reviewer experiment issue.')
+    if binding['type'] != 'exp' or issue['parent_issue_id'] != binding['main_issue_id']:
+        raise ValueError('Use the experiment issue under its dispatching MAIN.')
     if binding['developer_id'] == binding['reviewer_id']:
         raise ValueError('Choose a Developer distinct from the Reviewer.')
-    if state.get('status') == 'integration':
+    phase = state.get('status', 'ready')
+    if issue['assignee_id'] != binding['reviewer_id'] and not (
+            phase in ('ready', 'develop') and issue['assignee_id'] == binding['delegator_id']):
+        raise ValueError('Use the assigned Reviewer experiment issue.')
+    if phase in ('ready', 'integration'):
         main = cli('issue', 'get', binding['main_issue_id'])
         if (context['native_issue_id'] != main['id'] or
                 context['agent_id'] != main['assignee_id'] or main['assignee_id'] != binding['delegator_id']):
-            raise ValueError('Only the assigned MAIN agent on MAIN can integrate this experiment.')
+            raise ValueError('Only the assigned MAIN agent on MAIN can prepare or integrate this experiment.')
         check_main(context, main)
+    elif phase == 'develop':
+        if (context['agent_id'] != issue['assignee_id'] or
+                context['native_issue_id'] not in (issue['id'], binding['main_issue_id'])):
+            raise ValueError('Answer the Developer questionnaire on the experiment issue.')
     elif context['agent_id'] != binding['reviewer_id']:
-        raise ValueError('Only the assigned Reviewer runs this experiment SoP. Developer answers its questionnaire.')
+        raise ValueError('Only the assigned Reviewer can review this experiment.')
     context.update(issue=issue, binding=binding)
     trigger = context['native_comment_id'] if context['native_issue_id'] == context['issue_id'] else None
     if args.thread or trigger:
         state.setdefault('review_thread', args.thread or trigger)
     args.thread = trigger or state.get('review_thread')
-    if not args.thread and args.event in ('prepare', 'setup_fault'):
-        raise ValueError('Start the Reviewer SoP with --thread from the experiment issue description.')
+    if not args.thread and phase == 'ready':
+        raise ValueError('MAIN must supply the experiment thread.')
 
 
 def reviewer(context):
     return {'id': context['binding']['reviewer_id'], 'name': 'Reviewer'}
-
-
-def label_exp(issue_id):
-    labels = cli('label', 'list')
-    labels = labels.get('labels', []) if isinstance(labels, dict) else labels
-    label = next((row for row in labels if row['name'] == 'exp'), None)
-    label = label or cli('label', 'create', '--name', 'exp', '--color', '#8b5cf6')
-    cli('issue', 'label', 'add', issue_id, label['id'])
-
-
-def setup_fault(args, context):
-    binding = context['binding']
-    thread = f"./{context['issue_id']}#comment-{context['state']['review_thread']}"
-    return handoff_on_save(context, binding['delegator_id'],
-                           f"EXP setup for {binding['name']} is blocked. {args.reason}\n"
-                           "Handle any gitlink recovery in the project and prepare the dependencies and local benchmark.",
-                           issue_id=binding['main_issue_id'], parent=binding['dispatch_thread'],
-                           resume=f"Once ready, notify Reviewer in the [experiment thread]({thread}) to retry `prepare`.")
 
 
 def prepare(args, context):
@@ -70,9 +61,15 @@ def prepare(args, context):
     state, binding, repo = context['state'], context['binding'], repo_root()
     check_repo(repo, binding)
     if not (child_id := state.get('developer_issue_id')):
-        child = cli('issue', 'create', '--title', 'dev-' + binding['title'], '--description-stdin',
-                    '--parent', context['issue_id'], '--project', context['issue']['project_id'],
-                    '--assignee-id', binding['developer_id'], '--status', 'backlog', input=binding['request'])
+        children = cli('issue', 'children', context['issue_id'])['unstaged']
+        if children:
+            if len(children) != 1 or children[0]['assignee_id'] != binding['developer_id'] or children[0]['status'] != 'backlog':
+                raise ValueError('Reconcile the existing experiment child before retrying dispatch.')
+            child = children[0]
+        else:
+            child = cli('issue', 'create', '--title', 'dev-' + binding['title'], '--description-stdin',
+                        '--parent', context['issue_id'], '--project', context['issue']['project_id'],
+                        '--assignee-id', binding['developer_id'], '--status', 'backlog', input=binding['request'])
         state['developer_issue_id'] = child_id = child['id']
         context['save_state']()
     if not state.get('developer_thread'):
@@ -108,7 +105,7 @@ def prepare(args, context):
                    f'\n\nWorkspace: `{worktree}` · Scope: {binding["scope"]}\n\n'
                    f'Commit with `git commit -m {shlex.quote(binding["title"])}`. '
                    f'For each submission, inspect `git diff --numstat {base} HEAD`. '
-                   'No integration or push-to-main.\n\n' + public_checks(binding, worktree))
+                   'Answer the linked candidate_ready questionnaire. No integration or push-to-main.\n\n' + public_checks(binding, worktree))
     cli('issue', 'update', child_id, '--description-stdin', '--no-start', input=description)
     pair_status(context, 'in_progress')
     return {'this_round_reply_guidance': 'End this turn silently.'}
@@ -242,8 +239,10 @@ def measure(args, context):
     result = {'phase': 'report' if state['passed'] else 'failure_report'}
     if context['phase'] == 'develop':
         message = 'Audit the passing candidate' if state['passed'] else 'Submit a failure report'
+        command = shlex.join(['multica', 'sop', 'run', context['skill']])
         result.update(handoff_on_save(context, context['binding']['reviewer_id'],
-                                      f"{message} for {state['variant']}.", parent=state['review_thread']))
+                                      f"{message} for {state['variant']}.", parent=state['review_thread'],
+                                      resume=f"Run `cd {shlex.quote(state['workdir'])} && {command}`."))
     return result
 
 
@@ -301,12 +300,9 @@ def decide(args, context):
 
 
 workflow = Workflow(
-    State('ready', 'Prepare one Developer child from MAIN’s pinned base. Never fetch or manage submodules. Keep the REV script, data and diagnostics private. '
-          'You may edit common and rev for setup. Preserve the lock-in gate. Run `prepare` this turn. '
-          'If blocked, run `setup_fault --reason` now to tell MAIN in one short sentence what failed and what help you need.', initial=True, precheck=observed, owner=reviewer),
+    State('ready', 'MAIN: prepare the Developer questionnaire from the pinned base.', initial=True, precheck=observed,
+          owner=lambda context: {'id': context['binding']['delegator_id'], 'name': 'MAIN'}),
     Option('prepare', 'Address development to Developer.', prepare),
-    Option('setup_fault', 'Request project setup from MAIN before development.', setup_fault,
-           params=(Parameter('--reason', 'Public setup problem. Omit private inputs and logs.'),)),
     State('develop', 'Submit the committed candidate after passing the DEV gate.', precheck=observed, owner=developer),
     Option('candidate_ready', 'Pass benchmark_dev on the commit and submit the public route.', submitted,
            params=(Parameter('--summary', 'One verbatim method and public checks paragraph'),
@@ -334,7 +330,7 @@ workflow = Workflow(
                       'Reviewer: amend only the delivered variant outside Developer Bubblewrap. Commit the correction. '
                       'Run push for the public check, then measure and request fresh approval.'),
     Option('push', 'Check the committed amendment with benchmark_dev before measurement.', push),
-    edges=(('ready', 'setup_fault'), ('setup_fault', 'ready'), ('ready', 'prepare'), ('prepare', 'develop'),
+    edges=(('ready', 'prepare'), ('prepare', 'develop'),
            ('develop', 'candidate_ready'), ('candidate_ready', 'measure'),
            ('review', 'measure'), ('measure', 'measurement'), ('measurement', 'develop'),
            ('measurement', 'report'), ('report', 'rework'),
@@ -345,5 +341,5 @@ workflow = Workflow(
            ('integrate', 'merge_result'), ('merge_result', 'manual_approve'),
            *COMPLETION_EDGES, ('push', 'review'), ('manual_approve', 'rework'),
            ('rework', 'develop'), ('manual_approve', 'cancel'), ('cancel', Workflow.FINISHED)),
-    params=(Parameter('--thread', 'Reviewer experiment thread from its issue description', required=False),),
+    params=(Parameter('--thread', 'Experiment thread selected by MAIN', required=False),),
 )

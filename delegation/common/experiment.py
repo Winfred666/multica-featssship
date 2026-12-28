@@ -1,8 +1,10 @@
-"""Dispatch a Reviewer-owned experiment child."""
+"""Start the Developer questionnaire from MAIN on the experiment pair."""
 
 from exp_layout import run_pair, select_pair, variant_scope
 from project_python import main_root
-from featssship import check_repo, cli, comment, git
+from featssship import check_repo, cli, comment, config_ref, git, label_exp, run
+
+SPLIT = 'multica-featssship-devrev-split'
 
 
 def validate_experiment(request, bases, main, *, dispatch=False):
@@ -20,29 +22,37 @@ def validate_experiment(request, bases, main, *, dispatch=False):
     return base
 
 
-def exp_label(issue_id):
-    labels = cli('label', 'list')
-    labels = labels.get('labels', []) if isinstance(labels, dict) else labels
-    label = next((row for row in labels if row['name'] == 'exp'), None)
-    label = label or cli('label', 'create', '--name', 'exp', '--color', '#8b5cf6')
-    cli('issue', 'label', 'add', issue_id, label['id'])
-
-
 def reviewer_brief(request):
     return ('## Gate / Audit\n\n' + '\n\n'.join(request['questions']) +
             '\n\n## Read-only target reference\n\n' + request['request'])
 
 
-def dispatch_experiment(child, request):
+def start_experiment(child, request, repo, command):
     if not (child.get('metadata') or {}).get('git_base_commit'):
         cli('issue', 'metadata', 'set', child['id'], '--key', 'git_base_commit',
             '--value', request['git_base_commit'], '--type', 'string')
-    exp_label(child['id'])
+    label_exp(child['id'])
     message = '/note Experiment review thread.'
     roots = cli('issue', 'comment', 'list', child['id'], '--roots-only')
     thread = next((row for row in roots if row['content'] == message), None) or comment(child['id'], message)
     scope = variant_scope(request['experiment'], request['name'])
-    description = (reviewer_brief(request) + f'\n\nWorkspace: `{main_root()}` · Scope: {scope}\n\n'
-                   f'Run `multica sop run multica-featssship-devrev-split --thread {thread["id"]}`. '
-                   'No integration or push-to-main.')
+    description = (reviewer_brief(request) + f'\n\nWorkspace: `{repo}` · Scope: {scope}\n\n'
+                   'Audit a passing candidate or report exhausted attempts after handoff. No integration or push-to-main.')
     cli('issue', 'update', child['id'], '--description-stdin', '--no-start', input=description)
+    run(*command, '--thread', thread['id'], cwd=repo)
+
+
+def dispatch_experiment(child, request):
+    state = config_ref(child, 'sop.' + SPLIT) or {}
+    repo = main_root()
+    command = ('multica', 'sop', 'run', SPLIT, '--issue', child['id'])
+    if not state:
+        if child['status'] != 'backlog':
+            return
+        start_experiment(child, request, repo, command)
+    elif child['status'] not in ('backlog', 'in_progress') or child['assignee_id'] != request['delegator_id']:
+        return
+    if state.get('status', 'ready') == 'ready':
+        run(*command, 'prepare', cwd=repo)
+    elif state['status'] == 'develop' and not state.get('questionnaire', {}).get('forwarded_comment_id'):
+        run(*command, cwd=repo)

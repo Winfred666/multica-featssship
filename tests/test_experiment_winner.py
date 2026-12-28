@@ -22,15 +22,13 @@ class ExperimentWinnerTests(ExperimentFixture):
             db = ws.db()
             review = next(row['id'] for row in db['issues'].values() if row['title'] == 'rev-' + subject)
             actor = dict(self.env, MULTICA_ISSUE_ID=review)
-            thread = next(row['id'] for row in db['comments'] if row['issue_id'] == review)
-            self.step('--thread', thread, actor=actor)
-            self.step('prepare', actor=actor)
-            tree = Path(config_ref(ws.db()['issues'][review], 'sop.' + SKILL)['worktree'])
+            tree = Path(config_ref(db['issues'][review], 'sop.' + SKILL)['worktree'])
             score_path = f'solution/ranking/{variant}/score'
             (tree / score_path).write_text(str(score))
             ws.call('git', 'add', score_path, cwd=tree)
             ws.call('git', 'commit', '-m', subject, cwd=tree)
-            command, reply = ws.batch_callback(SKILL, actor, 'candidate_ready', 'agent', summary='Public checks passed.',
+            callback = dict(actor, MULTICA_AGENT_ID=db['issues'][review]['assignee_id'])
+            command, reply = ws.batch_callback(SKILL, callback, 'candidate_ready', 'agent', summary='Public checks passed.',
                                                changes=json.dumps({score_path: 'Sets the variant score.'}))
             if self.step(*command[4:], actor=reply)['status'] == 'develop':
                 ws.call('git', 'commit', '--allow-empty', '-m', 'rework in progress', cwd=tree)

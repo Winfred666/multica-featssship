@@ -27,8 +27,8 @@ EXP_PROMPT = (f'For each EXP issue, copy its chosen {MAP} row (benchmark_rev, be
               'Write the research goal, deliverable and shared disqualifiers in request. '
               'Use the questions list for the exact gate, prohibited shortcuts and authorized panels, controls and budgets. '
               'Keep Reviewer scoring instructions out of request. Leave standard workflow guidance to the templates. '
-              'Dispatch derives each variant path from its name and checks both scripts offline with BENCH_DEBUG=1. '
-              'Developer must pass benchmark_dev. Reviewer scores with benchmark_rev. Only a human can approve EXP integration.')
+              'Dispatch derives each variant path from its name and checks both scripts offline with BENCH_DEBUG=1. Developer starts first. '
+              'After benchmark_dev passes, the callback runs benchmark_rev privately. Reviewer starts on pass or exhausted attempts. Only a human can approve EXP integration.')
 SUBJECT = 'chore: initialize EXP layout'
 
 

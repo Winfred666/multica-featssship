@@ -283,31 +283,29 @@ class DelegationTests(WorkflowFixture):
                 self.assertEqual(saved['change_request'], 'Edit request')
                 self.assertIn('Edit request', saved['output']['instruction'])
 
-        def retry_after_branch_conflict(branch, command, actor):
+        branches = ('feat/messages/repair', 'feat/base/clip-curves')
+        for branch in branches:
             self.call('git', 'branch', branch)
-            self.assertIn(branch, self.call(*command, env=actor, ok=False).stdout)
+        command, actor = self.batch_callback(name, env)
+        failure = self.call(*command, env=actor, ok=False)
+        for branch in branches:
+            self.assertIn(branch, failure.stdout)
             self.call('git', 'branch', '-m', branch, 'occupied/' + branch)
-            self.call(*command, env=actor)
-
-        retry_after_branch_conflict('feat/messages/repair', *self.batch_callback(name, env))
+        self.call(*command, env=actor)
         db = self.db()
         children = [row for row in db['issues'].values() if row.get('parent_issue_id') == main['id']]
         shipping, = [row for row in children if row['title'] == 'fix(message): Repair benchmark']
         self.assertIn('https://github.com/owner/repo/issues/1', shipping['description'])
-        review, = [row for row in children if row['assignee_id'] == reviewer_id]
+        review, = [row for row in children if row['assignee_id'] == main['assignee_id']]
         self.assertEqual(review['title'], 'rev-exp(Curves / B): clip curves')
         self.assertNotEqual(shipping['assignee_id'], reviewer_id)
         self.assertIn('prepared feature worktree', shipping['description'])
         self.assertTrue((self.repo / '.git/featsship' / shipping['id'] / '.codegraph/codegraph.db').is_file())
         self.assertIn('No integration or push-to-main', review['description'])
-        review_thread = next(row['id'] for row in db['comments'] if row['issue_id'] == review['id'])
         review['title'] = 'Edited display title'
         self.db_path.write_text(json.dumps(db))
-        env.update(MULTICA_ISSUE_ID=review['id'], MULTICA_AGENT_ID=reviewer_id, MULTICA_COMMENT_ID='')
+        env.update(MULTICA_ISSUE_ID=review['id'], MULTICA_COMMENT_ID='')
         skill = 'multica-featssship-devrev-split'
-        self.call(MULTICA, 'sop', 'run', skill, '--thread', review_thread, env=env)
-        retry_after_branch_conflict('feat/base/clip-curves', (MULTICA, 'sop', 'run', skill, 'prepare'), env)
-        db = self.db()
         developer, = [row for row in db['issues'].values() if row.get('parent_issue_id') == review['id']]
         self.assertEqual(developer['title'], 'dev-exp(Curves / B): clip curves')
         state = json.loads(db['issues'][review['id']]['metadata']['sop.' + skill])
@@ -360,7 +358,12 @@ class DelegationTests(WorkflowFixture):
         route = 'Connected source to output. Public checks passed.'
         self.call(MULTICA, 'sop', 'run', skill, 'candidate_ready', '--issue', review['id'], '--summary', route,
                   '--changes', changes, env=env)
-        state = self.assert_wakeup_after_save(review, skill, review_thread, 'report')
+        db = self.db()
+        self.assertEqual(db['issues'][review['id']]['assignee_id'], reviewer_id)
+        wake, = [row for row in db['comments'] if 'mention://agent/' + reviewer_id in row['content']]
+        self.assertIn(f'`cd {shlex.quote(str(self.repo))} && multica sop run {skill}`', wake['content'])
+        state = config_ref(db['issues'][review['id']], 'sop.' + skill)
+        self.assertNotIn('questionnaire', state)
         self.assertEqual(state['submission'], f"https://app.fixture.invalid/fixture/issues/{review['id']}#comment-{question}")
         self.assertIn(state['submission'], state['output']['instruction'])
         self.assertEqual((state['route'], state['commit'], state['visual']['id']), (route, commit, image))

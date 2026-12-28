@@ -327,6 +327,13 @@ def test(repo, binding):
     run('/bin/sh', '-c', binding['test_command'], cwd=repo, env=check_worktree_python(repo, binding))
     clean(repo)
 
+def label_exp(issue_id):
+    labels = cli('label', 'list')
+    labels = labels.get('labels', []) if isinstance(labels, dict) else labels
+    label = next((row for row in labels if row['name'] == 'exp'), None)
+    label = label or cli('label', 'create', '--name', 'exp', '--color', '#8b5cf6')
+    cli('issue', 'label', 'add', issue_id, label['id'])
+
 def has_manual(issue):
     return any(label['name'] == 'manual' for label in issue.get('labels', []))
 

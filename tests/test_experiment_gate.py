@@ -32,11 +32,13 @@ class ExperimentGateTests(ExperimentFixture):
         self.assertEqual(failed['error']['code'], 'benchmark_setup')
         self.assertEqual(self.saved()['questionnaire'], before['questionnaire'])
         self.assertNotIn('failure_count', self.saved())
+        self.assertEqual(self.reviewer_wakes(), 0)
         ws.call(*shlex.split(rerun), cwd=self.tree)
         reviewer.write_text(original)
         reviewer.chmod(0o755)
         self.answer('candidate_ready', 'agent', summary='Public checks passed.')
         self.assertEqual(self.saved()['status'], 'report')
+        self.assertEqual(self.reviewer_wakes(), 1)
         self.assertEqual(self.measurements, ['5'])
 
 

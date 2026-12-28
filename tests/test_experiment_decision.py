@@ -16,13 +16,13 @@ SKILL = 'multica-featssship-devrev-split'
 
 
 class ExperimentDispatchTests(test_workflow.WorkflowFixture):
-    def test_confirm_retry_keeps_saved_experiment_bases(self):
-        base, pending = self.retry_after_baseline_rename(FEATSSSHIP_FAIL_STATUS='todo')
+    def test_confirm_retry_recovers_unrecorded_developer(self):
+        base, pending = self.retry_after_baseline_rename(FEATSSSHIP_FAIL_KEY='sop.' + SKILL, FEATSSSHIP_FAIL_AT='2')
         self.assertEqual(pending, [('backlog', base)] * 2)
 
     def test_confirm_retry_restores_second_experiment_base(self):
         base, pending = self.retry_after_baseline_rename(FEATSSSHIP_FAIL_KEY='git_base_commit', FEATSSSHIP_FAIL_AT='2')
-        self.assertEqual(pending, [('todo', base), ('backlog', None)])
+        self.assertEqual(pending, [('in_progress', base), ('backlog', None)])
 
     def retry_after_baseline_rename(self, **failure):
         trial = dict(name='trial', type='exp', questions=['Pass?'])
@@ -42,13 +42,23 @@ class ExperimentDispatchTests(test_workflow.WorkflowFixture):
                     for row in self.db()['issues'].values() if row.get('parent_issue_id') == main['id']}
 
         pending = children()
+        developers = {row['id'] for row in self.db()['issues'].values() if row.get('parent_issue_id') in pending}
+        self.assertTrue(developers)
         self.call('git', 'mv', paths['args'][0], 'solution/renamed')
         manifest = self.repo / 'bench_solution_maps.json'
         manifest.write_text('[]\n')
         self.call('git', 'commit', '-am', 'Remove the pair before retry')
         self.call('git', 'push', 'origin', 'main')
         self.call(*command, env=actor)
-        self.assertEqual(children(), {child: ('todo', base) for child in pending})
+        self.assertEqual(children(), {child: ('in_progress', base) for child in pending})
+        db = self.db()
+        for review in pending:
+            child, = [row for row in db['issues'].values() if row.get('parent_issue_id') == review]
+            state = config_ref(db['issues'][review], 'sop.' + SKILL)
+            self.assertEqual(state['developer_issue_id'], child['id'])
+            forwards = [row['id'] for row in db['comments'] if row['issue_id'] == child['id'] and '[Question]' in row['content']]
+            self.assertEqual(forwards, [state['questionnaire']['forwarded_comment_id']])
+        self.assertTrue(developers <= db['issues'].keys())
         return base, list(pending.values())
 
     def test_pinned_pair_and_reviewer_before_dispatch(self):
@@ -82,11 +92,7 @@ class ExperimentDispatchTests(test_workflow.WorkflowFixture):
         db = self.db()
         for variant in ('sample', 'next'):
             review = next(row for row in db['issues'].values() if row['title'] == 'rev-exp(score): ' + variant)
-            thread = next(row['id'] for row in db['comments'] if row['issue_id'] == review['id'])
-            actor = dict(env, MULTICA_ISSUE_ID=review['id'], MULTICA_AGENT_ID=review['assignee_id'], MULTICA_COMMENT_ID='')
-            self.call(test_workflow.MULTICA, 'sop', 'run', SKILL, '--thread', thread, env=actor)
-            self.call(test_workflow.MULTICA, 'sop', 'run', SKILL, 'prepare', env=actor)
-            state = config_ref(self.db()['issues'][review['id']], 'sop.' + SKILL)
+            state = config_ref(review, 'sop.' + SKILL)
             self.assert_benchmark_links(Path(state['worktree']))
             description = self.db()['issues'][state['developer_issue_id']]['description']
             launcher = next(part for part in description.split('`') if '--public' in part)
@@ -125,13 +131,14 @@ class ExperimentFixture(unittest.TestCase):
         review, = [row for row in db['issues'].values() if row.get('parent_issue_id') == self.main]
         self.issue = review['id']
         self.source = next(row['id'] for row in db['comments'] if row['issue_id'] == self.issue)
-        self.env = dict(self.main_env, MULTICA_ISSUE_ID=self.issue, MULTICA_AGENT_ID=review['assignee_id'],
+        self.env = dict(self.main_env, MULTICA_ISSUE_ID=self.issue, MULTICA_AGENT_ID=config_ref(main)['installed_reviewer_id'],
                         MULTICA_COMMENT_ID='')
-        self.step('--thread', self.source)
+        self.assertEqual(self.saved()['status'], 'develop')
+        self.assertEqual(self.saved()['workdir'], str(ws.repo))
+        self.assertEqual(self.reviewer_wakes(), 0)
 
     def prepare(self):
         ws = self.ws
-        self.step('prepare')
         self.tree = Path(self.saved()['worktree'])
         self.child = self.saved()['developer_issue_id']
         db = ws.db()
@@ -191,7 +198,12 @@ sys.exit(int(urlopen(request).read()))
 
     def reviewer_wakes(self):
         reviewer = self.env['MULTICA_AGENT_ID']
-        return sum(w['agent_id'] == reviewer for w in self.ws.db().get('wakeups', {}).values())
+        db = self.ws.db()
+        self.assertFalse(any(call[:4] == ['issue', 'status', self.issue, 'todo'] for call in db['calls']))
+        self.assertTrue(all('--no-start' in call for call in db['calls'] if call[0] == 'issue' and
+                            call[1] in ('assign', 'update') and call[2] == self.issue))
+        return (sum(w['agent_id'] == reviewer for w in db.get('wakeups', {}).values()) +
+                sum('mention://agent/' + reviewer in row['content'] for row in db['comments']))
 
     def assert_pair(self, status):
         issues = self.ws.db()['issues']
@@ -205,7 +217,8 @@ sys.exit(int(urlopen(request).read()))
     def answer(self, event, author='member', ok=True, **inputs):
         if event == 'candidate_ready':
             inputs.setdefault('changes', json.dumps({self.score_path: 'Sets the score.', 'message.txt': 'Updates the message.'}))
-        command, actor = self.ws.batch_callback(SKILL, self.env, event, author, **inputs)
+        assignee = self.ws.db()['issues'][self.issue]['assignee_id']
+        command, actor = self.ws.batch_callback(SKILL, dict(self.env, MULTICA_AGENT_ID=assignee), event, author, **inputs)
         post = self.transport.do_POST
 
         def task_post(request):
@@ -261,19 +274,6 @@ sys.exit(int(urlopen(request).read()))
 
 
 class ExperimentDecisionTests(ExperimentFixture):
-    def test_setup_fault_before_development(self):
-        reason = 'The mate-cad gitlink needs a read-only dependency.'
-        self.step('setup_fault', '--reason', reason)
-        db = self.ws.db()
-        self.assertEqual(self.saved()['status'], 'ready')
-        self.assertFalse(any(row.get('parent_issue_id') == self.issue for row in db['issues'].values()))
-        handoff, = [row for row in db['comments'] if reason in row['content']]
-        self.assertEqual((handoff['issue_id'], handoff['parent_id']), (self.main, self.thread))
-        self.assertIn('mention://agent/' + self.main_env['MULTICA_AGENT_ID'], handoff['content'])
-        self.assertIn(f'./{self.issue}#comment-{self.source}', handoff['content'])
-        self.prepare()
-        self.assertEqual(self.saved()['status'], 'develop')
-
     def test_shared_runtime_review(self):
         self.prepare()
         db = self.ws.db()
@@ -284,10 +284,13 @@ class ExperimentDecisionTests(ExperimentFixture):
         self.ws.call('git', 'commit', '-am', 'exp(Ranking): try alpha', cwd=self.tree)
         unrelated = self.answer('candidate_ready', 'agent', summary='Unrelated change.', ok=False)
         self.assertIn('actual changes', unrelated['error']['message'])
-        agents = [db['issues'][key]['assignee_id'] for key in (self.issue, self.child)]
+        agents = [self.env['MULTICA_AGENT_ID'], db['issues'][self.child]['assignee_id']]
         self.assertNotEqual(*agents)
         self.assertEqual({db['agents'][agent]['runtime_id'] for agent in agents}, {self.ws.ids['runtime']})
         worker = dict(self.env, MULTICA_AGENT_ID=agents[1], MULTICA_ISSUE_ID=self.child, FIXTURE_TICKET='worker')
+        denied = self.step('candidate_ready', '--issue', self.issue, '--summary', 'Bypass.', '--changes', '{}', actor=worker, ok=False)
+        self.assertIn('questionnaire', denied['error']['message'])
+        self.assertFalse(self.measurements)
         for operation in ('submit', 'script', 'data', 'diagnostics', 'update'):
             denied = self.ws.call('judge', operation, env=worker, ok=False)
             self.assertIn('403', denied.stderr)
