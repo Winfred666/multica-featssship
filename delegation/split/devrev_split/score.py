@@ -1,18 +1,15 @@
-"""Run MAIN's local driver and guide the Reviewer through measurement and reporting."""
+"""Run MAIN's local driver and guide the Reviewer through audit and reporting."""
 from pathlib import Path
 
 from exp_layout import run_pair
 from review_flow import report_instructions
 
-RESCUE = ('If a valid-format solution halts abnormally, rescue the review pipeline and run measure on the same '
-          'commit without weakening the rules, changing data or editing the solution.')
-
 LOG_RESULT = ('If you received a measured score and can share it, log only that score and, if possible, the OpenList '
               'URI for the result folder on the variant node in work/Project/Solutions/<module>. Keep private results local.')
-REWORK_GUIDANCE = 'Use rework --finding with a public reason for an invalid format or a measured target miss.'
-REVIEW_GUIDANCE = (
-    'outer_decide already authorized scoring. Inspect the pinned solution without editing it. Run measure. '
-    f'{RESCUE} {REWORK_GUIDANCE} Keep private inputs, logs and results protected.')
+AUDIT = ('Target met. Inspect the pinned commit against the task and review questions without editing it. '
+         'Check for shortcuts, hardcoded answers, leakage and overfitting to benchmark cases. '
+         'If suspect, use rework --finding with a public explanation and required correction. '
+         'Otherwise submit the adoption report this turn for human approval.')
 
 
 def needs_heal(state):
@@ -30,26 +27,18 @@ def submission(context):
     return details
 
 
-def review(context):
-    state = context['state']
-    details = submission(context)
-    if state.get('passed') is False and not needs_heal(state):
-        details.extend((LOG_RESULT, 'Target missed. ' + REWORK_GUIDANCE))
-    else:
-        if 'passed' in state and state['passed'] is None:
-            details.append('Unscored.')
-        details.append(REVIEW_GUIDANCE)
-    return {'instruction': '\n'.join(details)}
-
-
 def evaluate(context):
     state, binding = context['state'], context['binding']
+    retry = 'Retry the same question' if context['phase'] == 'develop' else 'Retry measure'
+    hint = retry + ' on the pinned commit after repair. Keep the rules, data and solution unchanged.'
     try:
         code = run_pair(Path(state['worktree']), state['base'], binding['experiment'], binding['scope'],
                         commit=state['commit'], mode='rev')
     except ValueError:
-        raise context['error']('benchmark_setup', 'Cannot submit to the private benchmark.', RESCUE) from None
-    return {0: True, 10: False}.get(code)
+        raise context['error']('benchmark_setup', 'Cannot submit to the private benchmark.', hint) from None
+    if code not in (0, 10):
+        raise context['error']('benchmark_unscored', 'The private benchmark did not return a score.', hint)
+    return code == 0
 
 
 def report_context(context):
@@ -68,11 +57,11 @@ def report_context(context):
 def report(context):
     state = context['state']
     conclusion = (f"Target missed after {state['failure_count']} attempts. Assess rework or cancellation."
-                  if needs_heal(state) else 'Target met. Assess adoption.')
+                  if needs_heal(state) else AUDIT)
     return {'instruction': '\n'.join([
         *submission(context), LOG_RESULT, conclusion, report_instructions(report_context(context)),
         'Compare the measured candidate with the control (baseline) and at least one alternative. '
         'Summarize the attempt history, identify the best pin and distinguish it from the current revision. '
         'Explain the failure diagnosis and tradeoffs. Flag missing evidence and unsupported gains.',
-        'Run submit --pdf release/report.pdf.'
+        'For the report, run submit --pdf release/report.pdf.'
     ])}

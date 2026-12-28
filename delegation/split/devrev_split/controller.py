@@ -11,7 +11,7 @@ from exp_layout import check_pairs, public_checks, run_pair
 from review_flow import publish_report
 from shipping import COMPLETION_EDGES, approval_options, completion_nodes, require_replay
 from thread import deliver_handoff as artifacts, handoff_on_save, require_member_answer
-from score import REVIEW_GUIDANCE, evaluate, needs_heal, report, report_context, review
+from score import evaluate, needs_heal, report, report_context
 from sop import Branch, Completed, Option, Parameter, State, Workflow
 
 def observed(context):
@@ -110,7 +110,7 @@ def prepare(args, context):
                    f'For each submission, inspect `git diff --numstat {base} HEAD`. '
                    'No integration or push-to-main.\n\n' + public_checks(binding, worktree))
     cli('issue', 'update', child_id, '--description-stdin', '--no-start', input=description)
-    cli('issue', 'update', child_id, '--status', 'in_progress', '--no-start')
+    pair_status(context, 'in_progress')
     return {'this_round_reply_guidance': 'End this turn silently.'}
 
 
@@ -176,6 +176,10 @@ def review_issue_url(context):
 def submitted(args, context):
     state, binding = context['state'], context['binding']
     question = current_question(context)
+    if 'commit' in state:
+        if args.commit and args.commit != state['commit']:
+            raise ValueError('Retry the pinned candidate commit.')
+        return
     repo = Path(state['worktree'])
     common = Path(git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'))
     if (repo != common / 'featsship' / state['developer_issue_id']
@@ -183,7 +187,7 @@ def submitted(args, context):
         raise ValueError('Submit from the prepared Developer worktree and branch.')
     clean(repo)
     commit = git(repo, 'rev-parse', '--verify', 'HEAD^{commit}')
-    if (args.commit and args.commit != commit) or state.get('commit', commit) != commit:
+    if args.commit and args.commit != commit:
         raise ValueError('Submit the full current candidate commit.')
     git(repo, 'merge-base', '--is-ancestor', state['base'], commit)
     if not check_feature_diff(repo, binding, state['base'], commit):
@@ -203,25 +207,31 @@ def submitted(args, context):
                  variant=binding['name'], submission=f"{review_issue_url(context)}#comment-{question}")
     comment(context['issue_id'], f"{state['route']}\n\nCandidate `{commit}`\n\n{diff}", context['native_comment_id'])
     state.pop('finding', None)
-    return handoff_on_save(context, binding['reviewer_id'], 'Candidate ready: ' + state['variant'] + '.',
-                           parent=state['review_thread'])
+    context['save_state']()
+
+
+def revise(state, finding):
+    state['previous_commit'] = state.pop('commit')
+    state['finding'] = finding
+    for key in ('passed', 'baseline_score', 'report_id', 'report_digest', 'submission', 'route', 'visual'):
+        state.pop(key, None)
+    return {'phase': 'develop', 'this_round_reply_guidance': 'End this turn silently.'}
 
 
 def measure(args, context):
     """```dot
     digraph measure { pinned_commit -> driver -> measurement;
-        measurement -> report [label="pass or fifth and later miss"];
-        measurement -> review [label="unscored halt or misses 1-4"]; }
+        measurement -> report [label="pass"];
+        measurement -> failure_report [label="miss 5+"];
+        measurement -> develop [label="misses 1-4"]; }
     ```"""
     state = context['state']
-    if state.get('passed') is None:
+    if 'passed' not in state:
         state['passed'] = evaluate(context)
-        if state['passed'] is None:
-            return {'phase': 'review'}
         state['failure_count'] = 0 if state['passed'] else state.get('failure_count', 0) + 1
         context['save_state']()
     if not state['passed'] and not needs_heal(state):
-        return {'phase': 'review'}
+        return revise(state, 'Target missed. Revise the variant and resubmit.')
     evidence = {key: state[key] for key in ('variant', 'base', 'commit', 'route', 'submission', 'visual',
                                            'passed', 'failure_count')}
     settings = context['binding'].get('experiment', {})
@@ -229,7 +239,12 @@ def measure(args, context):
     if baseline is not None:
         state['baseline_score'] = evidence['baseline_score'] = baseline
     link_config(context['issue_id'], evidence, EVALUATION_KEY)
-    return {'phase': 'report'}
+    result = {'phase': 'report' if state['passed'] else 'failure_report'}
+    if context['phase'] == 'develop':
+        message = 'Audit the passing candidate' if state['passed'] else 'Submit a failure report'
+        result.update(handoff_on_save(context, context['binding']['reviewer_id'],
+                                      f"{message} for {state['variant']}.", parent=state['review_thread']))
+    return result
 
 
 def submit(args, context):
@@ -270,25 +285,18 @@ def human(context):
 
 def decide(args, context):
     """```dot
-    digraph decide { failed_review -> rework; member -> approve -> reserve -> MAIN; member -> rework -> Developer;
+    digraph decide { suspect_pass -> rework; member -> approve -> reserve -> MAIN; member -> rework -> Developer;
         member -> cancel -> release; }
     ```"""
     state = context['state']
-    if context['phase'] == 'review':
-        if args.event != 'rework' or state.get('passed', True) or needs_heal(state):
-            raise ValueError('Run measure before requesting corrections.')
-    else:
+    if context['phase'] != 'report' or args.event != 'rework' or not state['passed']:
         require_member_answer(context, state)
     if args.event == 'approve':
         reserve(context)
         return request_integration(context)
     if args.event == 'rework':
         pair_status(context, 'in_progress')
-        state['previous_commit'] = state.pop('commit')
-        state['finding'] = args.finding
-        for key in ('passed', 'baseline_score', 'report_id', 'report_digest', 'submission', 'route', 'visual'):
-            state.pop(key, None)
-        return {'this_round_reply_guidance': 'End this turn silently.'}
+        return revise(state, args.finding)
     return finish(args, context)
 
 
@@ -305,14 +313,16 @@ workflow = Workflow(
                    Parameter('--changes', CHANGES_GUIDANCE),
                    Parameter('--commit', 'Optional full HEAD assertion', required=False),
                    Parameter('--visual-attachment', 'Disambiguate linked image', required=False))),
-    State('review', 'Inspect the pinned variant.', precheck=observed, owner=reviewer,
-          view=review, preview=REVIEW_GUIDANCE),
+    State('review', 'Run measure on the pinned amendment. Keep REV inputs, logs and results private.',
+          precheck=observed, owner=reviewer),
     Option('measure', 'Score the pinned candidate with benchmark_rev.', measure),
-    Branch('measurement', 'Report a pass or miss 5+? Return unscored runs and misses 1-4 to review.'),
+    Branch('measurement', 'Pass, miss 5+, or return misses 1-4 to Developer?'),
     State('manual_heal', 'Review the attached failure report. Request rework or cancel?',
           precheck=observed, owner=human),
-    State('report', 'Write the measured conclusion.', precheck=observed, owner=reviewer,
-          view=report, preview='Reviewer: report the pass or exhausted budget.'),
+    State('report', 'Audit the passing variant.', precheck=observed, owner=reviewer,
+          view=report, preview='Reviewer: request rework for shortcuts or overfitting, otherwise report now.'),
+    State('failure_report', 'Report the exhausted attempt budget.', precheck=observed, owner=reviewer,
+          view=report, preview='Reviewer: submit the failure report for human review.'),
     Option('submit', 'Verify and publish the Typst Daily Report for human review.', submit,
            params=(Parameter('--pdf', 'Submitted release/report.pdf'),)),
     State('manual_approve', 'Adopt this variant and cancel its module competitors after integration?', precheck=observed, owner=human),
@@ -325,9 +335,10 @@ workflow = Workflow(
                       'Run push for the public check, then measure and request fresh approval.'),
     Option('push', 'Check the committed amendment with benchmark_dev before measurement.', push),
     edges=(('ready', 'setup_fault'), ('setup_fault', 'ready'), ('ready', 'prepare'), ('prepare', 'develop'),
-           ('develop', 'candidate_ready'), ('candidate_ready', 'review'),
-           ('review', 'measure'), ('measure', 'measurement'), ('review', 'rework'),
-           ('measurement', 'report'), ('measurement', 'review'),
+           ('develop', 'candidate_ready'), ('candidate_ready', 'measure'),
+           ('review', 'measure'), ('measure', 'measurement'), ('measurement', 'develop'),
+           ('measurement', 'report'), ('report', 'rework'),
+           ('measurement', 'failure_report'), ('failure_report', 'submit'),
            ('report', 'submit'), ('submit', 'manual_approve'), ('submit', 'manual_heal'),
            ('manual_heal', 'rework'), ('manual_heal', 'cancel'),
            ('manual_approve', 'approve'), ('approve', 'integration'), ('integration', 'integrate'),

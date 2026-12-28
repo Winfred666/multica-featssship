@@ -246,7 +246,7 @@ class DelegationTests(WorkflowFixture):
             'runtime_id': self.ids['runtime'], 'workspace_id': self.ids['workspace']}
         self.db_path.write_text(json.dumps(db))
         self.install()
-        paths = self.experiment_paths()
+        paths = self.experiment_paths('#!/bin/sh\ntest -f "$1/score"\n')
         main, thread, name, env, path = self.start_batch([
             {'name': 'repair', 'request': 'Repair benchmark.', 'direction': 'message',
              'title': 'fix(old): Repair benchmark', 'github_issue': 'https://github.com/owner/repo/issues/1'},
@@ -360,7 +360,7 @@ class DelegationTests(WorkflowFixture):
         route = 'Connected source to output. Public checks passed.'
         self.call(MULTICA, 'sop', 'run', skill, 'candidate_ready', '--issue', review['id'], '--summary', route,
                   '--changes', changes, env=env)
-        state = self.assert_wakeup_after_save(review, skill, review_thread, 'review')
+        state = self.assert_wakeup_after_save(review, skill, review_thread, 'report')
         self.assertEqual(state['submission'], f"https://app.fixture.invalid/fixture/issues/{review['id']}#comment-{question}")
         self.assertIn(state['submission'], state['output']['instruction'])
         self.assertEqual((state['route'], state['commit'], state['visual']['id']), (route, commit, image))

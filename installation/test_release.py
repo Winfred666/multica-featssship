@@ -175,14 +175,13 @@ class ReleaseTests(unittest.TestCase):
         ws.git(tree, 'commit', '-m', db['issues'][state['developer_issue_id']]['title'].removeprefix('dev-'))
         command, reply = ws.batch_callback(skill, actor, 'candidate_ready', 'agent', summary='Updated score.',
                                            changes=json.dumps({'solution/score/score': 'Sets the score.'}))
-        ws.call(*command, env=reply)
         (ws.repo / paths['benchmark_rev']).unlink()
-        missing = ws.call(*exp_run, 'measure', env=actor, ok=False)
+        missing = ws.call(*command, env=reply, ok=False)
         self.assertEqual(json.loads(missing.stdout)['error']['code'], 'benchmark_setup')
         client = ws.repo / paths['benchmark_rev']
         client.write_text('#!/bin/sh\ngrep -qx 8 "$1/score"\n')
         client.chmod(0o755)
-        ws.call(*exp_run, 'measure', env=actor)
+        ws.call(*command, env=reply)
         state = config_ref(ws.db()['issues'][exp['id']], 'sop.' + skill)
         self.assertEqual(state['status'], 'report')
 

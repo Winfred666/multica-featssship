@@ -213,11 +213,11 @@ sys.exit(int(urlopen(request).read()))
         with patch.object(self.transport, 'do_POST', task_post):
             return self.step(*command[4:], actor=actor, ok=ok)
 
-    def candidate(self, score):
+    def candidate(self, score, ok=True):
         (self.tree / self.score_path).write_text(str(score))
         self.ws.call('git', 'add', self.score_path, cwd=self.tree)
         self.ws.call('git', 'commit', '-m', 'exp(Ranking): try alpha', cwd=self.tree)
-        self.answer('candidate_ready', 'agent', summary='Public checks passed.')
+        return self.answer('candidate_ready', 'agent', summary='Public checks passed.', ok=ok)
 
     def submit_report(self, gate, previous=None, challenge=False):
         before = len(self.ws.db()['comments'])
@@ -225,7 +225,7 @@ sys.exit(int(urlopen(request).read()))
         if challenge:
             with patch.dict(self.env, FEATSSSHIP_FAIL_REPORT='1'):
                 failed = self.step('submit', '--pdf', report, ok=False)
-            self.assertEqual(failed['status'], 'report')
+            self.assertEqual(failed['status'], 'failure_report' if gate == 'manual_heal' else 'report')
             self.assertIn('upload unavailable', failed['error']['message'])
             self.assert_pair('in_progress')
             self.assertNotIn('report_id', self.saved())
@@ -236,7 +236,7 @@ sys.exit(int(urlopen(request).read()))
 
     def report(self, score, previous=None):
         self.candidate(score)
-        self.step('measure')
+        self.assertEqual(self.saved()['status'], 'report')
         card, forward = self.submit_report('manual_approve', previous)
         state, db = self.saved(), self.ws.db()
         self.assertEqual(card['parent_id'], self.source)
@@ -271,7 +271,6 @@ class ExperimentDecisionTests(ExperimentFixture):
     def test_shared_runtime_review(self):
         self.prepare()
         db = self.ws.db()
-        self.assertIn('Scope: solution/ranking/alpha/', db['issues'][self.child]['description'])
         self.ws.call('git', 'commit', '--allow-empty', '-m', 'exp(Ranking): try alpha', cwd=self.tree)
         empty = self.answer('candidate_ready', 'agent', summary='No changes.', ok=False)
         self.assertIn('actual changes', empty['error']['message'])
@@ -287,45 +286,33 @@ class ExperimentDecisionTests(ExperimentFixture):
             denied = self.ws.call('judge', operation, env=worker, ok=False)
             self.assertIn('403', denied.stderr)
 
+        def wakes():
+            return sum(w['agent_id'] == agents[0] for w in self.ws.db().get('wakeups', {}).values())
+
         for count in range(1, 5):
-            self.candidate(count)
-            self.assertEqual(self.step('measure')['status'], 'review')
-            if count == 4:
-                self.assertEqual(self.step('measure')['status'], 'review')
+            self.assertEqual(self.candidate(count)['status'], 'develop')
             self.assertEqual(self.saved()['failure_count'], count)
-            self.step('rework', '--finding', 'Improve the score.')
-        question = self.saved()['questionnaire']
-        (self.tree / self.score_path).write_text('00')
-        self.ws.call('git', 'commit', '-am', 'exp(Ranking): try alpha', cwd=self.tree)
-        self.answer('candidate_ready', 'agent', summary='Zero.', ok=False)
-        self.assertEqual(self.saved()['questionnaire'], question)
-        self.assertEqual(self.saved()['failure_count'], 4)
-        self.candidate(3)
         self.setup_fault = True
-        self.assertEqual(self.step('measure')['status'], 'review')
+        failed = self.candidate(3, ok=False)
+        self.assertEqual(failed['error']['code'], 'benchmark_unscored')
         self.assertEqual(self.saved()['failure_count'], 4)
+        self.assertEqual(wakes(), 0)
         self.setup_fault = False
-        self.assertEqual(self.step('measure')['status'], 'report')
+        pin = self.saved()['commit']
+        (self.tree / self.score_path).write_text('9')
+        self.ws.call('git', 'commit', '-am', 'later work', cwd=self.tree)
+        self.answer('candidate_ready', 'agent', summary='Public checks passed.')
+        self.assertEqual(self.saved()['status'], 'failure_report')
+        self.assertEqual(wakes(), 1)
         evaluation = config_ref(self.ws.db()['issues'][self.issue], 'featssship.experiment_evaluation')
-        self.assertIs(evaluation['passed'], False)
-        self.assertEqual((evaluation['failure_count'], evaluation['commit']), (5, self.saved()['commit']))
-        card, forward = self.submit_report('manual_heal', challenge=True)
-        self.assertIn('failure report', forward['content'])
-        self.assertNotIn('/plot', forward['content'])
+        self.assertEqual((evaluation['failure_count'], evaluation['commit']), (5, pin))
+        _, forward = self.submit_report('manual_heal', challenge=True)
         self.assertEqual((forward['issue_id'], forward['parent_id']), (self.main, self.thread))
-        choices = json.loads(card['content'].split('\n', 1)[1])['next_step']
-        self.assertEqual([choice['instruction'] for choice in choices], ['Rework', 'Cancel'])
         self.answer('rework', finding='Improve the score.')
         self.assert_pair('in_progress')
 
-        self.candidate(8)
-        commit = self.saved()['commit']
-        (self.tree / self.score_path).write_text('0')
-        self.ws.call('git', 'commit', '-am', 'later work', cwd=self.tree)
-        (self.tree / self.score_path).write_text('1')
-        (self.tree / self.score_path).with_name('untracked').touch()
-        self.assertEqual(self.step('measure')['status'], 'report')
-        self.assertEqual(self.saved()['commit'], commit)
+        self.assertEqual(self.candidate(8)['status'], 'report')
+        self.assertEqual(wakes(), 2)
         self.assertEqual(self.saved()['failure_count'], 0)
         self.assertEqual(self.measurements, ['1', '2', '3', '4', '3', '3', '8'])
         self.submit_report('manual_approve', self.published, challenge=True)

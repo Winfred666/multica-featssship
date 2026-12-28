@@ -88,7 +88,7 @@ class ExperimentTests(unittest.TestCase):
         git(self.repo, 'worktree', 'add', '-b', binding['branch'], str(tree), self.base)
         state = dict(workdir=str(self.repo), worktree=str(tree), base=self.base, developer_issue_id=name,
                      review_thread='review-thread', questionnaire={'que_comment_id': 'question-' + name, 'forwarded_comment_id': 'prompt-' + name})
-        context = dict(native_comment_id='answer-' + name, native_issue_id='review-' + name,
+        context = dict(phase='develop', native_comment_id='answer-' + name, native_issue_id='review-' + name,
                        workspace_id='workspace', issue_identifier='review-' + name,
                        state=state, binding=binding, issue_id='review-' + name, issue={'metadata': {}}, save_state=Mock())
         self.actions['cli'].return_value = dict(id=name, metadata={})
@@ -281,7 +281,7 @@ class ExperimentTests(unittest.TestCase):
         actions['evaluate'] = Mock()
         metadata = issue['metadata']
         actions['link_config'] = lambda owner, value, key: metadata.update({key: json.dumps(value)})
-        self.assertEqual(actions['measure'](None, context)['phase'], 'report')
+        self.assertEqual(actions['measure'](None, context)['phase'], 'failure_report')
         key = actions['EVALUATION_KEY']
         evidence = json.loads(metadata[key])
         for mismatch in (dict(commit='other'), dict(passed=True), dict(failure_count=4)):
@@ -328,10 +328,6 @@ class ExperimentTests(unittest.TestCase):
                 git(tree, 'commit', '-m', context['binding']['title'])
                 head = git(tree, 'rev-parse', 'HEAD')
                 actions['submitted'](args, context)
-                prompt = actions['review'](context)['instruction']
-                self.assertNotIn('OpenList', prompt)
-                self.assertIn(head, prompt)
-                self.assertIn(context['state']['submission'], prompt)
                 self.upload.return_value = dict(id='report-' + name, issue_id=context['issue_id'], artifact_revision=1, filename='review.pdf',
                                                 uploader_id='reviewer')
                 with self.assertRaisesRegex(ValueError, 'Measure'):
@@ -345,6 +341,8 @@ class ExperimentTests(unittest.TestCase):
                 evidence = json.loads(metadata[actions['EVALUATION_KEY']])
                 self.assertEqual((evidence['variant'], evidence['commit'], evidence['baseline_score']), (name, head, 4))
                 instruction = actions['report'](context)['instruction']
+                self.assertIn(head, instruction)
+                self.assertIn(context['state']['submission'], instruction)
                 self.assertIn('OpenList', instruction)
                 self.assertIn('Baseline 4', instruction)
                 self.assertIn(context['binding']['questions'][0], instruction)
@@ -356,7 +354,7 @@ class ExperimentTests(unittest.TestCase):
                 self.assertEqual(first, f'/note Review {name}')
                 self.assertEqual(second, f'[Developer’s route](https://app.fixture.invalid/fixture/issues/review-{name}#comment-question-{name}): {args.summary} '
                                          f'[candidate {head[:12]}](./review-{name}) · [visual](/{name})')
-                public = json.dumps([context['state'], prompt, evidence, instruction, owner])
+                public = json.dumps([context['state'], evidence, instruction, owner])
                 for omitted in ('flow.txt', 'source -> output'):
                     self.assertNotIn(omitted, public)
                 actions['submit'](SimpleNamespace(pdf='report.pdf'), context)
