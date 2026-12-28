@@ -233,7 +233,8 @@ The installation direction's `questions` apply by default; a delegation `questio
 list replaces them. Fresh installs prepend the configured Q1 once: `simplify`
 for refactor/simplify titles, `minimal` otherwise, unless the item selects a
 `review_question_profile`. Existing installations without profiles retain their
-questions. Reviewer returns one `--finding` with `approve` or `rework`.
+questions. Reviewer accepts the revision with `approve` or requests corrections
+with `rework --finding TEXT`.
 Question order is presentation order, not per-question stepping or parallel tasks.
 
 The HTML graph comes from `Workflow`; action docstrings explain local logic.
@@ -262,7 +263,7 @@ before dispatch.
 MAIN: delegation (same native batch confirmation)
   -> Reviewer exp issue: ready -> prepare -> develop (addressed to Developer)
        -> Developer exp issue: commit variant -> candidate_ready --summary TEXT
-     -> review -> measure -> report -> submit --review TEXT -> manual_approve
+     -> review -> measure -> report -> submit -> manual_approve
           Approve -> MAIN integration -> verified publication -> both done
           Rework  -> develop on the same branch
           Cancel  -> both cancelled
@@ -279,7 +280,7 @@ worktree.
 
 Reviewer submits the measured report before the engine forwards a single
 human questionnaire to the original MAIN thread. Both issues stay `in_review`.
-The card contains only the decision. Resuming reuses the report and question.
+Resuming reuses the report and question.
 The callback checks the native member reply to the active question on the
 Reviewer issue. The `manual` label has no effect on experiments.
 
@@ -328,14 +329,6 @@ independent artifacts and attachments. Set `require_visual` to require an image.
 Reviewer uses the protected results to compare the candidate with the baseline.
 `featssship.experiment_evaluation` records the pass, base and candidate commits,
 variant, route, link to the Developer answer and any visual.
-
-MAIN gets one `/note` in the original dispatch thread. Follow the
-[corrected B1 report](/research/issues/R-939#comment-01a27976-8c0e-76a2-8275-451f1af3d7b7):
-lead with the conclusion, strongest measured comparison and material tradeoff
-in one self-contained paragraph. The second links the native Developer answer,
-copies the Developer's method and public checks verbatim, and links the candidate
-record and any visual. Keep pipeline source, paths and links out of both paragraphs.
-Omit raw JSON and protocol transcripts.
 
 ### Private evaluation boundary
 

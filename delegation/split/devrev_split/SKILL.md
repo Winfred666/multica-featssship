@@ -13,11 +13,8 @@ Developer commits in the prepared worktree and answers `candidate_ready` with
 Commit any required pipeline and link the visual as the project requires.
 Keep pipeline code, paths and links out of the summary and review.
 
-Reviewer inspects the pinned variant and runs `measure`. Use the protected
-results and direction questions for `submit --review TEXT`. Give one
-self-contained paragraph: conclusion first, strongest measured comparison,
-material tradeoff. Disclose unavailable evidence. The SoP appends the original
-route, candidate record and any linked visual in MAIN's dispatch thread.
+Reviewer inspects the pinned variant and runs `measure`. If it passes,
+follow the live `report` instructions.
 Wait for the human questionnaire. Rework returns to the same Developer for
 a revised commit, a new measurement and a fresh decision. Cancel ends both
 issues. Neither experiment role merges or pushes main.
