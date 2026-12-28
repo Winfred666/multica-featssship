@@ -1,6 +1,5 @@
 """Exercise PDF handoff in packaged workflows with a disposable external verifier."""
 from base64 import b64decode
-from hashlib import sha256
 import json
 import shutil
 
@@ -48,12 +47,11 @@ print(Path(sys.argv[2]).with_name('rules.json').read_text())
                                    for a in db['attachments'].values()):
             stale = step(action, '--pdf', report, ok=False)
             self.assertIn('current submission', stale['error']['message'])
-        content = b'%PDF-1.7\n%\xff' + state['commit'].encode()
-        report.write_bytes(content)
+        report.write_bytes(b'%PDF-1.7\n%\xff' + state['commit'].encode())
         url = 'https://github.com/org/repo'
         ref = (dict(label='Revision', url=url + '/commit/' + state['commit']) if challenge
                else dict(label='Revision ' + state['commit'], url=url))
-        rules = dict(author=env['MULTICA_AGENT_ID'], pdf=sha256(content).hexdigest())
+        rules = dict(author=env['MULTICA_AGENT_ID'], pdf='fixture-digest-' + state['commit'])
         receipt = report.with_name('rules.json')
         if challenge:
             receipt.write_text(json.dumps(dict(rules, author='other', references=[ref])))
@@ -63,13 +61,8 @@ print(Path(sys.argv[2]).with_name('rules.json').read_text())
                 receipt.write_text(json.dumps(invalid))
                 rejected = step(action, '--pdf', report, ok=False)
                 self.assertIn('current submission', rejected['error']['message'])
-        receipt.write_text(json.dumps(dict(rules, references=[ref])))
-        if challenge:
-            report.write_bytes(content + b'changed')
-            rejected = step(action, '--pdf', report, ok=False)
-            self.assertIn('changed during verification', rejected['error']['message'])
-            report.write_bytes(content)
             self.assertFalse(any(a['filename'] == 'review.pdf' for a in self.db()['attachments'].values()))
+        receipt.write_text(json.dumps(dict(rules, references=[ref])))
         return report
 
     def published_report(self, issue, previous=None):

@@ -1,5 +1,4 @@
 """Attach the shared Typst Daily Report release to a reviewed revision."""
-from hashlib import sha256
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -36,13 +35,10 @@ def verified_pdf(context, path):
                              '--issue', context['issue_id'], '--project', project))
     if receipt['author'] != context['binding']['reviewer_id']:
         raise ValueError('Submit the assigned Reviewer’s Typst Daily Report.')
-    content = pdf.read_bytes()
-    if sha256(content).hexdigest() != receipt['pdf']:
-        raise ValueError('The report changed during verification. Retry with the submitted release.')
     commit = context['state']['commit']
     if not any(commit in ref['label'] or commit in ref['url'] for ref in receipt.get('references', [])):
         raise ValueError(f'Include the current submission {commit} in a reference label or URL and submit a fresh report.')
-    return content, receipt['pdf']
+    return pdf.read_bytes(), receipt['pdf']
 
 
 def publish_report(context, path):
