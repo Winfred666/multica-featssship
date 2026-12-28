@@ -7,11 +7,10 @@ from featssship import (DELEGATION_KEY, bind_direction, check_feature_diff, chec
                        clean, cli, comment, config_ref, feature_config, git, index_worktree, link_config, mention, repo_root)
 from adoption import EVALUATION_KEY, amend, finish, locked_issue, pair_status, push, request_integration, reserve
 from exp_layout import check_pairs, public_checks, run_pair
-from review_html import review_issue_url
-from review_flow import REPORT_EDGES, report_nodes
-from shipping import COMPLETION_EDGES, approval_options, completion_nodes, require_replay, require_review_html
+from review_flow import publish_report
+from shipping import COMPLETION_EDGES, approval_options, completion_nodes, require_replay
 from thread import deliver_handoff as artifacts, handoff_on_save, require_member_answer
-from score import REPORT_GUIDANCE, REVIEW_GUIDANCE, evaluate, needs_heal, report, review
+from score import REVIEW_GUIDANCE, evaluate, needs_heal, report, review
 from sop import Branch, Completed, Option, Parameter, State, Workflow
 
 DEVELOPER_REPLY_GUIDANCE = (
@@ -166,6 +165,17 @@ def current_question(context):
     return question
 
 
+def review_issue_url(context):
+    from common import request
+
+    config = request('/api/config')
+    app = 'https://multica.ai' if config.get('daemon_setup_target') == 'cloud' else config.get('daemon_app_url')
+    if not app or not app.startswith(('https://', 'http://')):
+        raise ValueError('Configure the Multica app URL to link the review issue.')
+    slug = request('/api/workspaces/' + context['workspace_id'])['slug']
+    return f"{app.rstrip('/')}/{slug}/issues/{context['issue_identifier']}"
+
+
 def submitted(args, context):
     state, binding = context['state'], context['binding']
     question = current_question(context)
@@ -225,7 +235,7 @@ def measure(args, context):
 
 def submit(args, context):
     """```dot
-    digraph submit { saved_evidence -> reviewer_html -> human_decision; }
+    digraph submit { saved_evidence -> reviewer_pdf -> human_decision; }
     ```"""
     require_replay(context)
     state = context['state']
@@ -233,10 +243,8 @@ def submit(args, context):
     evidence = config_ref(context['issue'], EVALUATION_KEY)
     if not evidence or not evidence.get('passed') or any(evidence[key] != state[key] for key in ('commit', 'variant', 'submission')):
         raise ValueError('Measure this candidate before reporting.')
-    report_id = require_review_html(context, evidence['submission'])
-    if not state.get('report_id'):
-        state['report_id'] = report_id
-        context['save_state']()
+    publish_report(context, args.pdf)
+    context['save_state']()
     pair_status(context, 'in_review')
     return {'this_round_reply_guidance': 'End this turn silently.'}
 
@@ -272,7 +280,7 @@ def decide(args, context):
         pair_status(context, 'in_progress')
         state['previous_commit'] = state.pop('commit')
         state['finding'] = args.finding
-        for key in ('passed', 'baseline_score', 'review_draft', 'preview_time', 'report_id', 'submission', 'route', 'visual'):
+        for key in ('passed', 'baseline_score', 'report_id', 'report_digest', 'submission', 'route', 'visual'):
             state.pop(key, None)
         return {'this_round_reply_guidance': 'End this turn silently.'}
     return finish(args, context)
@@ -297,9 +305,9 @@ workflow = Workflow(
     State('manual_heal', 'Target missed. Request rework on this pair or cancel the experiment?',
           precheck=observed, owner=human),
     State('report', 'Write the measured conclusion.', precheck=observed, owner=reviewer,
-          view=report, preview=REPORT_GUIDANCE),
-    *report_nodes(observed, reviewer, lambda context: context['state']['submission']),
-    Option('submit', 'Publish the inspected preview and send the original route to MAIN.', submit),
+          view=report, preview='Reviewer: report the measured result.'),
+    Option('submit', 'Verify the submitted Typst Daily Report and send the original route to MAIN.', submit,
+           params=(Parameter('--pdf', 'Submitted release/report.pdf'),)),
     State('manual_approve', 'Adopt this variant and cancel its module competitors after integration?', precheck=observed, owner=human),
     *approval_options('approve', decide, decide),
     State('integration', 'MAIN: integrate the approved candidate. Preserve the experiment on failure and retry integrate.',
@@ -314,7 +322,7 @@ workflow = Workflow(
            ('review', 'measure'), ('measure', 'measurement'), ('review', 'rework'),
            ('measurement', 'report'), ('measurement', 'review'), ('measurement', 'manual_heal'),
            ('manual_heal', 'rework'), ('manual_heal', 'cancel'),
-           ('report', 'conclusion'), *REPORT_EDGES, ('free_form', 'submit'), ('submit', 'manual_approve'),
+           ('report', 'submit'), ('submit', 'manual_approve'),
            ('manual_approve', 'approve'), ('approve', 'integration'), ('integration', 'integrate'),
            ('integrate', 'merge_result'), ('merge_result', 'manual_approve'),
            *COMPLETION_EDGES, ('push', 'integration'), ('manual_approve', 'rework'),

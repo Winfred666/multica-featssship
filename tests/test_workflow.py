@@ -119,7 +119,7 @@ class WorkflowFixture(ReviewReports, unittest.TestCase):
             self.ids['main']: {'id': self.ids['main'], 'runtime_id': self.ids['runtime'], 'workspace_id': self.ids['workspace'],
                                'model': 'fixture', 'thinking_level': 'high'}},
             'projects': {self.ids['project']: {'id': self.ids['project'],
-            'workspace_id': self.ids['workspace'], 'description': 'Existing project context.'}},
+            'workspace_id': self.ids['workspace'], 'title': 'Example', 'description': 'Existing project context.'}},
             'issues': {}, 'comments': []}
         db['issues'][self.ids['installer']] = {'id': self.ids['installer'], 'workspace_id': self.ids['workspace'],
             'project_id': self.ids['project'], 'title': 'Install shipping', 'description': '',

@@ -1,4 +1,5 @@
 """Disposable native-CLI fixture; never calls a workspace server."""
+from base64 import b64encode
 import fcntl
 import json
 import os
@@ -55,15 +56,19 @@ def main():
     elif args[:2] == ['attachment', 'upload']:
         file = Path(args[2])
         issue = option('issue')
-        if file.name == 'review.html' and os.environ.get('FEATSSSHIP_FAIL_REPORT'):
-            raise ValueError('HTML upload unavailable')
+        if file.name == 'review.pdf' and os.environ.get('FEATSSSHIP_FAIL_REPORT'):
+            raise ValueError('PDF upload unavailable')
         rows = db.setdefault('attachments', {})
         old = next((r for r in rows.values() if r.get('issue_id') == issue and r['filename'] == file.name
                     and r.get('artifact_revision') and '--replace' in args), {})
         key = old.get('id') or new()
-        result = dict(id=key, issue_id=issue, filename=file.name, data=file.read_text(), created_at=new(),
+        data = b64encode(file.read_bytes()).decode() if file.suffix == '.pdf' else file.read_text()
+        result = dict(id=key, issue_id=issue, filename=file.name, data=data, created_at=new(),
                       markdown_url='https://fixture.invalid/' + key, uploader_id=os.environ['MULTICA_AGENT_ID'])
-        if '--replace' in args:
+        if option('artifact-key') and old.get('artifact_key') == option('artifact-key'):
+            result = old
+        elif '--replace' in args:
+            result['artifact_key'] = option('artifact-key')
             result['artifact_revision'] = old.get('artifact_revision', 0) + 1
         rows[key] = result
     elif args[:2] == ['issue', 'runs'] and args[3] == '--active':

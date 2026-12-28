@@ -6,25 +6,10 @@ import sys
 
 from exp_layout import check_pairs
 from featssship import bind_direction, check_repo, clean, cli, comment, git, retry_network, run
-from review_html import validated_page
 from sop import Branch, Option, Parameter, State, Workflow
 
 FINAL_DONE = 'directly and silently end this turn'
 COMPLETION_EDGES = (('merge_result', 'done'), ('done', 'amend'), ('amend', 'amending'), ('amending', 'push'))
-
-
-def require_review_html(context, target):
-    from common import upload_issue_file
-
-    content = validated_page(context, target)
-    if context['state'].get('report_id'):
-        return context['state']['report_id']
-    ref = dict(issue_id=context['issue_id'], filename='review.html')
-    row = retry_network(upload_issue_file, ref, content, '--replace')
-    if (not row.get('id') or not row.get('artifact_revision')
-            or row.get('issue_id') != ref['issue_id'] or row.get('uploader_id') != context['binding']['reviewer_id']):
-        raise ValueError('Multica did not confirm publication of the Reviewer’s HTML report.')
-    return row['id']
 
 
 def approval_options(approve_name, approve, respond, *, approve_params=()):
@@ -258,7 +243,7 @@ def integrate_approved(repo, context, base, *, prepare=None, check_replay=None, 
             message = git(repo, 'log', '-1', '--format=%B', approved)
             commit = git(repo, 'commit-tree', tree, '-p', upstream, '-m', message)
         original = check_replay(upstream, commit) if check_replay else None
-        if context['phase'] != 'free_form' or commit != approved:
+        if context['phase'] != 'review' or commit != approved:
             check_pairs(repo, commit, context['issue'])
         if previous and previous != commit:
             state['replacing'] = previous

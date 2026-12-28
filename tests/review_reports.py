@@ -1,6 +1,6 @@
-"""Exercise both packaged report flows against the disposable issue transport."""
+"""Exercise PDF handoff in packaged workflows with a disposable external verifier."""
 from base64 import b64decode
-from datetime import UTC, datetime
+from hashlib import sha256
 import json
 import shutil
 
@@ -9,99 +9,73 @@ from featssship import config_ref
 
 class ReviewReports:
     def report_path(self, issue):
-        tree = self.repo / '.git/featsship' / issue
-        return (tree if tree.is_dir() else self.repo) / '.multica/featssship/results' / issue / 'review.html'
+        return self.base / issue / 'release/report.pdf'
 
     def review_report(self, env, skill, *, challenge=False):
         issue = env['MULTICA_ISSUE_ID']
-        state = config_ref(self.db()['issues'][issue], 'sop.' + skill)
+        db = self.db()
+        row = db['issues'][issue]
+        state = config_ref(row, 'sop.' + skill)
+        project = db['projects'][row['project_id']]['title'] + ' ' + row['title']
         report = self.report_path(issue)
-        target = state.get('submission') or state['feature'].rsplit('](', 1)[1][:-1]
-        publish = 'submit' if state.get('submission') else 'approve'
-
-        def step(*args, reject=False):
-            process = self.call(shutil.which('multica'), 'sop', 'run', skill, *args, cwd=state['workdir'], env=env, ok=not reject)
-            if reject:
-                self.assertNotEqual(process.returncode, 0, process.stdout)
-            return json.loads(process.stdout)['status']
-
-        self.assertNotIn('preview_time', state)
+        report.parent.mkdir(parents=True, exist_ok=True)
+        verifier = self.base / 'skills/typst-daily-report'
+        verifier.mkdir(parents=True, exist_ok=True)
+        env['MULTICA_SOP_SKILL_ROOTS'] = str(verifier.parent)
+        (verifier / 'SKILL.md').write_text('---\nname: typst-daily-report\nmetadata: {sop: symbolic}\n---\n')
+        (verifier / 'controller.py').touch()
+        (verifier / 'publish.py').write_text(f"""import sys
+from pathlib import Path
+assert sys.argv[1:] == ['--verify', {str(report)!r}, '--issue', {issue!r}, '--project', {project!r}]
+print(Path(sys.argv[2]).with_name('rules.json').read_text())
+""")
         self.assertNotIn('report_id', state)
-        visual = bool(state.get('visual'))
-        if challenge or report.exists():
-            self.assertEqual(step(publish, reject=True), state['status'])
-        start = ('conclusion', '--verdict', 'Pass.', '--result', 'One case verified.', '--meaning', 'Ready to use.',
-                 '--failures', 'yes' if challenge and visual else 'no', '--work')
-        if challenge and visual:
-            step(*start, 'nonvisual', reject=True)
-        self.assertEqual(step(*start, 'visual' if visual else 'nonvisual'), 'show_evidence')
-        path = self.base / 'evidence.json'
-        evidence = ('evidence', '--data-file', path, '--caption', 'Verified outputs')
+        action = 'submit' if state.get('submission') else 'approve'
+
+        def step(*args, ok=True):
+            process = self.call(shutil.which('multica'), 'sop', 'run', skill, *args,
+                                cwd=state['workdir'], env=env, ok=ok)
+            self.assertEqual(process.returncode == 0, ok)
+            response = json.loads(process.stdout)
+            self.assertEqual(response['status'], state['status'])
+            return response
+
+        self.assertIn(project, step()['instruction'])
         if challenge:
-            path.write_text('"<table><tr><td>Passed</td></tr></table>"')
-            self.assertEqual(step(*evidence, reject=True), 'show_evidence')
-            self.assertEqual(step(publish, reject=True), 'show_evidence')
-        path.write_text('{"Before":99,"After":100}')
-        if visual:
-            if challenge:
-                step(*evidence, reject=True)
-            transparent_rgb = ('iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAABnRSTlMAAAAAAABupgeR'
-                               'AAAAFklEQVR4nGNgwAVm/seORjWMahi+GgBlQswBvsyzXwAAAABJRU5ErkJggg==')
-            (self.base / 'sample.png').write_bytes(b64decode(transparent_rgb))
-            cases = [dict(label='Case A', outcome='pass', reference='sample.png', actual='sample.png')]
-            path.write_text(json.dumps(cases))
-            if challenge:
-                step(*evidence, reject=True)
-                cases.append(dict(label='Case B', outcome='fail', reference='sample.png', actual='failed.png'))
-                path.write_text(json.dumps(cases))
-                step(*evidence, reject=True)
-                (self.base / 'failed.png').write_bytes(b64decode(
-                    'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAF0lEQVR4nGP4P5OBJESa6lENoxqGlAYA5q+YEDuXkncAAAAASUVORK5CYII='))
-        self.assertEqual(step(*evidence), 'draw_route')
+            step(action, ok=False)
+            step(action, '--pdf', report, ok=False)
+        if report.exists() and any(a.get('issue_id') == issue and a['filename'] == 'review.pdf'
+                                   for a in db['attachments'].values()):
+            stale = step(action, '--pdf', report, ok=False)
+            self.assertIn('current submission', stale['error']['message'])
+        content = b'%PDF-1.7\n%\xff' + state['commit'].encode()
+        report.write_bytes(content)
+        url = 'https://github.com/org/repo'
+        ref = (dict(label='Revision', url=url + '/commit/' + state['commit']) if challenge
+               else dict(label='Revision ' + state['commit'], url=url))
+        rules = dict(author=env['MULTICA_AGENT_ID'], pdf=sha256(content).hexdigest())
+        receipt = report.with_name('rules.json')
         if challenge:
-            self.assertEqual(step(publish, reject=True), 'draw_route')
-            self.assertEqual(step('preview', reject=True), 'draw_route')
-        self.assertEqual(step('route', '--input', 'Case A', '--method', 'Read', '--settings', 'UTF-8',
-                              '--output', 'Message', '--evaluation', 'Exact match'), 'free_form')
+            receipt.write_text(json.dumps(dict(rules, author='other', references=[ref])))
+            step(action, '--pdf', report, ok=False)
+            wrong = dict(label='Old revision', url=url + '/commit/' + '0' * 40)
+            for invalid in (rules, dict(rules, references=[]), dict(rules, references=[wrong])):
+                receipt.write_text(json.dumps(invalid))
+                rejected = step(action, '--pdf', report, ok=False)
+                self.assertIn('current submission', rejected['error']['message'])
+        receipt.write_text(json.dumps(dict(rules, references=[ref])))
         if challenge:
-            self.assertEqual(step(publish, reject=True), 'free_form')
-            step('preview')
-            page = report.read_text()
-            draft = report.with_suffix('.json')
-            saved = draft.read_bytes()
-            draft.write_text('{}')
-            self.assertEqual(step(publish, reject=True), 'free_form')
-            draft.write_bytes(saved)
-            for replacement in ('<table>Pass</table>', page.replace('<ol', '<ol hidden'),
-                                page.replace('<figure>', '<figure hidden>'), page.replace(target, '#')):
-                report.write_text(replacement)
-                self.assertEqual(step(publish, reject=True), 'free_form')
-            report.write_text(page)
-            step('edit', '--layout', 'wide', '--note', 'Limit <script> to plain text.')
-            self.assertEqual(step(publish, reject=True), 'free_form')
-            self.assertFalse(any(row['filename'] == 'review.html' for row in self.db()['attachments'].values()))
-        self.assertEqual(step('preview'), 'free_form')
-        page = report.read_text()
-        self.assertIn(f'<a href="https://app.fixture.invalid/fixture/issues/{issue}">{issue}</a>', page)
-        stamp = datetime.fromisoformat(page.split('<time datetime="')[1].split('"')[0])
-        self.assertEqual(stamp.tzinfo, UTC)
-        self.assertIn(stamp.strftime('%Y-%m-%d %H:%M UTC'), page)
-        self.assertIn(f'href="{target}"', page)
-        if visual:
-            self.assertEqual(page.count('src="data:image/png;base64,'), 2 * len(cases))
-            self.assertIn('src="data:image/png;base64,' + transparent_rgb + '"', page)
-            self.assertNotIn('sample.png', page)
-        else:
-            self.assertIn('<svg ', page)
-        self.assertIn('<li><b>Settings</b>UTF-8</li>', page)
-        if challenge:
-            self.assertIn('Limit &lt;script&gt;', page)
+            report.write_bytes(content + b'changed')
+            rejected = step(action, '--pdf', report, ok=False)
+            self.assertIn('changed during verification', rejected['error']['message'])
+            report.write_bytes(content)
+            self.assertFalse(any(a['filename'] == 'review.pdf' for a in self.db()['attachments'].values()))
         return report
 
     def published_report(self, issue, previous=None):
         report, = [row for row in self.db()['attachments'].values()
-                   if row.get('issue_id') == issue and row['filename'] == 'review.html']
-        self.assertEqual(report['data'], self.report_path(issue).read_text())
+                   if row.get('issue_id') == issue and row['filename'] == 'review.pdf']
+        self.assertEqual(b64decode(report['data']), self.report_path(issue).read_bytes())
         if previous:
             self.assertEqual((report['id'], report['markdown_url']), (previous['id'], previous['markdown_url']))
             self.assertGreater(report['artifact_revision'], previous['artifact_revision'])

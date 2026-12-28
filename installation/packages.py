@@ -67,7 +67,8 @@ def build(role, destination, *, name=None, settings=None):
         shutil.copytree(DELEGATION, destination / 'delegation', dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns('__pycache__'))
         main_guide(destination / 'delegation/normal/SKILL.md')
-        for old in ('common/router.py', 'split/controller.py', 'split/SKILL.md'):
+        for old in ('common/router.py', 'split/controller.py', 'split/SKILL.md',
+                    'normal/dev-rev/review.html', 'normal/dev-rev/review_html.py'):
             (destination / 'delegation' / old).unlink(missing_ok=True)
         for old in (destination / 'delegation', destination / 'delegation/dev-rev'):
             for filename in ('SKILL.md', 'controller.py', 'featssship.py', 'github_issue.py', 'config.json'):
@@ -82,9 +83,10 @@ def build(role, destination, *, name=None, settings=None):
     for filename in (*ENGINE_FILES, 'DEBUG.md', 'entry.py', 'commit_report.py', 'installation.json'):
         (destination / filename).unlink(missing_ok=True)
     if role in ('feature', 'split-feature'):
-        for filename in ('shipping.py', 'review_flow.py', 'review_html.py', 'review.html'):
+        for filename in ('shipping.py', 'review_flow.py'):
             shutil.copyfile(SOURCES['feature'] / filename, destination / filename)
-        (destination / 'github_issue.py').unlink(missing_ok=True)
+        for old in ('github_issue.py', 'review_html.py', 'review.html'):
+            (destination / old).unlink(missing_ok=True)
     for obsolete in (destination / 'roles').glob('*-debug.md'):
         obsolete.unlink()
     if name:

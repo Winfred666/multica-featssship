@@ -22,7 +22,8 @@ class SplitContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory) / 'installer'
             old = [target / 'delegation' / path for path in
-                   ('common/router.py', 'split/controller.py', 'split/SKILL.md')]
+                   ('common/router.py', 'split/controller.py', 'split/SKILL.md',
+                    'normal/dev-rev/review.html', 'normal/dev-rev/review_html.py')]
             for path in old:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('obsolete')
@@ -67,9 +68,10 @@ class ExperimentTests(unittest.TestCase):
         common.request.return_value = dict(daemon_app_url='https://app.fixture.invalid', slug='fixture')
         self.enterContext(patch.dict(sys.modules, common=common))
         self.actions.update(run_pair=Mock(), comment=Mock(), git=Mock(wraps=git))
-        shipping = self.actions['require_review_html'].__globals__
-        self.enterContext(patch.dict(shipping, validated_page=Mock(return_value='preview')))
-        self.upload = common.upload_issue_file
+        self.upload = Mock()
+        report = self.actions['publish_report'].__globals__
+        self.enterContext(patch.dict(report, verified_pdf=Mock(return_value=(b'PDF', 'digest')), cli=self.upload))
+        self.enterContext(patch.dict(self.actions['report'].__globals__, report_instructions=Mock(return_value='Report')))
 
     def variant(self, name, **settings):
         installed = {'installed_reviewer_id': 'reviewer', 'directions': [
@@ -107,12 +109,12 @@ class ExperimentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, message):
                 run_pair(tree, self.base, self.pair, self.pair['args'][0], commit=state['commit'])
             with self.assertRaisesRegex(ValueError, message):
-                self.actions['submit'](None, context)
-        state.update(commit=self.base, variant='mapping', submission='answer', passed=True, report_id='report')
+                self.actions['submit'](SimpleNamespace(pdf='report.pdf'), context)
+        state.update(commit=self.base, variant='mapping', submission='answer', passed=True, report_id='report', report_digest='digest')
         context['issue']['metadata'][self.actions['EVALUATION_KEY']] = state
         manifest.write_text('[]')
         self.assertEqual(select_pair(tree, self.base, self.pair, context['issue']), self.pair)
-        self.actions['submit'](None, context)
+        self.actions['submit'](SimpleNamespace(pdf='report.pdf'), context)
 
     def test_interrupted_variant_preparation(self):
         git(self.repo, 'remote', 'add', 'origin', str(self.repo))
@@ -246,7 +248,7 @@ class ExperimentTests(unittest.TestCase):
         metadata = issue['metadata']
         actions['link_config'] = lambda owner, value, key: metadata.update({key: json.dumps(value)})
         actions['measure'](None, context)
-        self.upload.return_value = dict(id='report-id', issue_id=context['issue_id'], artifact_revision=1,
+        self.upload.return_value = dict(id='report-id', issue_id=context['issue_id'], artifact_revision=1, filename='review.pdf',
                                         uploader_id='reviewer')
         context['save_state'].reset_mock()
         update = Mock(side_effect=[TimeoutError('status update failed'), 'in_review'])
@@ -260,12 +262,12 @@ class ExperimentTests(unittest.TestCase):
 
         actions['cli'].side_effect = finalize
         with self.assertRaisesRegex(TimeoutError, 'status update'):
-            actions['submit'](None, context)
+            actions['submit'](SimpleNamespace(pdf='report.pdf'), context)
         self.assertEqual(state['report_id'], 'report-id')
         context['save_state'].assert_called_once_with()
         self.assertEqual(issue['status'], 'in_progress')
         actions['observed'](context)
-        actions['submit'](None, context)
+        actions['submit'](SimpleNamespace(pdf='report.pdf'), context)
         self.assertEqual(issue['status'], 'in_review')
         actions['comment'].assert_not_called()
         self.upload.assert_called_once()
@@ -287,10 +289,10 @@ class ExperimentTests(unittest.TestCase):
                 prompt = actions['review'](context)['instruction']
                 self.assertIn(head, prompt)
                 self.assertIn(context['state']['submission'], prompt)
-                self.upload.return_value = dict(id='report-' + name, issue_id=context['issue_id'], artifact_revision=1,
+                self.upload.return_value = dict(id='report-' + name, issue_id=context['issue_id'], artifact_revision=1, filename='review.pdf',
                                                 uploader_id='reviewer')
                 with self.assertRaisesRegex(ValueError, 'Measure'):
-                    actions['submit'](None, context)
+                    actions['submit'](SimpleNamespace(pdf='report.pdf'), context)
                 def save(issue, value, key):
                     self.assertEqual(issue, context['issue_id'])
                     metadata[key] = json.dumps(value)
@@ -302,7 +304,7 @@ class ExperimentTests(unittest.TestCase):
                 instruction = actions['report'](context)['instruction']
                 self.assertIn('Baseline 4', instruction)
                 self.assertIn(context['binding']['questions'][0], instruction)
-                actions['submit'](None, context)
+                actions['submit'](SimpleNamespace(pdf='report.pdf'), context)
                 owner = actions['human'](dict(context, phase='manual_approve'))
                 self.assertEqual((owner['issue_id'], owner['thread']), ('original-main', 'original-thread'))
                 self.assertEqual(owner['attachment_id'], 'report-' + name)
@@ -313,7 +315,7 @@ class ExperimentTests(unittest.TestCase):
                 public = json.dumps([context['state'], prompt, evidence, instruction, owner])
                 for omitted in ('flow.txt', 'source -> output'):
                     self.assertNotIn(omitted, public)
-                actions['submit'](None, context)
+                actions['submit'](SimpleNamespace(pdf='report.pdf'), context)
             self.assertEqual(actions['evaluate'].call_count, 2)
         self.assertEqual(self.upload.call_count, 2)
         actions['comment'].assert_not_called()
