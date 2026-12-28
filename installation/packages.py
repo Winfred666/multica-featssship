@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 import shutil
+from exp_layout import EXP_PROMPT
 from featssship import git, run
 from project_python import main_root
 
@@ -16,6 +17,14 @@ ENGINE_FILES = ('wrapper.py', 'sop.py', 'monitor.py', 'common.py')
 
 def skill_name(role):
     return next(line[6:] for line in (SOURCES[role] / 'SKILL.md').read_text().splitlines() if line.startswith('name: '))
+
+
+def main_guide(path):
+    intro, heading, section = path.read_text().partition('## Before dispatching EXP\n\n')
+    if heading:
+        intro = intro.replace('Only a human can\nconfirm.', 'An external respondent can confirm the batch.')
+        _, separator, tail = section.partition('\n\n')
+        path.write_text(intro + heading + EXP_PROMPT + separator + tail)
 
 
 def build(role, destination, *, name=None, settings=None):
@@ -43,6 +52,7 @@ def build(role, destination, *, name=None, settings=None):
     else:
         (destination / 'PROJECT.md').unlink(missing_ok=True)
     if role == 'delegation':
+        main_guide(destination / 'SKILL.md')
         for filename in ('batch.py', 'github_issue.py', 'experiment.py', 'environment.py'):
             shutil.copyfile(DELEGATION / 'common' / filename, destination / filename)
         shutil.copyfile(DELEGATION / 'split' / 'PROJECT.md', destination / 'PROJECT.md')
@@ -56,6 +66,7 @@ def build(role, destination, *, name=None, settings=None):
             (destination / 'source.json').write_text(json.dumps({'path': str(ROOT.parent)}))
         shutil.copytree(DELEGATION, destination / 'delegation', dirs_exist_ok=True,
                         ignore=shutil.ignore_patterns('__pycache__'))
+        main_guide(destination / 'delegation/normal/SKILL.md')
         for old in ('common/router.py', 'split/controller.py', 'split/SKILL.md'):
             (destination / 'delegation' / old).unlink(missing_ok=True)
         for old in (destination / 'delegation', destination / 'delegation/dev-rev'):

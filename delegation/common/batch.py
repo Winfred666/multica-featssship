@@ -6,6 +6,7 @@ import tempfile
 from urllib.parse import quote
 import uuid
 
+from exp_layout import EXP_PROMPT
 from experiment import validate_experiment
 from featssship import (DELEGATION_KEY, check_main, cli, config_ref, delegation_config, docs_direction,
                         download_config, git, link_config, read_config)
@@ -19,8 +20,7 @@ FIELDS = {**dict.fromkeys(('name', 'request', 'direction', 'title', 'module', 'a
           'manual': bool, 'experiment': dict, 'sandbox': dict, 'questions': list}
 DRAFT_PROMPT = ('Read <file path>. Edit only issues offline. Use refresh --config-file PATH for outer confirmation '
                 'or hotpatch for one explicitly requested short patch. '
-                'For EXP, copy benchmark and solution from one bench_solution_maps.json row into experiment.benchmark '
-                'and experiment.args[0]. Append any other arguments in order. Dispatch runs the pair with BENCH_DEBUG=1. '
+                f'{EXP_PROMPT} '
                 'Supply exact shared module and variant action for exp(<module>): <action>. Live rev-exp titles group variants '
                 'across MAIN batches and directions. One winner per module. '
                 'Route only explicitly requested documentation to DEV direction "<docs direction>". Split mixed requests into separate '
@@ -154,22 +154,24 @@ def configured(context):
         raise context['error']('wrong_agent', 'Use the configured MAIN and its native assignee.')
     context['main'] = main
     load_batch(context, state)
-    if args.event != 'hotpatch' or not args.thread:
-        args.thread = context['thread']
+    thread = args.thread if args.event == 'hotpatch' and args.thread else context['thread']
+    trigger = context['native_comment_id'] if context['native_issue_id'] == context['issue_id'] else None
+    args.thread = trigger or args.thread or thread
     context['common'] = git(Path(__file__).resolve().parent, 'rev-parse', '--path-format=absolute', '--git-common-dir')
     if state:
-        atexit.register(dispatch_lock(context['common'], 'thread-' + args.thread).close)
+        atexit.register(dispatch_lock(context['common'], 'thread-' + thread).close)
     main, current, context['main_lock'] = lock_main(context)
     state.pop('creating', None)
     context['batch_state'] = current
     context['main'] = main
-    filename = hotpatch_filename(args.thread)
+    context['patch_thread'] = thread
+    filename = hotpatch_filename(thread)
     context['patch'] = next((row for row in main.get('attachments', []) if row['filename'] == filename), None)
     if any(current.get(key) != state.get(key) for key in ('status', 'draft', 'attachment_id', 'questionnaire')):
         if args.event == 'hotpatch' and context['patch']:
             return
         raise context['error'](*BATCH_CHANGED)
-    if args.thread != context['thread']:
+    if thread != context['thread']:
         return
     if args.event in ('refresh', 'request_changes', 'confirm') and context['patch']:
         raise ValueError('Resume the hotpatch on this request thread.')
@@ -180,7 +182,7 @@ def configured(context):
     if args.event in ('confirm', 'hotpatch'):
         return state
     if not state:
-        state['draft'] = {'thread': args.thread, 'path': context['config_path']}
+        state['draft'] = {'thread': thread, 'path': context['config_path']}
         if 'attachment_id' in context['source']:
             state['draft']['attachment_id'] = context['source']['attachment_id']
     context['state'] = state

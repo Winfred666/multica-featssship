@@ -19,6 +19,10 @@ TRACKED = {Path(EXP_SOLUTION), Path('benchmark/scripts/dev')}
 FOLDERS = TRACKED | set(map(Path, LOCAL)) | {Path(DATA) / part for part in ('dev', 'common', 'rev')}
 DIRECTORIES = sorted({p for folder in FOLDERS for p in (folder, *folder.parents) if p.parts})
 MAP = 'bench_solution_maps.json'
+EXP_PROMPT = (f'For each EXP issue, copy its chosen {MAP} row (benchmark and solution) into experiment. '
+              'Rows may differ within one batch. One confirmation covers the batch. '
+              'Dispatch derives each variant path from its name and checks connectivity offline with BENCH_DEBUG=1. '
+              'Reviewer owns scoring. Only a human can approve EXP integration.')
 SUBJECT = 'chore: initialize EXP layout'
 
 
@@ -117,8 +121,8 @@ def select_pair(repo, base, settings, issue):
 
 def declared_pair(repo, base, settings):
     args = settings['args']
-    if not args:
-        raise ValueError('Set experiment.args[0] to the declared solution directory.')
+    if not args or not args[0]:
+        raise ValueError(f'Choose a {MAP} row for this EXP issue.')
     key = settings['benchmark'], args[0].rstrip('/')
     pair = pairs(repo, base).get(key)
     if not pair:
@@ -194,10 +198,11 @@ def variant_scope(experiment, name):
 
 def resolve(selected, config):
     selection = config.get('experiment', {})
-    benchmark, args = selection.get('benchmark', ''), selection.get('args', [])
+    benchmark = selection.get('benchmark', '')
+    args = [selection['solution']] if 'solution' in selection else selection.get('args', [])
     if (not isinstance(benchmark, str) or not isinstance(args, list)
             or not all(isinstance(arg, str) and '\0' not in arg for arg in args)):
-        raise ValueError('EXP needs a benchmark path and an ordered list of string args.')
+        raise ValueError(f'Choose a {MAP} row with benchmark and solution paths.')
     checks = ('pipeline', 'require_pipeline', 'visual_attachment', 'require_visual', 'baseline_score')
     experiment = {k: v for k, v in selected.get('experiment', {}).items() if k in checks}
     experiment.update(benchmark=benchmark, args=args)

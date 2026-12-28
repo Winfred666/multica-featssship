@@ -39,7 +39,7 @@ def hotpatch(args, context):
     digraph hotpatch { validate [label="Validate one short request and its questions"];
         dispatch [label="Dispatch once per thread without a manual label"]; validate -> dispatch; }
     ```"""
-    thread = args.thread
+    thread = context['patch_thread']
     main, row = context['main'], context['patch']
     batch = json.loads(Path(args.config_file).read_text()) if args.config_file else context['config']
     source = context['source'] if thread == context['thread'] else config_ref(main)

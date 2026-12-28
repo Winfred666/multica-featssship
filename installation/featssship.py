@@ -150,7 +150,12 @@ def delegation_config(installed, batch, source, main_issue_id, dispatch_thread):
             resolved.pop('scope')
             resolved['experiment'] = {key: resolved['experiment'][key] for key in ('benchmark', 'args')}
             item['questions'] = resolved['questions']
-        if 'experiment' in resolved:
+            selection = item.get('experiment', {})
+            if 'solution' in selection or 'args' not in selection:
+                item['experiment'] = {key: selection.get(key, '') for key in ('benchmark', 'solution')}
+            else:
+                item['experiment'] = resolved['experiment']
+        elif 'experiment' in resolved:
             item['experiment'] = resolved['experiment']
         item.update({key: resolved[key] for key in ('direction', 'branch', 'title') if resolved.get(key)})
     return document

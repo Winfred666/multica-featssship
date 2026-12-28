@@ -80,7 +80,7 @@ class ExperimentInstallationTests(WorkflowFixture):
         self.assertEqual(json.loads(self.git('show', 'HEAD:bench_solution_maps.json')), [])
         self.git('check-ignore', 'benchmark/results/rev/nested/diagram.svg')
         *_, draft = self.start_batch([{}])
-        self.assertEqual(json.loads(draft.read_text())['issues'][0]['experiment'], {'benchmark': '', 'args': []})
+        self.assertEqual(json.loads(draft.read_text())['issues'][0]['experiment'], {'benchmark': '', 'solution': ''})
 
     def test_untrack_local_benchmarks_without_changing_their_files(self):
         local = ('data/dev/item', 'data/common/sample', 'data/rev/input', 'data/other', 'scripts/rev/nested/run.py', 'results/rev/output')

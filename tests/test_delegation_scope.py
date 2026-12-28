@@ -9,6 +9,63 @@ from featssship import DELEGATION_KEY, config_ref, feature_config, link_config, 
 
 
 class DelegationScopeTests(WorkflowFixture):
+    def test_edited_exp_batch_resumes_each_mapping_under_one_confirmation(self):
+        self.write_answers(dict(self.read_answers(), directions=[dict(name='trial', type='exp')]))
+        self.install()
+        variants = ('edges', 'faces', 'curves')
+        for variant in variants:
+            self.experiment_paths(f"""#!/bin/sh
+test "$BENCH_DEBUG" = 1 && test "$#" = 1 &&
+test "$1" = "$PWD/solution/{variant}/{variant}" && test -f "$1/score"
+""", variant, f'solution/{variant}/base/')
+        rows = json.loads((self.repo / MAP).read_text())
+        base = self.call('git', 'rev-parse', 'HEAD').stdout.strip()
+        items = [dict(name=v, module='CAD', action=v, request='Try ' + v, experiment=row)
+                 for v, row in zip(variants, rows, strict=True)]
+        main, thread, name, env, path = self.start_batch(items[:1])
+        run = (MULTICA, 'sop', 'run', name)
+        self.call(*run, 'refresh', '--config-file', path, env=env)
+        command, edit = self.batch_callback(name, env, 'request_changes', change_request='Include all three variants.')
+        self.call(*command, env=edit)
+        followup = self.call('multica', 'issue', 'comment', 'add', main['id'], '--parent', thread,
+                             '--content', 'Publish the revision.', env=env)
+        trigger = json.loads(followup.stdout)['id']
+        path.write_text(json.dumps(dict(issues=items)))
+        self.call(*run, 'refresh', '--config-file', path, '--thread', thread, env=dict(env, MULTICA_COMMENT_ID=trigger))
+        db = self.db()
+        state = config_ref(db['issues'][main['id']], 'sop.' + name)
+        self.assertEqual(state['owner']['thread'], trigger)
+        question = state['questionnaire']['que_comment_id']
+        replies = [r for r in db['comments'] if r.get('parent_id') == trigger]
+        self.assertIn(question, [r['id'] for r in replies])
+        attachment, = [a for r in replies for a in r.get('attachments', [])]
+        batch = json.loads(attachment['data'])
+        self.assertEqual(batch['dispatch_thread'], thread)
+        self.assertEqual([item['experiment'] for item in batch['issues']], rows)
+        self.assertEqual([item['experiment'] for item in batch['resolved']],
+                         [dict(benchmark=row['benchmark'], args=[row['solution']]) for row in rows])
+
+        def children():
+            return {r['id']: r for r in self.db()['issues'].values() if r.get('parent_issue_id') == main['id']}
+
+        command, confirm = self.batch_callback(name, env)
+        failed = self.call(*command, env=dict(confirm, FEATSSSHIP_FAIL_KEY='git_base_commit', FEATSSSHIP_FAIL_AT='3'), ok=False)
+        self.assertIn('Interrupted before metadata write', failed.stdout)
+        pending = children()
+        self.assertCountEqual([row['status'] for row in pending.values()], ['todo', 'backlog', 'todo'])
+        self.call('git', 'commit', '--allow-empty', '-m', 'Advance main')
+        self.call('git', 'push', 'origin', 'main')
+        self.call(*command, env=confirm)
+        resumed = children()
+        self.assertEqual(resumed.keys(), pending.keys())
+        for child in resumed.values():
+            self.assertEqual(child['assignee_id'], config_ref(main)['installed_reviewer_id'])
+            link = config_ref(child, DELEGATION_KEY)
+            self.assertEqual(link['attachment_id'], attachment['id'])
+            self.assertEqual((child['status'], child['metadata']['git_base_commit']), ('todo', base))
+            variant = variants[link['index']]
+            self.assertIn(f'Scope: solution/{variant}/{variant}/', child['description'])
+
     def test_dev_only(self):
         self.install()
         self.assertNotIn('exp_enabled', self.read_answers())
