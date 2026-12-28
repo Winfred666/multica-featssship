@@ -14,21 +14,6 @@ from thread import deliver_handoff as artifacts, handoff_on_save, require_member
 from score import REVIEW_GUIDANCE, evaluate, needs_heal, report, report_context, review
 from sop import Branch, Completed, Option, Parameter, State, Workflow
 
-DEVELOPER_REPLY_GUIDANCE = (
-    'Edit only the prepared variant folder. Never import from REV. '
-    'Leave infrastructure and gitlink recovery to MAIN. Commit on the prepared branch. No Markdown writes. '
-    'Update any linked image in place. Before each reply, if possible, you must use `route-pipeline-method-d2` '
-    'to draw this variant against the baseline pipeline in a new notebook document under work/Project/Solutions/<content>/. '
-    'If possible, maintain the D2 solutions tree without that skill at work/Project/Solutions/<direction>, '
-    'where direction is the module in rev-exp(<direction>). Link the new node to the document and draw an arrow '
-    'from the parent this variant derives from. '
-    'Answer candidate_ready with --summary and --changes, including on rework. '
-    'MAIN receives --summary verbatim. Use one short paragraph on the method and public checks, '
-    'omitting pipeline source, paths and links. '
-    f'{CHANGES_GUIDANCE} '
-    'Do not run the Reviewer SoP or hidden evaluation.')
-
-
 def observed(context):
     issue = context.get('issue') or locked_issue(context)
     state, args = context['state'], context['args']
@@ -114,6 +99,7 @@ def prepare(args, context):
     index_worktree(worktree)
     notes = ['Prefer a module dictionary naming responsibilities, inputs and outputs. '
              'Connect the modules in a local pipeline using the project’s format.']
+    notes.append('If possible, use route-pipeline-method-d2 to compare with baseline and link the variant to its parent in the solutions tree.')
     if settings.get('pipeline') or settings.get('require_pipeline'):
         notes.append('Commit the pipeline required by the project.')
     if settings.get('visual_attachment') or settings.get('require_visual'):
@@ -130,12 +116,12 @@ def prepare(args, context):
 
 def developer(context):
     state, binding = context['state'], context['binding']
-    task = 'Revise' if state.get('previous_commit') else 'Develop'
-    corrections = f"\n\nCorrections requested: {state['finding']}" if state.get('finding') else ''
+    content = mention(binding['developer_id'])
+    if state.get('finding'):
+        attempt = f" Attempt {state['failure_count']}" if state.get('failure_count') else ''
+        content += f"{attempt} ({state['previous_commit'][:12]}) {state['finding']}"
     return {'id': binding['developer_id'], 'issue_id': state['developer_issue_id'], 'thread': state['developer_thread'],
-            'content': f"{mention(binding['developer_id'])} {task} variant {binding['name']} in " +
-                       str(Path(state['worktree']) / binding['scope']) + '.' + corrections + '\n\n' +
-                       public_checks(binding, Path(state['worktree'])) + ' ' + DEVELOPER_REPLY_GUIDANCE}
+            'content': content}
 
 
 def paragraph(text):
@@ -313,7 +299,7 @@ workflow = Workflow(
     Option('prepare', 'Address development to Developer.', prepare),
     Option('setup_fault', 'Request project setup from MAIN before development.', setup_fault,
            params=(Parameter('--reason', 'Public setup problem. Omit private inputs and logs.'),)),
-    State('develop', DEVELOPER_REPLY_GUIDANCE, precheck=observed, owner=developer),
+    State('develop', 'Submit the committed candidate after passing the DEV gate.', precheck=observed, owner=developer),
     Option('candidate_ready', 'Pass benchmark_dev on the commit and submit the public route.', submitted,
            params=(Parameter('--summary', 'One verbatim method and public checks paragraph'),
                    Parameter('--changes', CHANGES_GUIDANCE),

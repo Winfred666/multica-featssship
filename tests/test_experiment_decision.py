@@ -362,7 +362,6 @@ class ExperimentDecisionTests(ExperimentFixture):
         self.assertIn('mention://agent/' + db['issues'][self.child]['assignee_id'], forward['content'])
         self.assertIn(finding, forward['content'])
         self.assertIn('#comment-' + card['id'], forward['content'])
-        self.assertIn('route-pipeline-method-d2', forward['content'])
         self.step()
         self.assertEqual(ws.db()['comments'], db['comments'])
         unchanged = self.answer('candidate_ready', 'agent', summary='Public checks passed.', ok=False)

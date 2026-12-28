@@ -321,7 +321,6 @@ class DelegationTests(WorkflowFixture):
         self.assertTrue((tree / '.codegraph/codegraph.db').is_file())
         folder = tree / 'solution/clip-curves'
         self.assertIn('Scope: solution/clip-curves/', developer['description'])
-        self.assertIn(str(folder), forwarded['content'])
         self.assertEqual((folder / 'score').read_text(), '0')
         self.assertFalse((self.repo / 'solution/clip-curves').exists())
         image, answer = str(uuid.uuid4()), str(uuid.uuid4())
