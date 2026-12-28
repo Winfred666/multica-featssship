@@ -66,7 +66,10 @@ class ExperimentTests(unittest.TestCase):
         common = Mock()
         common.request.return_value = dict(daemon_app_url='https://app.fixture.invalid', slug='fixture')
         self.enterContext(patch.dict(sys.modules, common=common))
-        self.actions.update(run_pair=Mock(), comment=Mock(), git=Mock(wraps=git), require_review_html=Mock())
+        self.actions.update(run_pair=Mock(), comment=Mock(), git=Mock(wraps=git))
+        shipping = self.actions['require_review_html'].__globals__
+        self.enterContext(patch.dict(shipping, validated_page=Mock(return_value='preview')))
+        self.upload = common.upload_issue_file
 
     def variant(self, name, **settings):
         installed = {'installed_reviewer_id': 'reviewer', 'directions': [
@@ -243,8 +246,8 @@ class ExperimentTests(unittest.TestCase):
         metadata = issue['metadata']
         actions['link_config'] = lambda owner, value, key: metadata.update({key: json.dumps(value)})
         actions['measure'](None, context)
-        review = SimpleNamespace(report='report.html')
-        actions['require_review_html'].return_value = 'report-id'
+        self.upload.return_value = dict(id='report-id', issue_id=context['issue_id'], artifact_revision=1,
+                                        uploader_id='reviewer')
         context['save_state'].reset_mock()
         update = Mock(side_effect=[TimeoutError('status update failed'), 'in_review'])
 
@@ -257,15 +260,15 @@ class ExperimentTests(unittest.TestCase):
 
         actions['cli'].side_effect = finalize
         with self.assertRaisesRegex(TimeoutError, 'status update'):
-            actions['submit'](review, context)
+            actions['submit'](None, context)
         self.assertEqual(state['report_id'], 'report-id')
         context['save_state'].assert_called_once_with()
         self.assertEqual(issue['status'], 'in_progress')
         actions['observed'](context)
-        actions['submit'](review, context)
+        actions['submit'](None, context)
         self.assertEqual(issue['status'], 'in_review')
         actions['comment'].assert_not_called()
-        actions['require_review_html'].assert_called_once_with(context, review.report, state['submission'])
+        self.upload.assert_called_once()
         actions['evaluate'].assert_not_called()
 
     def test_pinned_variants_measure_before_report_and_retry_once(self):
@@ -284,10 +287,10 @@ class ExperimentTests(unittest.TestCase):
                 prompt = actions['review'](context)['instruction']
                 self.assertIn(head, prompt)
                 self.assertIn(context['state']['submission'], prompt)
-                actions['require_review_html'].return_value = 'report-' + name
-                review = SimpleNamespace(report='report.html')
+                self.upload.return_value = dict(id='report-' + name, issue_id=context['issue_id'], artifact_revision=1,
+                                                uploader_id='reviewer')
                 with self.assertRaisesRegex(ValueError, 'Measure'):
-                    actions['submit'](review, context)
+                    actions['submit'](None, context)
                 def save(issue, value, key):
                     self.assertEqual(issue, context['issue_id'])
                     metadata[key] = json.dumps(value)
@@ -299,7 +302,7 @@ class ExperimentTests(unittest.TestCase):
                 instruction = actions['report'](context)['instruction']
                 self.assertIn('Baseline 4', instruction)
                 self.assertIn(context['binding']['questions'][0], instruction)
-                actions['submit'](review, context)
+                actions['submit'](None, context)
                 owner = actions['human'](dict(context, phase='manual_approve'))
                 self.assertEqual((owner['issue_id'], owner['thread']), ('original-main', 'original-thread'))
                 self.assertEqual(owner['attachment_id'], 'report-' + name)
@@ -310,9 +313,9 @@ class ExperimentTests(unittest.TestCase):
                 public = json.dumps([context['state'], prompt, evidence, instruction, owner])
                 for omitted in ('flow.txt', 'source -> output'):
                     self.assertNotIn(omitted, public)
-                actions['submit'](review, context)
+                actions['submit'](None, context)
             self.assertEqual(actions['evaluate'].call_count, 2)
-        self.assertEqual(actions['require_review_html'].call_count, 2)
+        self.assertEqual(self.upload.call_count, 2)
         actions['comment'].assert_not_called()
         self.assertEqual(git(self.repo, 'rev-parse', 'main'), self.base)
         self.assertFalse(any(call.args[1] in ('merge', 'push', 'rebase') for call in actions['git'].call_args_list))

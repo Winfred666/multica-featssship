@@ -1,4 +1,3 @@
-from datetime import UTC, datetime
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import os
@@ -17,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MULTICA = shutil.which('multica')
 sys.path.insert(0, str(ROOT / 'installation'))
 from install import defaults
+from review_reports import ReviewReports
 from unittest.mock import patch
 from featssship import CONFIG_KEY, config_ref, delegation_config, feature_branch, request_config
 
@@ -97,7 +97,7 @@ class BranchNamingTests(unittest.TestCase):
             feature_branch({'name': 'work'}, '../another-branch')
 
 
-class WorkflowFixture(unittest.TestCase):
+class WorkflowFixture(ReviewReports, unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory(prefix='featssship-fixture-')
         self.addCleanup(self.temporary.cleanup)
@@ -271,64 +271,6 @@ else:
     def db(self):
         return json.loads(self.db_path.read_text())
 
-    def report_path(self, issue):
-        tree = self.repo / '.git/featsship' / issue
-        return (tree if tree.is_dir() else self.repo) / '.multica/featssship/results' / issue / 'review.html'
-
-    def review_draft(self, env, skill, previous):
-        issue = env['MULTICA_ISSUE_ID']
-        state = config_ref(self.db()['issues'][issue], 'sop.' + skill)
-        path = self.report_path(issue)
-        self.assertIn(str(path), state['output']['instruction'])
-        page = path.read_text()
-        if previous:
-            self.assertEqual(page, previous['data'])
-        else:
-            self.assertIn(f'<a href="https://app.fixture.invalid/fixture/issues/{issue}">{issue}</a>', page)
-            stamp = datetime.fromisoformat(page.split('<time datetime="')[1].split('"')[0])
-            self.assertEqual(stamp.tzinfo, UTC)
-            self.assertIn(stamp.strftime('%Y-%m-%d %H:%M UTC'), page)
-        target = state.get('submission') or state['feature'].rsplit('](', 1)[1][:-1]
-        self.assertIn(target, state['output']['instruction'])
-        edit = f'<p>Verified <a href="{target}">this revision</a>.</p><meter value="1">Passed</meter>'
-        return path, page.replace('</h1>', '</h1>' + edit)
-
-    def review_report(self, env, skill, target=None, *, style='',
-                      visual='<figure><table><tr><th>Checks</th><td>Passed</td></tr></table></figure>'):
-        state = config_ref(self.db()['issues'][env['MULTICA_ISSUE_ID']], 'sop.' + skill)
-        target = target or state.get('submission') or state['feature'].rsplit('](', 1)[1][:-1]
-        report = self.report_path(env['MULTICA_ISSUE_ID'])
-        report.parent.mkdir(parents=True, exist_ok=True)
-        report.write_text(f'<!doctype html><html>{style}<body><a href="{target}">submission</a>'
-                          f'<section><p>Verified.</p>{visual}</section></body></html>')
-        return str(report)
-
-    def incomplete_reports(self, env, skill):
-        yield self.review_report(env, skill, style='<style>section { display:none }</style>')
-        for visual in ('<figure></figure>', '', '<img src="plot.png">', '<figure><table></table></figure>',
-                       '<table><tr><td>  </td></tr></table>', '<svg></svg>', '<video></video>', '<canvas></canvas>'):
-            yield self.review_report(env, skill, visual=visual)
-
-    def stale_reports(self, env, skill, submission):
-        report = self.report_path(env['MULTICA_ISSUE_ID'])
-        yield str(report)
-        alternate = report.with_name('new.html')
-        alternate.write_text(Path(self.review_report(env, skill)).read_text())
-        yield str(alternate)
-        pin = submission.split('/issues/')[1]
-        for prefix in ('./', 'https://elsewhere.invalid/fixture/issues/', 'https://app.fixture.invalid/other/issues/'):
-            yield self.review_report(env, skill, prefix + pin)
-
-    def published_report(self, issue, previous=None):
-        report, = [row for row in self.db()['attachments'].values()
-                   if row.get('issue_id') == issue and row['filename'] == 'review.html']
-        self.assertEqual(report['data'], self.report_path(issue).read_text())
-        if previous:
-            self.assertEqual((report['id'], report['markdown_url']), (previous['id'], previous['markdown_url']))
-            self.assertGreater(report['artifact_revision'], previous['artifact_revision'])
-            self.assertNotEqual(report['data'], previous['data'])
-        return report
-
     def assert_wakeup_after_save(self, issue, skill, parent, status):
         db = self.db()
         calls = db['calls']
@@ -407,18 +349,6 @@ else:
         self.call(MULTICA, 'sop', 'run', name, '--thread', thread, '--config', json.dumps({'issues': items}), env=env)
         state = json.loads(self.db()['issues'][main['id']]['metadata']['sop.' + name])
         return main, thread, name, env, Path(state['draft']['path'])
-
-    def assert_approval_attachment(self, issue, skill, row, before):
-        db = self.db()
-        question = config_ref(db['issues'][issue], 'sop.' + skill)['questionnaire']
-        card, forward = db['comments'][before:]
-        self.assertEqual(card['id'], question['que_comment_id'])
-        self.assertEqual(forward['id'], question['forwarded_comment_id'])
-        self.assertIn('#comment-' + card['id'], forward['content'])
-        self.assertEqual(json.loads(card['content'].split('\n', 1)[1])['attachment_id'], row['id'])
-        self.assertNotIn(row['markdown_url'], card['content'] + forward['content'])
-        self.assertGreater(row['artifact_revision'], 0)
-        return card, forward
 
     def assert_approval_options(self, body, approve):
         choices = json.loads(body)['next_step']

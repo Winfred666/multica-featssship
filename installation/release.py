@@ -12,6 +12,11 @@ from unittest.mock import Mock, patch
 
 from featssship import git, run
 
+REPORT_PATHS = (
+    'conclusion show_evidence evidence draw_route route free_form preview free_form edit free_form',
+    'show_evidence conclusion', 'draw_route conclusion', 'free_form conclusion',
+)
+
 PATHS = {
     'installation': (
         'edit publish outer_decide confirm finished update finished next_stage stage_edit publish',
@@ -24,7 +29,10 @@ PATHS = {
         'edit hotpatch FINISHED',
     ),
     'feature': (
-        'develop submit merge_result review approve approval manual_approve final_approve merge_result done',
+        'develop submit merge_result review conclusion', *REPORT_PATHS,
+        'free_form approve approval manual_approve final_approve merge_result done',
+        'show_evidence rework', 'draw_route rework', 'free_form rework',
+        'show_evidence cancel', 'draw_route cancel', 'free_form cancel',
         'approval final_approve', 'review rework develop', 'manual_approve rework',
         'develop cancel FINISHED', 'review cancel', 'manual_approve cancel',
         'merge_result integration_error environment_repaired merge_result', 'integration_error rework',
@@ -33,7 +41,8 @@ PATHS = {
         'done amend amending push merge_result',
     ),
     'split-feature': (
-        'ready prepare develop candidate_ready review measure measurement report submit manual_approve approve integration integrate merge_result done',
+        'ready prepare develop candidate_ready review measure measurement report conclusion', *REPORT_PATHS,
+        'free_form submit manual_approve approve integration integrate merge_result done',
         'merge_result manual_approve', 'done amend amending push integration',
         'measurement manual_heal rework', 'manual_heal cancel',
         'ready setup_fault ready', 'measurement review rework', 'manual_approve rework develop', 'manual_approve cancel FINISHED',
@@ -75,23 +84,28 @@ def check_development(workflow, context, repo, remote):
     commit = context['state']['commit']
     if git(remote, 'show', 'main:pending') != 'product edit' or git(repo, 'rev-parse', commit + '^') != base:
         raise ValueError('Submission must publish MAIN and rebase the feature.')
-    context['phase'] = 'review'
-    report = repo / 'results' / 'review.html'
-    report.parent.mkdir()
-    report.write_text(f'<html><body><a href="{remote.with_suffix("")}/commit/{commit}">Change</a>'
-                      '<p>Approved after retry.</p><svg><text y="20">Checks failed → passed</text></svg></body></html>')
+    context.update(phase='free_form', issue_identifier='DEV')
+    context['state'].pop('report_id', None)
+    context['state']['workdir'] = str(repo)
+    data = repo / 'cases.json'
+    data.write_text('{"Failed": 1, "Passed": 2}')
 
     def approve():
         with patch('common.upload_issue_file', return_value=dict(id='report', issue_id=context['issue_id'],
                    uploader_id='reviewer', artifact_revision=1)):
-            return step('approve', report=str(report))['phase']
+            return step('approve')['phase']
 
     with patch('integration.cli', return_value=[]) as cli:
         with TestCase().assertRaisesRegex(ValueError, 'Reviewer'):
             approve()
         context['agent_id'] = 'reviewer'
-        with TestCase().assertRaisesRegex(ValueError, 'HTML'):
-            step('approve', report='missing.html')
+        with TestCase().assertRaisesRegex(ValueError, 'Preview'):
+            step('approve')
+        with patch('review_flow.review_issue_url', return_value='https://example.org/DEV'):
+            step('conclusion', verdict='Pass', result='Retry passed', meaning='Ready', work='nonvisual', failures='yes')
+        step('evidence', data_file=data, caption='Checks')
+        step('route', input='Change', method='Test', settings='Offline', output='Success', evaluation='Exit code')
+        step('preview')
         if approve() != 'final_approve':
             raise ValueError('DEV review must route to final approval without manual.')
         labels = [{'name': 'manual'}]

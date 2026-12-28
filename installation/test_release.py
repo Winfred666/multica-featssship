@@ -36,7 +36,7 @@ class ReleaseTests(unittest.TestCase):
                 ('split-feature', "('integrate', 'merge_result')", "('integrate', Workflow.FINISHED)"),
                 ('split-feature', "upstream = fetch()\n        git(repo, 'merge-base'", "upstream = commit\n        git(repo, 'merge-base'"),
                 ('feature', "('approve', 'approval')", "('approve', 'final_approve')"),
-                ('feature', 'if manual_required(context) else', 'if False else'),
+                ('feature', 'if manual else', 'if False else'),
                 ('feature', 'if manual_required(context):', 'if False:'),
                 ('feature', "return {'phase': 'review'}", "return {'phase': 'done'}"),
                 ('delegation', "('refresh', 'outer_decide')", "('refresh', FINISHED)"),

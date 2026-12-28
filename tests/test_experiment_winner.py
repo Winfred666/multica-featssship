@@ -36,7 +36,8 @@ class ExperimentWinnerTests(ExperimentFixture):
                 self.step('rework', '--finding', 'Improve the score.', actor=actor)
                 ws.call('git', 'commit', '--allow-empty', '-m', 'rework in progress', cwd=tree)
             else:
-                self.step('submit', '--report', ws.review_report(actor, SKILL), actor=actor)
+                ws.review_report(actor, SKILL)
+                self.step('submit', actor=actor)
             pairs[variant] = review, config_ref(ws.db()['issues'][review], 'sop.' + SKILL)
         return pairs
 

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Review $issue</title>
+<title>$issue · Review</title>
 <style>
 * { box-sizing: border-box }
 body {
@@ -62,13 +62,24 @@ main ol li + li::before { content: "→"; position: absolute; right: 100%; width
 }
 </style>
 </head>
-<body>
+<body class="$layout">
+<header><a href="$url">$issue</a><time datetime="$timestamp">$date</time></header>
+<main>
+<section>
 <h1>Conclusion</h1>
-
+<p class="lead"><strong>$verdict</strong> $result</p>
+<p>$meaning</p>
+</section>
+<section>
 <h2>Evidence</h2>
-
+<figure>$evidence<figcaption>$caption</figcaption></figure>
+</section>
+<section>
 <h2>Route</h2>
-
-<footer><a href="$url">$issue</a> · <time datetime="$timestamp">$date</time></footer>
+<ol aria-label="Case evaluation">$route</ol>
+$note
+</section>
+</main>
+<footer><a href="$target">Submission · $commit</a></footer>
 </body>
 </html>

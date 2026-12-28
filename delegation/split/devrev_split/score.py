@@ -2,7 +2,7 @@
 from pathlib import Path
 
 from exp_layout import run_pair
-from shipping import REPORT_GUIDANCE, report_location
+from review_flow import REPORT_GUIDANCE
 
 RESCUE = ('If a valid-format solution halts abnormally, rescue the review pipeline and run measure on the same '
           'commit without weakening the rules, changing data or editing the solution.')
@@ -51,10 +51,8 @@ def evaluate(context):
 
 
 def report(context):
-    issue_url = context['state']['submission'].partition('#')[0]
     return {'instruction': '\n'.join([*submission(context), REPORT_GUIDANCE,
                                      'Compare at least two candidate proposals and report whether the evidence shows '
                                      'the adopted solution is better than the alternatives. '
                                      'Compare measurements with the baseline when available, explain tradeoffs, '
-                                     'and flag any claimed gains the evidence cannot support.',
-                                     report_location(context, issue_url)])}
+                                     'and flag any claimed gains the evidence cannot support.'])}

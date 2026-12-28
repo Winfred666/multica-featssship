@@ -39,35 +39,18 @@ class PackagedApprovalTests(WorkflowFixture):
         self.call('git', 'push', 'origin', 'main')
         upstream = git(self.remote, 'rev-parse', 'main')
         env['MULTICA_AGENT_ID'] = config_ref(main)['installed_reviewer_id']
-        text = self.base / 'plain.html'
-        text.write_text('Reviewed.')
-        for path in self.incomplete_reports(env, skill):
-            self.assertEqual(step('approve', '--report', path, ok=False)['status'], 'review')
-        tracked = self.repo / 'results' / 'report.html'
-        tracked.parent.mkdir()
-        tracked.write_text(Path(self.review_report(env, skill)).read_text())
-        self.call('git', 'add', 'results/report.html')
-        for path in ('missing.html', str(text), str(tracked)):
-            failed = step('approve', '--report', path, ok=False)
-            self.assertEqual(failed['status'], 'review')
-            self.assertIn('HTML', failed['error']['message'])
-        self.call('git', 'restore', '--staged', 'results/report.html')
-        tracked.unlink()
-        invalid = self.review_report(env, skill, f'https://elsewhere.invalid/commit/{approved}')
-        self.assertIn('link', step('approve', '--report', invalid, ok=False)['error']['message'])
-        self.assertFalse(any(row['filename'] == 'review.html' for row in self.db()['attachments'].values()))
-        report = self.review_report(env, skill)
+        self.review_report(env, skill, challenge=True)
         with patch.dict(env, FEATSSSHIP_FAIL_REPORT='1'):
-            failed = step('approve', '--report', report, ok=False)
-            self.assertEqual(failed['status'], 'review')
+            failed = step('approve', ok=False)
+            self.assertEqual(failed['status'], 'free_form')
             self.assertIn('upload unavailable', failed['error']['message'])
         with patch.dict(env, FEATSSSHIP_FAIL_KEY='sop.' + skill):
-            failure = step('approve', '--report', report, ok=False)
+            failure = step('approve', ok=False)
         self.assertEqual(failure['error']['code'], 'state_write_failed')
         self.assertEqual(git(tree, 'rev-parse', 'HEAD'), approved)
         self.assertEqual(git(self.repo, 'rev-parse', 'main'), upstream)
         self.assertEqual(git(self.remote, 'rev-parse', 'main'), upstream)
-        self.assertEqual(step('approve', '--report', report)['status'], 'done')
+        self.assertEqual(step('approve')['status'], 'done')
         self.assertEqual(git(self.repo, 'rev-parse', 'main'), git(self.remote, 'rev-parse', 'main'))
         self.assertEqual(git(self.remote, 'rev-parse', 'main^'), upstream)
         self.assertEqual(git(self.remote, 'show', 'main:message.txt'), 'shipped')

@@ -20,6 +20,10 @@ def commit_url(binding, commit):
     return f'{repository_url(binding)}/commit/{commit}'
 
 
+def submission_url(context):
+    return commit_url(context['binding'], context['state']['commit'])
+
+
 def feature_link(repo, binding, commit):
     return f'[{git(repo, "log", "-1", "--format=%s", commit)}]({commit_url(binding, commit)})'
 
@@ -113,9 +117,11 @@ def verdict(args, context):
         require_replay(context)
         check_pairs(Path.cwd(), state['commit'], context['issue'])
         manual = manual_required(context)
-        state['report_id'] = require_review_html(context, args.report, commit_url(binding, state['commit']))
+        state['report_id'] = require_review_html(context, submission_url(context))
         return wait_for_approval(context) if manual else {'phase': 'final_approve'}
     if args.event == 'rework':
+        for key in ('review_draft', 'preview_time', 'report_id'):
+            state.pop(key, None)
         if context['phase'] == 'integration_error':
             state.pop('integration_error', None)
             state.pop('submission', None)

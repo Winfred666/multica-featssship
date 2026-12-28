@@ -4,9 +4,11 @@ from pathlib import Path
 import re
 
 from featssship import check_repo, check_subject, cli, feature_config, git, test
-from integration import amend, diff_report, feature_link, handoff, merge_approved, push, recovery_detail, verdict, wake_recovery
-from shipping import (COMPLETION_EDGES, FINAL_DONE, REPORT_GUIDANCE, approval_options, completion_nodes,
-                      parent_worktrees, report_location, retained_rebase, shared_repo)
+from integration import (amend, diff_report, feature_link, handoff, merge_approved, push, recovery_detail,
+                         submission_url, verdict, wake_recovery)
+from review_flow import REPORT_EDGES, REPORT_GUIDANCE, STAGES, report_nodes
+from shipping import (COMPLETION_EDGES, FINAL_DONE, approval_options, completion_nodes,
+                      parent_worktrees, retained_rebase, shared_repo)
 from thread import deliver_handoff, handoff_on_save, post, reply_parent
 from sop import Branch, Completed, Option, Parameter, State, Workflow
 
@@ -14,7 +16,7 @@ REVIEW_PROMPT = (
     'Reviewer: inspect the submitted diff in this issue\'s shared folder and branch without source edits or tests. '
     'The SoP checks declared EXP pairs with BENCH_DEBUG=1 before approval and after a wait or replay. '
     'Approve or return corrections. ' + REPORT_GUIDANCE +
-    ' Compare at least two candidate proposals in a table and report whether the evidence shows '
+    ' Compare at least two candidate proposals and report whether the evidence shows '
     'the adopted solution is better than the alternatives. '
     'Cite a mainstream reference and check for a simpler approach or competing sources of truth.')
 
@@ -39,7 +41,6 @@ def outer_owner(context):
 
 def review_view(context):
     return {'instruction': REVIEW_PROMPT +
-            '\n' + report_location(context) +
             '\nSubmitted commit: ' + context['state']['feature'] +
             '\nPrerequisites: ' + json.dumps(context['binding'].get('prerequisites', [])) + '\n\nReview questions:\n' + '\n'.join(f'Q{i}: {q}' for i, q in enumerate(context['binding']['questions'], 1))}
 
@@ -81,6 +82,8 @@ def observed(context):
     if issue['status'] == 'cancelled' or (issue['status'] == 'done' and context['phase'] not in ('done', 'amending')):
         raise Completed(FINAL_DONE, target=Workflow.FINISHED)
     state = context['state']
+    if state.get('status') in ('review', *STAGES) and context['agent_id'] != context['binding']['reviewer_id']:
+        raise ValueError('Only the assigned Reviewer can review and author the report.')
     child_thread = state.get('reply_parent') or state.get('questionnaire', {}).get('que_comment_id')
     context['args'].thread = ((context['native_comment_id'] or reply_parent(context))
                               if context['native_issue_id'] == context['issue_id'] else child_thread)
@@ -245,8 +248,8 @@ workflow = Workflow(
                    Parameter('--changes', 'JSON object: changed file paths to behavior explanations'),
                    Parameter('--published-revision', 'Recovery only: verified live and tracked feature revision to lease', required=False),
                    Parameter('--main-subject', 'Meaningful semantic subject for pending main product changes', required=False))),
-    Option('approve', prompt='Approve the revision. The child’s manual label requires human approval.', action=verdict,
-           params=(Parameter('--report', 'Local HTML report path'),)),
+    *report_nodes(observed, owner('reviewer'), submission_url),
+    Option('approve', 'Publish the inspected preview and approve. The manual label requires human approval.', verdict),
     *approval_options('final_approve', merge_approved, verdict, approve_params=(
         Parameter('--on-label-change', 'Resume only if manual was removed from this approved revision.', required=False),)),
     Option('environment_repaired', prompt='Reviewer recovery completed: retry publication with required checks.', action=recover,
@@ -264,7 +267,8 @@ workflow = Workflow(
     edges=(
         ('develop', 'submit'), ('develop', 'cancel'),
         ('submit', 'merge_result'),
-        ('review', 'approve'), ('review', 'rework'), ('review', 'cancel'),
+        ('review', 'conclusion'), *REPORT_EDGES, ('free_form', 'approve'),
+        *((phase, event) for phase in ('review', *STAGES) for event in ('rework', 'cancel')),
         ('approve', 'approval'),
         ('approval', 'manual_approve'), ('approval', 'final_approve'),
         ('manual_approve', 'final_approve'), ('manual_approve', 'rework'), ('manual_approve', 'cancel'),

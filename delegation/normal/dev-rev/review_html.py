@@ -1,10 +1,14 @@
-"""Start and check the local report before DEV approval or EXP publication."""
+"""Assemble the offline review page from public text and verified figures."""
+from base64 import b64encode
 from datetime import datetime, timezone
+from hashlib import sha256
 from html import escape
-from html.parser import HTMLParser
+import json
+from math import isfinite
 from pathlib import Path
-import re
 from string import Template
+import struct
+import zlib
 
 from featssship import git
 
@@ -20,107 +24,132 @@ def review_issue_url(context):
     return f"{app.rstrip('/')}/{slug}/issues/{context['issue_identifier']}"
 
 
-def start_report(context, issue_url):
-    path = Path(context['state']['workdir']) / '.multica/featssship/results' / context['issue_id'] / 'review.html'
-    if not path.exists():
-        template = Template(Path(__file__).resolve().with_name('review.html').read_text(encoding='utf-8'))
-        now = datetime.now(timezone.utc)
-        page = template.substitute(
-            issue=escape(context['issue_identifier']), url=escape(issue_url or review_issue_url(context)),
-            timestamp=now.isoformat(timespec='seconds'), date=now.strftime('%Y-%m-%d %H:%M UTC'))
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open('x', encoding='utf-8') as output:
-            output.write(page)
-    return path
+def brief(value, limit=160):
+    if not isinstance(value, str) or not value.strip() or len(value) > limit or len(value.splitlines()) != 1:
+        raise ValueError(f'Use one nonempty line of at most {limit} characters.')
+    return escape(value.strip())
 
 
-def check_styles(css):
-    css = css.lower()
-    if re.search(r'display\s*:\s*none|visibility\s*:\s*hidden', css):
-        raise ValueError('Show all details in the HTML report.')
-    urls = re.findall(r'''url\(\s*["']?([^"')]+)''', css)
-    if '@import' in css or any(not url.startswith(('data:', '#')) for url in urls):
-        raise ValueError('Embed styles, fonts and images in the HTML report.')
+def public_png(path):
+    """Check the pixels and keep only rendering chunks, excluding metadata and trailing files."""
+    try:
+        data = path.read_bytes()
+        image = bytearray(data[:8])
+        if image != b'\x89PNG\r\n\x1a\n' or data[8:16] != b'\0\0\0\rIHDR':
+            raise ValueError
+        width, height, depth, color, compression, method, interlace = struct.unpack('>IIBBBBB', data[16:29])
+        if (min(width, height) < 2 or depth != 8 or color not in (2, 6) or compression or method or interlace):
+            raise ValueError
+        offset = 8
+        pixels = bytearray()
+        while True:
+            size, tag = struct.unpack('>I4s', data[offset:offset + 8])
+            end = offset + size + 12
+            chunk = data[offset:end]
+            if len(chunk) != size + 12 or zlib.crc32(chunk[4:-4]) != int.from_bytes(chunk[-4:], 'big'):
+                raise ValueError
+            if tag == b'IDAT':
+                pixels.extend(chunk[8:-4])
+            if tag == b'tRNS' and (color != 2 or size != 6):
+                raise ValueError
+            if tag in (b'IHDR', b'tRNS', b'IDAT', b'IEND'):
+                image.extend(chunk)
+            if tag == b'IEND':
+                break
+            offset = end
+        stride = 1 + width * (3 if color == 2 else 4)
+        rows = zlib.decompress(pixels)
+        if len(rows) != stride * height or max(rows[::stride]) > 4:
+            raise ValueError
+    except (OSError, ValueError, struct.error, zlib.error):
+        raise ValueError('Use released, non-interlaced 8-bit RGB or RGBA PNGs for both images.') from None
+    return 'data:image/png;base64,' + b64encode(image).decode()
 
 
-def embedded(url, kind):
-    return re.match(rf'data:{kind}/[^,]+,\s*\S', (url or '').strip(), re.I)
+def grid(cases, directory, failures):
+    if not isinstance(cases, list) or not cases:
+        raise ValueError('Supply representative reference and actual image pairs.')
+    figures = []
+    outcomes = set()
+    for case in cases:
+        if (not isinstance(case, dict) or case.get('outcome') not in ('pass', 'fail')
+                or not all(isinstance(case.get(key), str) for key in ('reference', 'actual'))):
+            raise ValueError('Each case needs a label, reference, actual and pass/fail outcome.')
+        label, outcome = brief(case.get('label'), 72), case['outcome']
+        reference = public_png(directory / case['reference'])
+        actual = public_png(directory / case['actual'])
+        if outcome == 'fail' and reference == actual:
+            raise ValueError('Show the difference in the failed case.')
+        outcomes.add(outcome)
+        figures.append(f'<div class="pair"><b class="{outcome}">{label} · {outcome}</b>'
+                       '<span class="label">Reference</span><span class="label">Actual</span>'
+                       f'<img alt="{label} reference" src="{reference}">'
+                       f'<img alt="{label} actual" src="{actual}"></div>')
+    if failures != ('fail' in outcomes):
+        raise ValueError('Include a failed case when failures were observed. Check the declared outcomes.')
+    return ''.join(figures)
 
 
-def svg_drawing(tag, attrs):
-    if tag == 'image':
-        return embedded(attrs.get('href') or attrs.get('xlink:href'), 'image')
-    if tag == 'line':
-        return any(attrs.get(axis + '1', '0') != attrs.get(axis + '2', '0') for axis in 'xy')
-    geometry = {'path': ('d',), 'polyline': ('points',), 'polygon': ('points',),
-                'rect': ('width', 'height'), 'circle': ('r',), 'ellipse': ('rx', 'ry')}
-    return tag in geometry and all((attrs.get(key) or '').strip() not in ('', '0') for key in geometry[tag])
+def plot(values):
+    if (not isinstance(values, dict) or len(values) < 2
+            or not all(type(v) in (float, int) and isfinite(v) and v >= 0 for v in values.values())
+            or not max(values.values())):
+        raise ValueError('Compare at least two nonnegative measurements with one positive value.')
+    peak = max(values.values())
+    return ''.join(f'<div class="bar"><span>{brief(label, 48)}</span><svg aria-hidden="true">'
+                   f'<rect width="{100 * (value / peak):.3f}%" height="100%"/></svg><b>{value}</b></div>'
+                   for label, value in values.items())
 
 
-class ReviewPage(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.links = set()
-        self.containers = set()
-        self.visual = self.findings = False
-        self.section = self.href = None
-
-    def handle_starttag(self, tag, attrs):
-        attrs = dict(attrs)
-        if 'hidden' in attrs or (tag == 'details' and 'open' not in attrs):
-            raise ValueError('Show all details in the HTML report.')
-        if tag in ('style', 'script', 'title', 'a'):
-            self.section = tag
-        if tag == 'a':
-            self.href = attrs.get('href')
-        resources = [attrs.get('src'), attrs.get('poster'), attrs.get('srcset')]
-        if tag == 'object':
-            resources.append(attrs.get('data'))
-        if tag != 'a':
-            resources.extend([attrs.get('href'), attrs.get('xlink:href')])
-        if any(url and not url.strip().lower().startswith(('data:', '#')) for url in resources):
-            raise ValueError('Embed all visual evidence, styles and scripts in the HTML report.')
-        check_styles(attrs.get('style') or '')
-        if tag in ('table', 'td', 'th', 'svg', 'text', 'defs', 'video'):
-            self.containers.add(tag)
-        if (tag == 'img' and embedded(attrs.get('src'), 'image')
-                or tag == 'video' and embedded(attrs.get('poster'), 'image')
-                or tag in ('video', 'source') and 'video' in self.containers and embedded(attrs.get('src'), 'video')
-                or tag == 'meter' and attrs.get('value')
-                or 'svg' in self.containers and 'defs' not in self.containers and svg_drawing(tag, attrs)):
-            self.visual = True
-
-    def handle_endtag(self, tag):
-        self.containers.discard(tag)
-        if tag == self.section:
-            self.section = None
-
-    def handle_data(self, data):
-        if self.section == 'style':
-            check_styles(data)
-        elif self.section == 'a' and data.strip():
-            self.links.add(self.href)
-        elif self.section is None and data.strip():
-            self.findings = True
-            if ('table' in self.containers and self.containers.intersection(('td', 'th'))
-                    or {'svg', 'text'} <= self.containers and 'defs' not in self.containers):
-                self.visual = True
+def report_path(context):
+    return Path(context['state']['workdir']) / '.multica/featssship/results' / context['issue_id'] / 'review.html'
 
 
-def read_report(report, target, previous):
-    if not report.is_file() or report.suffix.lower() not in ('.html', '.htm') or report.name.endswith('-state.html'):
-        raise ValueError('Supply a local HTML review report with --report PATH.')
-    if previous and str(report) != previous:
-        raise ValueError('Update the same HTML report at ' + previous)
-    if any((folder / '.git').exists() for folder in report.parents) and git(report.parent, 'ls-files', '--', '.'):
-        raise ValueError('Write the HTML report in an untracked local results folder.')
-    content = report.read_text(encoding='utf-8')
-    page = ReviewPage()
-    page.feed(content)
-    page.close()
-    if target not in page.links:
-        raise ValueError(f'The HTML report must link to {target}.')
-    if not page.findings or not page.visual:
-        raise ValueError('Include findings and visible evidence in the HTML report. Use populated table cells, '
-                         'an inline SVG drawing or embedded media. Include a rendered image for canvas charts.')
-    return content
+def save_draft(context, **fields):
+    path = report_path(context).with_suffix('.json')
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.parent.resolve() != path.parent or git(path.parent, 'ls-files', '--', '.'):
+        raise ValueError('Keep the local report in its untracked results directory.')
+    content = json.dumps(fields, ensure_ascii=False).encode()
+    path.unlink(missing_ok=True)
+    path.write_bytes(content)
+    context['state']['review_draft'] = sha256(content).hexdigest()
+    context['state'].pop('preview_time', None)
+    context['state'].pop('report_id', None)
+
+
+def draft(context):
+    path = report_path(context).with_suffix('.json')
+    if not path.is_file() or sha256(content := path.read_bytes()).hexdigest() != context['state'].get('review_draft'):
+        raise ValueError('The draft changed outside the workflow. Restart with conclusion.')
+    return json.loads(content)
+
+
+def render(context, target, timestamp):
+    fields = draft(context)
+    now = datetime.fromisoformat(timestamp)
+    template = Template(Path(__file__).with_name('review.html').read_text(encoding='utf-8'))
+    return template.substitute(fields, issue=escape(context['issue_identifier']), target=escape(target),
+                               commit=escape(context['state']['commit'][:12]), timestamp=timestamp,
+                               date=now.strftime('%Y-%m-%d %H:%M UTC'))
+
+
+def preview(context, target):
+    timestamp = datetime.now(timezone.utc).isoformat(timespec='seconds')
+    page = render(context, target, timestamp)
+    path = report_path(context)
+    path.unlink(missing_ok=True)
+    path.write_text(page, encoding='utf-8')
+    context['state'].pop('report_id', None)
+    context['state']['preview_time'] = timestamp
+
+
+def validated_page(context, target):
+    timestamp = context['state'].get('preview_time')
+    path = report_path(context)
+    if not timestamp or not path.is_file():
+        raise ValueError('Preview the assembled report and inspect it offline first.')
+    page = render(context, target, timestamp)
+    if path.read_bytes() != page.encode():
+        raise ValueError('The page differs from the workflow preview. Run preview again.')
+    return page

@@ -220,15 +220,9 @@ sys.exit(int(urlopen(request).read()))
     def report(self, score, previous=None):
         self.candidate(score)
         self.step('measure')
-        report, page = self.ws.review_draft(self.env, SKILL, previous)
-        if previous:
-            before = self.ws.db()['comments']
-            for path in self.ws.stale_reports(self.env, SKILL, self.saved()['submission']):
-                self.assertEqual(self.step('submit', '--report', path, ok=False)['status'], 'report')
-            self.assertEqual(self.ws.db()['comments'], before)
-        report.write_text(page)
+        self.ws.review_report(self.env, SKILL)
         before = len(self.ws.db()['comments'])
-        self.assertEqual(self.step('submit', '--report', report)['status'], 'manual_approve')
+        self.assertEqual(self.step('submit')['status'], 'manual_approve')
         self.published = self.ws.published_report(self.issue, previous)
         state, db = self.saved(), self.ws.db()
         self.assert_pair('in_review')
@@ -326,12 +320,10 @@ class ExperimentDecisionTests(ExperimentFixture):
         self.assertEqual(self.saved()['commit'], commit)
         self.assertEqual(self.saved()['failure_count'], 0)
         self.assertEqual(self.measurements, ['1', '2', '3', '4', '3', '3', '8'])
-        for path in self.ws.incomplete_reports(self.env, SKILL):
-            self.assertEqual(self.step('submit', '--report', path, ok=False)['status'], 'report')
-        self.assertFalse(any(row['filename'] == 'review.html' for row in self.ws.db()['attachments'].values()))
+        self.ws.review_report(self.env, SKILL, challenge=True)
         with patch.dict(self.env, FEATSSSHIP_FAIL_REPORT='1'):
-            failed = self.step('submit', '--report', self.ws.review_report(self.env, SKILL), ok=False)
-            self.assertEqual(failed['status'], 'report')
+            failed = self.step('submit', ok=False)
+            self.assertEqual(failed['status'], 'free_form')
             self.assertIn('upload unavailable', failed['error']['message'])
             self.assertNotIn('report_id', self.saved())
         self.assertNotIn('unpublished client output', json.dumps(self.ws.db()))

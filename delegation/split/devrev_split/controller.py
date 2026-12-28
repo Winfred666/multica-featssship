@@ -8,6 +8,7 @@ from featssship import (DELEGATION_KEY, bind_direction, check_feature_diff, chec
 from adoption import EVALUATION_KEY, amend, finish, locked_issue, pair_status, push, request_integration, reserve
 from exp_layout import check_pairs, public_checks, run_pair
 from review_html import review_issue_url
+from review_flow import REPORT_EDGES, report_nodes
 from shipping import COMPLETION_EDGES, approval_options, completion_nodes, require_replay, require_review_html
 from thread import deliver_handoff as artifacts, handoff_on_save, require_member_answer
 from score import REPORT_GUIDANCE, REVIEW_GUIDANCE, evaluate, needs_heal, report, review
@@ -232,8 +233,9 @@ def submit(args, context):
     evidence = config_ref(context['issue'], EVALUATION_KEY)
     if not evidence or not evidence.get('passed') or any(evidence[key] != state[key] for key in ('commit', 'variant', 'submission')):
         raise ValueError('Measure this candidate before reporting.')
+    report_id = require_review_html(context, evidence['submission'])
     if not state.get('report_id'):
-        state['report_id'] = require_review_html(context, args.report, evidence['submission'])
+        state['report_id'] = report_id
         context['save_state']()
     pair_status(context, 'in_review')
     return {'this_round_reply_guidance': 'End this turn silently.'}
@@ -270,7 +272,7 @@ def decide(args, context):
         pair_status(context, 'in_progress')
         state['previous_commit'] = state.pop('commit')
         state['finding'] = args.finding
-        for key in ('passed', 'baseline_score', 'report_id', 'submission', 'route', 'visual'):
+        for key in ('passed', 'baseline_score', 'review_draft', 'preview_time', 'report_id', 'submission', 'route', 'visual'):
             state.pop(key, None)
         return {'this_round_reply_guidance': 'End this turn silently.'}
     return finish(args, context)
@@ -296,8 +298,8 @@ workflow = Workflow(
           precheck=observed, owner=human),
     State('report', 'Write the measured conclusion.', precheck=observed, owner=reviewer,
           view=report, preview=REPORT_GUIDANCE),
-    Option('submit', 'Publish the report and send the original route to MAIN.', submit,
-           params=(Parameter('--report', 'Local HTML report path'),)),
+    *report_nodes(observed, reviewer, lambda context: context['state']['submission']),
+    Option('submit', 'Publish the inspected preview and send the original route to MAIN.', submit),
     State('manual_approve', 'Adopt this variant and cancel its module competitors after integration?', precheck=observed, owner=human),
     *approval_options('approve', decide, decide),
     State('integration', 'MAIN: integrate the approved candidate. Preserve the experiment on failure and retry integrate.',
@@ -312,7 +314,7 @@ workflow = Workflow(
            ('review', 'measure'), ('measure', 'measurement'), ('review', 'rework'),
            ('measurement', 'report'), ('measurement', 'review'), ('measurement', 'manual_heal'),
            ('manual_heal', 'rework'), ('manual_heal', 'cancel'),
-           ('report', 'submit'), ('submit', 'manual_approve'),
+           ('report', 'conclusion'), *REPORT_EDGES, ('free_form', 'submit'), ('submit', 'manual_approve'),
            ('manual_approve', 'approve'), ('approve', 'integration'), ('integration', 'integrate'),
            ('integrate', 'merge_result'), ('merge_result', 'manual_approve'),
            *COMPLETION_EDGES, ('push', 'integration'), ('manual_approve', 'rework'),

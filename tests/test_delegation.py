@@ -88,12 +88,10 @@ class DelegationTests(WorkflowFixture):
             self.call('git', 'commit', *flags, '-am', child['title'], cwd=tree)
             step('submit', '--summary', message, '--changes', json.dumps({'message.txt': message}))
             env['MULTICA_AGENT_ID'] = config_ref(main)['installed_reviewer_id']
-            report, page = self.review_draft(env, skill, previous)
-            report.write_text(page)
+            report = self.review_report(env, skill)
             self.assertIn(str(report), step()['instruction'])
-            self.assertEqual(report.read_text(), page)
             before = len(self.db()['comments'])
-            self.assertEqual(step('approve', '--report', report)['status'], 'manual_approve')
+            self.assertEqual(step('approve')['status'], 'manual_approve')
             uploaded = self.published_report(issue, previous)
             _, forward = self.assert_approval_attachment(issue, skill, uploaded, before)
             self.assertEqual((forward['issue_id'], forward['parent_id']), (main['id'], thread))
@@ -130,7 +128,8 @@ class DelegationTests(WorkflowFixture):
         self.call('git', 'commit', '-am', child['title'], cwd=tree)
         self.call(*run, 'submit', '--summary', 'Ship', '--changes', '{"message.txt":"Ship"}', cwd=tree, env=env)
         env['MULTICA_AGENT_ID'] = config_ref(main)['installed_reviewer_id']
-        self.call(*run, 'approve', '--report', self.review_report(env, skill), cwd=tree, env=env)
+        self.review_report(env, skill)
+        self.call(*run, 'approve', cwd=tree, env=env)
         state = config_ref(self.db()['issues'][issue], 'sop.' + skill)
         self.assertEqual(Path(state['workdir']), tree.resolve())
         self.assertEqual(state['remote_lease'], state['commit'])
@@ -198,16 +197,16 @@ class DelegationTests(WorkflowFixture):
             self.assertEqual(mention['parent_id'], json.loads(db['issues'][issue]['metadata']['sop.' + skill])['reply_parent'])
             commit = self.call('git', 'rev-parse', 'HEAD', cwd=tree).stdout.strip()
             self.assertEqual(remote(), [commit, ref] if reserved else [])
-            self.assertIn('Reviewer', step('approve', '--report', 'self.html', ok=False)['error']['message'])
+            self.assertIn('Reviewer', step('conclusion', ok=False)['error']['message'])
             env['MULTICA_AGENT_ID'] = reviewer
-            report = self.review_report(env, skill)
+            self.review_report(env, skill)
             db = self.db()
             del db['issues'][issue]['labels']
             self.db_path.write_text(json.dumps(db))
-            self.assertEqual(step('approve', '--report', report, ok=False)['status'], 'review')
+            self.assertEqual(step('approve', ok=False)['status'], 'free_form')
             set_manual(not reserved)
             before = len(self.db()['calls'])
-            result = step('approve', '--report', report)
+            result = step('approve')
             reads = [call for call in self.db()['calls'][before:] if call[:3] == ['issue', 'label', 'list']]
             self.assertEqual([call[3] for call in reads], [issue])
             if not reserved:

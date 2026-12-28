@@ -157,7 +157,8 @@ assert sys.argv[2:] == ['--mode', 'a b', '', '--mode', 'c']
         self.call('git', 'commit', '-m', child['title'], cwd=tree)
         self.call(*run, 'submit', '--summary', 'Add file', '--changes', json.dumps({MAP: 'Unrelated file.'}), cwd=tree, env=env)
         env['MULTICA_AGENT_ID'] = config_ref(main)['installed_reviewer_id']
-        result = self.call(*run, 'approve', '--report', self.review_report(env, skill), cwd=tree, env=env)
+        self.review_report(env, skill)
+        result = self.call(*run, 'approve', cwd=tree, env=env)
         self.assertEqual(json.loads(result.stdout)['status'], 'manual_approve')
         command, actor = self.batch_callback(skill, env, 'final_approve')
         self.assertEqual(json.loads(self.call(*command, cwd=tree, env=actor).stdout)['status'], 'done')
@@ -195,7 +196,8 @@ test "$BENCH_DEBUG" = 1 && grep -qx ready "$1/input" || exit 10
             self.call('git', 'commit', *flags, '-m', child['title'], cwd=tree)
             self.call(*run, 'submit', '--summary', 'Connect', '--changes', json.dumps(changes), cwd=tree, env=env)
             env['MULTICA_AGENT_ID'] = config_ref(main)['installed_reviewer_id']
-            return (*run, 'approve', '--report', self.review_report(env, skill))
+            self.review_report(env, skill)
+            return (*run, 'approve')
 
         manifest.unlink()
         for data, message in ((None, manifest.name), ([], 'nonempty list'),
@@ -204,7 +206,7 @@ test "$BENCH_DEBUG" = 1 && grep -qx ready "$1/input" || exit 10
                 manifest.write_text(json.dumps(data))
             approve = submit() if data is None else submit('--amend')
             failure = json.loads(self.call(*approve, cwd=tree, env=env, ok=False).stdout)
-            self.assertEqual(failure['status'], 'review')
+            self.assertEqual(failure['status'], 'free_form')
             self.assertIn(message, failure['error']['message'])
             self.call(*run, 'rework', '--finding', 'Fix the map.', cwd=tree, env=env)
         manifest.write_text(json.dumps(rows))
@@ -213,7 +215,7 @@ test "$BENCH_DEBUG" = 1 && grep -qx ready "$1/input" || exit 10
         result = self.call(*approve, cwd=tree, env=env, ok=False)
         self.assertNotIn('private-', result.stdout + result.stderr)
         failure = json.loads(result.stdout)
-        self.assertEqual(failure['status'], 'review')
+        self.assertEqual(failure['status'], 'free_form')
         self.assertIn('solution/two exited 10', failure['error']['message'])
         self.assertIn('absolute solution path', failure['error']['message'])
         self.call(*run, 'rework', '--finding', 'Fix the input.', cwd=tree, env=env)
@@ -228,7 +230,7 @@ test "$BENCH_DEBUG" = 1 && grep -qx ready "$1/input" || exit 10
         self.assertIn('execute permission', denied.stdout)
         entry.unlink()
         missing = json.loads(self.call(*approve, cwd=tree, env=env, ok=False).stdout)
-        self.assertEqual(missing['status'], 'review')
+        self.assertEqual(missing['status'], 'free_form')
         message = missing['error']['message']
         self.assertIn('offline BENCH_DEBUG=1 connectivity check (not scoring)', message)
         self.assertIn(rows[0]['benchmark'] + ' on solution/one', message)
