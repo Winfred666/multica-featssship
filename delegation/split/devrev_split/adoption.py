@@ -86,14 +86,12 @@ def amend(args, context):
 
 def push(args, context):
     """```dot
-    digraph push { Reviewer -> committed_amendment -> scorer -> MAIN; scorer -> amending [label="failed"]; }
+    digraph push { Reviewer -> committed_amendment -> public_check -> review; public_check -> amending [label="failed"]; }
     ```"""
     import shipping
-    from score import evaluate
 
     state, binding = context['state'], context['binding']
     base = state['integrated']
-    evidence = config_ref(context['issue'], EVALUATION_KEY)
     with ExitStack() as cleanup:
         cleanup.callback(os.chdir, Path.cwd())
         tree = shipping.shared_repo(dict(context, issue_id=state['developer_issue_id']))
@@ -101,16 +99,10 @@ def push(args, context):
         if not check_feature_diff(tree, binding, base, draft):
             raise ValueError('Commit the amendment in the delivered variant folder.')
         commit = shipping.amended_commit(tree, base, draft)
-    revision = dict(base=base, commit=commit)
-    run_pair(tree, base, binding['experiment'], binding['scope'], commit=commit)
-    if not evaluate(dict(context, state={**state, **revision})):
-        raise ValueError('The amended variant failed scoring. Correct it and retry push.')
-    evidence.pop('integrated', None)
-    link_config(context['issue_id'], {**evidence, **revision}, EVALUATION_KEY)
-    pair_status(context, 'in_review')
-    state.update(revision)
-    state.pop('integrated')
-    return request_integration(context)
+    run_pair(tree, base, binding['experiment'], binding['scope'], commit=commit, mode='dev')
+    state.update(base=base, commit=commit)
+    for key in ('integrated', 'passed', 'report_id', 'report_digest'):
+        state.pop(key, None)
 
 
 def prepare_hook(repo, directory, context, module):
@@ -247,7 +239,7 @@ def finish(args, context):
                 hooks = prepare_hook(cwd, directory, context, approved)
                 commit = shipping.integrate_approved(cwd, context, state['base'], hooks=hooks, allow_push=module == approved)
             if not commit:
-                check_pairs(tree, state['commit'], issue)
+                check_pairs(tree, state['commit'], issue, context['binding'])
                 del evidence['approved_module']
                 link_config(context['issue_id'], evidence, EVALUATION_KEY)
                 return {'phase': 'manual_approve', 'instruction': f'The Reviewer moved to {module}. Approve for this module?'}

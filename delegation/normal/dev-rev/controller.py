@@ -15,7 +15,7 @@ from sop import Branch, Completed, Option, Parameter, State, Workflow
 
 REVIEW_PROMPT = (
     'Reviewer: inspect the submitted diff in this issue\'s shared folder and branch without source edits or tests. '
-    'The SoP checks declared EXP pairs with BENCH_DEBUG=1 before approval and after a wait or replay. '
+    'The SoP checks both scripts in every EXP row with BENCH_DEBUG=1 before approval and after a wait or replay. '
     'Approve or return corrections.'
     ' Compare at least two candidate proposals and report whether the evidence shows '
     'the adopted solution is better than the alternatives. '

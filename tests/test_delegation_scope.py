@@ -43,7 +43,7 @@ test "$1" = "$PWD/solution/{variant}/{variant}" && test -f "$1/score"
         self.assertEqual(batch['dispatch_thread'], thread)
         self.assertEqual([item['experiment'] for item in batch['issues']], rows)
         self.assertEqual([item['experiment'] for item in batch['resolved']],
-                         [dict(benchmark=row['benchmark'], args=[row['solution']]) for row in rows])
+                         [dict(benchmark_rev=row['benchmark_rev'], benchmark_dev=row['benchmark_dev'], args=[row['solution']]) for row in rows])
 
         def children():
             return {r['id']: r for r in self.db()['issues'].values() if r.get('parent_issue_id') == main['id']}
@@ -83,7 +83,11 @@ test "$1" = "$PWD/solution/{variant}/{variant}" && test -f "$1/score"
         paths = self.experiment_paths("""#!/usr/bin/env python3
 import os, sys
 from pathlib import Path
-assert Path(os.environ['BENCH_DATA']) == Path.cwd() / 'benchmark/data/rev/ranking'
+role = Path(sys.argv[0]).parts[-3]
+assert Path(os.environ['BENCH_DATA']) == Path.cwd() / 'benchmark/data' / role / 'ranking'
+assert os.environ['BENCH_DEBUG'] == '1'
+with open(Path.home() / 'debug-inputs', 'a') as log:
+    print(role, repr(sys.argv[1:]), file=log)
 variant = Path(sys.argv[1])
 assert variant.is_absolute() and variant.name in ('first', 'second') and (variant / 'score').read_text() == '0'
 assert sys.argv[2:] == ['--mode', 'a b', '', '--mode', 'c']
@@ -91,6 +95,9 @@ assert sys.argv[2:] == ['--mode', 'a b', '', '--mode', 'c']
         paths['args'].extend(['--mode', 'a b', '', '--mode', 'c'])
         trial = dict(direction='trial', module='Ranking', request='Measure the variant.', experiment=paths)
         self.check_handoff([dict(trial, name='first', action='score'), dict(trial, name='second', action='rank', sandbox={})])
+        inputs = (self.base / 'debug-inputs').read_text().splitlines()
+        self.assertEqual([line.split()[0] for line in inputs], ['dev', 'rev'] * 2)
+        self.assertEqual([line[4:] for line in inputs[::2]], [line[4:] for line in inputs[1::2]])
 
     def check_handoff(self, experiments):
         scope = 'Edit the greeting in message.txt. Keep the sign-off unchanged.'
@@ -170,13 +177,18 @@ assert sys.argv[2:] == ['--mode', 'a b', '', '--mode', 'c']
         skill = 'multica-featssship-develop-review'
         run = (MULTICA, 'sop', 'run', skill)
         self.call(*run, cwd=tree, env=env)
-        rows = [dict(benchmark='benchmark/scripts/rev/check', solution='solution/' + name) for name in ('one', 'two')]
-        entry = self.repo / rows[0]['benchmark']
+        public = 'benchmark/scripts/dev/check'
+        rows = [dict(benchmark_rev='benchmark/scripts/rev/check', benchmark_dev=public, solution='solution/' + name)
+                for name in ('one', 'two')]
+        dev = tree / public
+        dev.write_text('#!/bin/sh\ntest "$BENCH_DEBUG" = 1 && grep -qx ready "$1/input" || exit 10\n')
+        dev.chmod(0o755)
+        entry = self.repo / rows[0]['benchmark_rev']
         script = """#!/bin/sh
 echo "$BENCH_DEBUG ${1##*/}" >> "$HOME/runs"
 echo private-output
 echo private-error >&2
-test "$BENCH_DEBUG" = 1 && grep -qx ready "$1/input" || exit 10
+test "$BENCH_DEBUG" = 1 && test -f "$1/input" || exit 10
 """
         entry.write_text(script)
         entry.chmod(0o755)
@@ -187,7 +199,7 @@ test "$BENCH_DEBUG" = 1 && grep -qx ready "$1/input" || exit 10
             (folder / 'input').write_text('ready')
         broken = tree / 'solution/two/input'
         broken.write_text('broken')
-        changes = {path: 'Connect the pair.' for path in (manifest.name, 'solution/one/input', 'solution/two/input')}
+        changes = {path: 'Connect the pair.' for path in (manifest.name, public, 'solution/one/input', 'solution/two/input')}
         runs = self.base / 'runs'
 
         def submit(*flags):
@@ -201,7 +213,7 @@ test "$BENCH_DEBUG" = 1 && grep -qx ready "$1/input" || exit 10
 
         manifest.unlink()
         for data, message in ((None, manifest.name), ([], 'nonempty list'),
-                              ([rows[0], dict(rows[1], extra=True)], 'row 2 needs exactly benchmark and solution')):
+                              ([rows[0], dict(rows[1], extra=True)], 'row 2 needs exactly benchmark_rev, benchmark_dev and solution')):
             if data is not None:
                 manifest.write_text(json.dumps(data))
             approve = submit() if data is None else submit('--amend')
@@ -216,7 +228,7 @@ test "$BENCH_DEBUG" = 1 && grep -qx ready "$1/input" || exit 10
         self.assertNotIn('private-', result.stdout + result.stderr)
         failure = json.loads(result.stdout)
         self.assertEqual(failure['status'], 'review')
-        self.assertIn('solution/two exited 10', failure['error']['message'])
+        self.assertIn(public + ' on solution/two exited 10', failure['error']['message'])
         self.assertIn('absolute solution path', failure['error']['message'])
         self.call(*run, 'rework', '--finding', 'Fix the input.', cwd=tree, env=env)
         broken.write_text('ready')
@@ -233,7 +245,7 @@ test "$BENCH_DEBUG" = 1 && grep -qx ready "$1/input" || exit 10
         self.assertEqual(missing['status'], 'review')
         message = missing['error']['message']
         self.assertIn('offline BENCH_DEBUG=1 connectivity check (not scoring)', message)
-        self.assertIn(rows[0]['benchmark'] + ' on solution/one', message)
+        self.assertIn(rows[0]['benchmark_rev'] + ' on solution/one', message)
         self.assertIn('Restore the mapped ignored Reviewer executable in the project checkout', message)
         self.assertIn('retry approval', message)
         self.assertNotIn('Errno', message)

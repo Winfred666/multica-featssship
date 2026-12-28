@@ -241,6 +241,21 @@ class WorkflowFixture(ReviewReports, unittest.TestCase):
         if not (self.repo / 'uv.lock').exists():
             self.python_project()
         entry = 'benchmark/scripts/rev/' + name
+        public = 'benchmark/scripts/dev/' + name
+        dev = self.repo / public
+        dev.parent.mkdir(parents=True, exist_ok=True)
+        dev.write_text(checker or '''#!/usr/bin/env python3
+import os, sys
+from pathlib import Path
+solution = Path(sys.argv[1])
+assert solution.is_absolute() and (solution / 'score').is_file()
+assert not list(Path('benchmark/scripts/rev').iterdir())
+assert not list(Path('benchmark/data/rev').iterdir())
+if 'BENCH_DEBUG' not in os.environ:
+    assert 'FIXTURE_TICKET' not in os.environ
+    assert int((solution / 'score').read_text()) > 0
+''')
+        dev.chmod(0o755)
         if checker is None:
             checker = """#!/usr/bin/env python3
 import os, sys
@@ -255,13 +270,13 @@ else:
         (self.repo / entry).chmod(0o755)
         (self.repo / solution).mkdir(parents=True)
         (self.repo / solution / 'score').write_text('0')
-        pair = dict(benchmark=entry, solution=solution)
+        pair = dict(benchmark_rev=entry, benchmark_dev=public, solution=solution)
         manifest = self.repo / 'bench_solution_maps.json'
         manifest.write_text(json.dumps([*json.loads(manifest.read_text()), pair]) + '\n')
-        self.call('git', 'add', solution, manifest)
+        self.call('git', 'add', solution, manifest, public)
         self.call('git', 'commit', '-m', 'Prepare experiment')
         self.call('git', 'push', 'origin', 'main')
-        return dict(benchmark=entry, args=[solution])
+        return dict(benchmark_rev=entry, benchmark_dev=public, args=[solution])
 
     def assert_benchmark_links(self, tree):
         for name in ('benchmark/data', 'benchmark/scripts/rev', 'benchmark/results/rev'):

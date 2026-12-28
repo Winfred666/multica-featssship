@@ -46,7 +46,7 @@ def evaluate(context):
     state, binding = context['state'], context['binding']
     try:
         code = run_pair(Path(state['worktree']), state['base'], binding['experiment'], binding['scope'],
-                        commit=state['commit'], debug=False)
+                        commit=state['commit'], mode='rev')
     except ValueError:
         raise context['error']('benchmark_setup', 'Cannot submit to the private benchmark.', RESCUE) from None
     return {0: True, 10: False}.get(code)

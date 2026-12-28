@@ -112,7 +112,7 @@ def prepare(args, context):
     state.update(worktree=str(worktree), base=base)
     context['save_state']()
     index_worktree(worktree)
-    requirements = [public_checks(binding)]
+    requirements = [public_checks(binding, worktree)]
     if settings.get('pipeline') or settings.get('require_pipeline'):
         requirements.append('Commit the pipeline required by the project.')
     if settings.get('visual_attachment') or settings.get('require_visual'):
@@ -133,7 +133,7 @@ def developer(context):
     return {'id': binding['developer_id'], 'issue_id': state['developer_issue_id'], 'thread': state['developer_thread'],
             'content': f"{mention(binding['developer_id'])} {task} variant {binding['name']} in " +
                        str(Path(state['worktree']) / binding['scope']) + '.' + corrections + '\n\n' +
-                       public_checks(binding) + ' ' + DEVELOPER_REPLY_GUIDANCE}
+                       public_checks(binding, Path(state['worktree'])) + ' ' + DEVELOPER_REPLY_GUIDANCE}
 
 
 def paragraph(text):
@@ -207,7 +207,10 @@ def submitted(args, context):
     child = cli('issue', 'get', state['developer_issue_id'])
     validate_pipeline(repo, commit, child, settings := binding['experiment'])
     visual = visual_reference(child, settings, args)
-    run_pair(repo, state['base'], settings, binding['scope'], commit=commit)
+    try:
+        run_pair(repo, state['base'], settings, binding['scope'], commit=commit, mode='dev')
+    except ValueError as error:
+        raise context['error']('benchmark_dev', str(error), public_checks(binding, repo)) from None
     state.update(commit=commit, route=paragraph(args.summary), visual=visual,
                  variant=binding['name'], submission=f"{review_issue_url(context)}#comment-{question}")
     comment(context['issue_id'], f"{state['route']}\n\nCandidate `{commit}`\n\n{diff}", context['native_comment_id'])
@@ -250,7 +253,7 @@ def submit(args, context):
     ```"""
     require_replay(context)
     state = context['state']
-    check_pairs(Path(state['worktree']), state['commit'], context['issue'])
+    check_pairs(Path(state['worktree']), state['commit'], context['issue'], context['binding'])
     evidence = config_ref(context['issue'], EVALUATION_KEY)
     if not evidence or not evidence.get('passed') or any(evidence[key] != state[key] for key in ('commit', 'variant', 'submission')):
         raise ValueError('Measure this candidate before reporting.')
@@ -298,21 +301,21 @@ def decide(args, context):
 
 
 workflow = Workflow(
-    State('ready', 'Prepare one Developer child from MAIN’s pinned base. Never fetch or manage submodules. Keep the benchmark script, data and diagnostics private. '
+    State('ready', 'Prepare one Developer child from MAIN’s pinned base. Never fetch or manage submodules. Keep the REV script, data and diagnostics private. '
           'You may edit common and rev for setup. Preserve the lock-in gate. Run `prepare` this turn. '
           'If blocked, run `setup_fault --reason` now to tell MAIN in one short sentence what failed and what help you need.', initial=True, precheck=observed, owner=reviewer),
     Option('prepare', 'Address development to Developer.', prepare),
     Option('setup_fault', 'Request project setup from MAIN before development.', setup_fault,
            params=(Parameter('--reason', 'Public setup problem. Omit private inputs and logs.'),)),
     State('develop', DEVELOPER_REPLY_GUIDANCE, precheck=observed, owner=developer),
-    Option('candidate_ready', 'Submit the committed candidate and public route.', submitted,
+    Option('candidate_ready', 'Pass benchmark_dev on the commit and submit the public route.', submitted,
            params=(Parameter('--summary', 'One verbatim method and public checks paragraph'),
                    Parameter('--changes', CHANGES_GUIDANCE),
                    Parameter('--commit', 'Optional full HEAD assertion', required=False),
                    Parameter('--visual-attachment', 'Disambiguate linked image', required=False))),
     State('review', 'Inspect the pinned variant.', precheck=observed, owner=reviewer,
           view=review, preview=REVIEW_GUIDANCE),
-    Option('measure', 'Run the Reviewer command on the pinned candidate.', measure),
+    Option('measure', 'Score the pinned candidate with benchmark_rev.', measure),
     Branch('measurement', 'Pass, unscored halt, first four misses or fifth and later misses?'),
     State('manual_heal', 'Target missed. Request rework on this pair or cancel the experiment?',
           precheck=observed, owner=human),
@@ -327,8 +330,8 @@ workflow = Workflow(
     Option('integrate', 'Publish and verify the approved candidate on current main.', finish),
     *completion_nodes(observed, amend, reviewer,
                       'Reviewer: amend only the delivered variant outside Developer Bubblewrap. Commit the correction. '
-                      'Run push to score it directly and hand publication to MAIN.'),
-    Option('push', 'Score the committed amendment and request MAIN integration.', push),
+                      'Run push for the public check, then measure and request fresh approval.'),
+    Option('push', 'Check the committed amendment with benchmark_dev before measurement.', push),
     edges=(('ready', 'setup_fault'), ('setup_fault', 'ready'), ('ready', 'prepare'), ('prepare', 'develop'),
            ('develop', 'candidate_ready'), ('candidate_ready', 'review'),
            ('review', 'measure'), ('measure', 'measurement'), ('review', 'rework'),
@@ -337,7 +340,7 @@ workflow = Workflow(
            ('report', 'submit'), ('submit', 'manual_approve'),
            ('manual_approve', 'approve'), ('approve', 'integration'), ('integration', 'integrate'),
            ('integrate', 'merge_result'), ('merge_result', 'manual_approve'),
-           *COMPLETION_EDGES, ('push', 'integration'), ('manual_approve', 'rework'),
+           *COMPLETION_EDGES, ('push', 'review'), ('manual_approve', 'rework'),
            ('rework', 'develop'), ('manual_approve', 'cancel'), ('cancel', Workflow.FINISHED)),
     params=(Parameter('--thread', 'Reviewer experiment thread from its issue description', required=False),),
 )

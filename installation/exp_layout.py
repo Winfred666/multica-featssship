@@ -8,21 +8,22 @@ import subprocess
 import sys
 import tempfile
 
+from exp_sandbox import DATA, EXP_SOLUTION, bubblewrap
 from project_python import check_python, main_root, python, uses_python, uv_project
 from featssship import active_pair, cli, config_ref, exclude_local, git, ignore_directory_link, ignored, read_config, run
 
-EXP_SCRIPTS = 'benchmark/scripts/rev/'
-EXP_SOLUTION = 'solution/'
-DATA = 'benchmark/data'
-LOCAL = (DATA, EXP_SCRIPTS.rstrip('/'), 'benchmark/results/rev')
-TRACKED = {Path(EXP_SOLUTION), Path('benchmark/scripts/dev')}
+REV = 'benchmark/scripts/rev/'
+DEV = 'benchmark/scripts/dev/'
+SCRIPTS = ('benchmark_rev', 'benchmark_dev')
+LOCAL = (DATA, REV.rstrip('/'), 'benchmark/results/rev')
+TRACKED = {Path(EXP_SOLUTION), Path(DEV)}
 FOLDERS = TRACKED | set(map(Path, LOCAL)) | {Path(DATA) / part for part in ('dev', 'common', 'rev')}
 DIRECTORIES = sorted({p for folder in FOLDERS for p in (folder, *folder.parents) if p.parts})
 MAP = 'bench_solution_maps.json'
-EXP_PROMPT = (f'For each EXP issue, copy its chosen {MAP} row (benchmark and solution) into experiment. '
+EXP_PROMPT = (f'For each EXP issue, copy its chosen {MAP} row (benchmark_rev, benchmark_dev, solution) into experiment. '
               'Rows may differ within one batch. One confirmation covers the batch. '
-              'Dispatch derives each variant path from its name and checks connectivity offline with BENCH_DEBUG=1. '
-              'Reviewer owns scoring. Only a human can approve EXP integration.')
+              'Dispatch derives each variant path from its name and checks both scripts offline with BENCH_DEBUG=1. '
+              'Developer must pass benchmark_dev. Reviewer scores with benchmark_rev. Only a human can approve EXP integration.')
 SUBJECT = 'chore: initialize EXP layout'
 
 
@@ -81,25 +82,30 @@ def pairs(repo, base):
     except ValueError as error:
         raise ValueError(f'{MAP}: {error}') from None
     if not isinstance(rows, list) or not rows:
-        raise ValueError(f'{MAP} must be a nonempty list of benchmark and solution pairs.')
+        raise ValueError(f'{MAP} must be a nonempty list of EXP rows.')
     main = main_root(repo)
     result = {}
     for number, row in enumerate(rows, 1):
         label = f'{MAP} row {number}'
-        if not isinstance(row, dict) or row.keys() != {'benchmark', 'solution'}:
-            raise ValueError(f'{label} needs exactly benchmark and solution.')
+        if not isinstance(row, dict) or row.keys() != {*SCRIPTS, 'solution'}:
+            raise ValueError(f'{label} needs exactly benchmark_rev, benchmark_dev and solution.')
         for field, value in row.items():
             if not isinstance(value, str) or not value.strip() or '\0' in value or '..' in Path(value).parts:
                 raise ValueError(f'{label}: invalid {field} path.')
-        benchmark, solution = Path(row['benchmark']), Path(row['solution'])
-        if Path(EXP_SCRIPTS) not in benchmark.parents or not ignored(main, benchmark):
-            raise ValueError(f'{label}: benchmark must name an ignored Reviewer entry in {EXP_SCRIPTS}.')
+        rev, dev, solution = (Path(row[field]) for field in (*SCRIPTS, 'solution'))
+        if Path(REV) not in rev.parents or not ignored(main, rev):
+            raise ValueError(f'{label}: benchmark_rev must name an ignored Reviewer entry in {REV}.')
+        mode = git(repo, '--no-replace-objects', 'ls-tree', '--format=%(objectmode)', base, '--',
+                   ':(literal)' + str(dev)) if Path(DEV) in dev.parents else None
+        if mode != '100755':
+            raise ValueError(f'{label}: benchmark_dev must name a tracked executable in {DEV} at {base}.')
         if Path(EXP_SOLUTION) not in solution.parents:
             raise ValueError(f'{label}: solution must name a directory under {EXP_SOLUTION}.')
-        key = row['benchmark'], row['solution'].rstrip('/')
+        pair = dict(benchmark_rev=row['benchmark_rev'], benchmark_dev=row['benchmark_dev'], args=[row['solution']])
+        key = row_key(pair)
         if key in result:
-            raise ValueError(f'{label}: duplicate pair {key}.')
-        result[key] = dict(benchmark=row['benchmark'], args=[row['solution']])
+            raise ValueError(f'{label}: duplicate EXP row {key}.')
+        result[key] = pair
     return result
 
 
@@ -119,15 +125,19 @@ def select_pair(repo, base, settings, issue):
     return declared_pair(repo, base, settings)
 
 
-def declared_pair(repo, base, settings):
+def row_key(settings):
     args = settings['args']
-    if not args or not args[0]:
-        raise ValueError(f'Choose a {MAP} row for this EXP issue.')
-    key = settings['benchmark'], args[0].rstrip('/')
+    if not args or not args[0] or not all(settings.get(k) for k in SCRIPTS):
+        raise ValueError(f'Choose a {MAP} row with benchmark_rev, benchmark_dev and solution for this EXP issue.')
+    return settings['benchmark_rev'], settings['benchmark_dev'], args[0].rstrip('/')
+
+
+def declared_pair(repo, base, settings):
+    key = row_key(settings)
     pair = pairs(repo, base).get(key)
     if not pair:
-        raise ValueError(f'Undeclared EXP pair {key} in {base}:{MAP}. Choose one row and retry.')
-    pair['args'].extend(args[1:])
+        raise ValueError(f'Undeclared EXP row {key} in {base}:{MAP}. Choose one row and retry.')
+    pair['args'].extend(settings['args'][1:])
     return pair
 
 
@@ -135,54 +145,88 @@ def benchmark_env(root, env):
     return dict(env if env is not None else os.environ, PYTHONPATH=os.pathsep.join(map(str, (root / 'benchmark', root))))
 
 
-def run_pair(worktree, base, pair, scope, *, commit=None, debug=True):
+def bench_data(root, role, entry):
+    script = Path(entry).relative_to(DEV if role == 'dev' else REV)
+    name = script.parts[0] if script.parent.parts else script.stem
+    return str(root / DATA / role / name)
+
+
+def run_pair(worktree, base, pair, scope, *, commit=None, mode='debug'):
+    """Stage once. Run both offline probes, the public gate or Reviewer scoring."""
     if commit:
         declared_pair(worktree, commit, pair)
-    entry = pair['benchmark']
-    label = f'EXP {entry} on {scope}'
-    if debug:
-        label = f'Automatic offline BENCH_DEBUG=1 connectivity check (not scoring): {label}'
-    hint = 'Check the local debug case with the absolute solution path as argv[1].'
-    root = None
-    try:
-        main = main_root(worktree)
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            baseline, *extra = pair['args']
+    main = main_root(worktree)
+    baseline, *extra = pair['args']
+    debug = mode == 'debug'
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        try:
             solution = restore_experiment(worktree, root, base, scope, commit=commit,
                                           baseline=None if commit else baseline)
-            env = benchmark_env(root, check_python(main) if uv_project(main) else None)
-            benchmark = Path(entry).relative_to(EXP_SCRIPTS)
-            name = benchmark.parts[0] if benchmark.parent.parts else benchmark.stem
-            env['BENCH_DATA'] = str(root / DATA / 'rev' / name)
-            timeout = None
+        except (OSError, RuntimeError) as error:
+            raise ValueError(f'Cannot stage EXP {scope}: {error}') from None
+        env = benchmark_env(root, check_python(main) if uv_project(main) else None)
+        timeout = None
+        if debug:
+            env['BENCH_DEBUG'] = '1'
+            timeout = float(env.get('BENCH_DEBUG_TIMEOUT', '15'))
+            if not math.isfinite(timeout) or timeout <= 0:
+                raise ValueError('Set BENCH_DEBUG_TIMEOUT to positive seconds.')
+        else:
+            env.pop('BENCH_DEBUG', None)
+        failures = []
+        for role in ('dev', 'rev') if debug else (mode,):
+            entry = pair['benchmark_' + role]
+            label = f'EXP {entry} on {scope}'
+            hint = 'Correct the committed variant and retry the public check.'
             if debug:
-                env['BENCH_DEBUG'] = '1'
-                timeout = float(env.get('BENCH_DEBUG_TIMEOUT', '15'))
-                if not math.isfinite(timeout) or timeout <= 0:
-                    raise ValueError('Set BENCH_DEBUG_TIMEOUT to positive seconds.')
+                label = f'Automatic offline BENCH_DEBUG=1 connectivity check (not scoring): {label}'
+                hint = 'Check the local debug case with the absolute solution path as argv[1].'
+            command = [root / entry, solution, *extra]
+            env['BENCH_DATA'] = bench_data(root, role, entry)
+            script_env = env
+            if role == 'dev':
+                script_env = {k: env[k] for k in ('HOME', 'PATH', 'LANG', 'PYTHONPATH', 'VIRTUAL_ENV',
+                                                  'BENCH_DATA', 'BENCH_DEBUG') if k in env}
+                sandbox = bubblewrap(main, root, scope)
+                if debug:
+                    sandbox.extend(['--unshare-net', '--ro-bind', solution, solution])
+                command = [*sandbox, '--', *command]
+            elif debug:
+                if not (root / entry).is_file() or not os.access(root / entry, os.X_OK):
+                    action = 'Grant execute permission to' if (root / entry).is_file() else 'Restore'
+                    raise ValueError(f'{label}. {action} the mapped ignored Reviewer executable in the project checkout.')
+                command = ['bwrap', '--unshare-net', '--bind', '/', '/', '--', *command]
+            try:
+                result = subprocess.run(command, cwd=root, env=script_env, timeout=timeout, stdout=subprocess.DEVNULL,
+                                        stderr=None if mode == 'rev' else subprocess.DEVNULL)
+            except subprocess.TimeoutExpired:
+                failures.append(f'{label} timed out after {timeout:g}s. {hint}')
+            except OSError as error:
+                raise ValueError(f'{label}: {error}') from None
             else:
-                env.pop('BENCH_DEBUG', None)
-            result = subprocess.run([root / entry, solution, *extra], cwd=root, env=env, timeout=timeout,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL if debug else None)
-    except subprocess.TimeoutExpired:
-        raise ValueError(f'{label} timed out after {timeout:g}s. {hint}') from None
-    except (ValueError, OSError, RuntimeError) as error:
-        if debug and root and isinstance(error, OSError) and str(error.filename) == str(root / entry):
-            action = 'Grant execute permission to' if isinstance(error, PermissionError) else 'Restore'
-            error = f'{error.strerror}. {action} the mapped ignored Reviewer executable in the project checkout.'
-        raise ValueError(f'{label}: {error}') from None
-    if debug and result.returncode:
-        raise ValueError(f'{label} exited {result.returncode} (expected 0). {hint}')
-    return result.returncode
+                if mode == 'rev':
+                    return result.returncode
+                if result.returncode:
+                    failures.append(f'{label} exited {result.returncode} (expected 0). {hint}')
+        if failures:
+            raise ValueError('\n'.join(failures))
+        return 0
 
 
-def check_pairs(repo, commit, issue):
-    """Check every declared pair against the revision awaiting approval or publication."""
+def check_pairs(repo, commit, issue, binding=None):
+    """Check every declared row against the revision awaiting approval or publication."""
     if not installed_exp(repo, issue):
         return
     failures = []
-    for pair in pairs(repo, commit).values():
+    rows = pairs(repo, commit)
+    if binding and binding.get('type') == 'exp':
+        selected = binding['experiment']
+        key = row_key(selected)
+        if key not in rows:
+            raise ValueError(f'Undeclared EXP row {key} in {commit}:{MAP}.')
+        rows[key]['args'] = [binding['scope'], *selected['args'][1:]]
+    for pair in rows.values():
         try:
             run_pair(repo, commit, pair, pair['args'][0])
         except ValueError as error:
@@ -198,73 +242,29 @@ def variant_scope(experiment, name):
 
 def resolve(selected, config):
     selection = config.get('experiment', {})
-    benchmark = selection.get('benchmark', '')
+    scripts = {k: selection.get(k, '') for k in SCRIPTS}
     args = [selection['solution']] if 'solution' in selection else selection.get('args', [])
-    if (not isinstance(benchmark, str) or not isinstance(args, list)
+    if (not all(isinstance(v, str) for v in scripts.values()) or not isinstance(args, list)
             or not all(isinstance(arg, str) and '\0' not in arg for arg in args)):
-        raise ValueError(f'Choose a {MAP} row with benchmark and solution paths.')
+        raise ValueError(f'Choose a {MAP} row with benchmark_rev, benchmark_dev and solution paths.')
     checks = ('pipeline', 'require_pipeline', 'visual_attachment', 'require_visual', 'baseline_score')
     experiment = {k: v for k, v in selected.get('experiment', {}).items() if k in checks}
-    experiment.update(benchmark=benchmark, args=args)
+    experiment.update(scripts, args=args)
     return dict(experiment=experiment, scope=variant_scope(experiment, config.get('name')))
 
 
-def public_checks(config):
+def public_checks(config, worktree):
     repo = main_root()
     needs_python = uses_python(repo, config)
     executable, mode = (python(repo), '--public-python') if needs_python else (sys.executable, '--public')
     launch = shlex.join([executable, '-E', str(Path(__file__).resolve()), mode, config['scope']])
-    return f'From the worktree root run Developer commands with `{launch} COMMAND ...`. Reviewer checks the submitted variant.'
-
-
-def reviewer_dirs(roots):
-    """Mask real directories so symlinks cannot expose the same files elsewhere."""
-    pending = [root for root in roots if root.is_dir()]
-    seen = set()
-    while pending:
-        directory = pending.pop()
-        if directory in seen:
-            continue
-        seen.add(directory)
-        with os.scandir(directory) as entries:
-            for entry in entries:
-                if entry.name == 'rev' and entry.is_dir():
-                    yield Path(entry.path).resolve(strict=True)
-                elif entry.is_symlink():
-                    target = Path(entry.path).resolve()
-                    if 'rev' in target.parts:
-                        yield from (p for p in (target, *target.parents) if p.name == 'rev' and p.is_dir())
-                    elif target.is_dir():
-                        pending.append(target)
-                elif entry.name != '.git' and entry.is_dir():
-                    pending.append(Path(entry.path))
-
-
-def bubblewrap(main, root, scope):
-    """Mask solutions in each checkout, then expose only the selected variant."""
-    solution = root / scope
-    if (not solution.is_relative_to(root / EXP_SOLUTION) or solution == root / EXP_SOLUTION or 'rev' in Path(scope).parts
-            or not solution.is_dir() or solution.resolve() != solution):
-        raise ValueError('Select a real variant directory under solution/.')
-    args = ['bwrap', '--die-with-parent', '--unshare-user', '--unshare-pid', '--cap-drop', 'ALL',
-            '--bind', '/', '/', '--proc', '/proc', '--dev', '/dev']
-    rows = git(main, 'worktree', 'list', '--porcelain', '-z').split('\0')
-    trees = {Path(row.removeprefix('worktree ')) for row in rows if row.startswith('worktree ')} | {root}
-    data = {(tree / DATA).resolve() for tree in trees if (tree / DATA).is_dir()}
-    for path in data:
-        args.extend(['--ro-bind', path, path])
-    for tree in trees:
-        folder = tree / EXP_SOLUTION
-        if folder.is_dir():
-            args.extend(['--tmpfs', folder])
-            if tree == root:
-                args.extend(['--bind', solution, solution])
-            args.extend(['--remount-ro', folder])
-    for path in sorted(set(reviewer_dirs(trees | data)), reverse=True):
-        if not path.is_relative_to(solution) and any(path.is_relative_to(tree / EXP_SOLUTION) for tree in trees):
-            continue
-        args.extend(['--tmpfs', path, '--remount-ro', path])
-    return args
+    pair = config['experiment']
+    entry = pair['benchmark_dev']
+    command = shlex.join(['env', '-u', 'BENCH_DEBUG', 'BENCH_DATA=' + bench_data(worktree, 'dev', entry),
+                          entry, str(worktree / config['scope']), *pair['args'][1:]])
+    return (f'From the worktree root run Developer commands with `{launch} COMMAND ...`. '
+            f'Run the easy public check with `{launch} {command}`. '
+            'candidate_ready repeats it on the committed variant. On failure, fix it and retry the same question.')
 
 
 def public(scope, command, *, require_python):

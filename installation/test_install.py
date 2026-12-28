@@ -80,7 +80,7 @@ class ExperimentInstallationTests(WorkflowFixture):
         self.assertEqual(json.loads(self.git('show', 'HEAD:bench_solution_maps.json')), [])
         self.git('check-ignore', 'benchmark/results/rev/nested/diagram.svg')
         *_, draft = self.start_batch([{}])
-        self.assertEqual(json.loads(draft.read_text())['issues'][0]['experiment'], {'benchmark': '', 'solution': ''})
+        self.assertEqual(json.loads(draft.read_text())['issues'][0]['experiment'], {'benchmark_rev': '', 'benchmark_dev': '', 'solution': ''})
 
     def test_untrack_local_benchmarks_without_changing_their_files(self):
         local = ('data/dev/item', 'data/common/sample', 'data/rev/input', 'data/other', 'scripts/rev/nested/run.py', 'results/rev/output')
@@ -141,7 +141,10 @@ sys.exit(0 if read_score(Path(sys.argv[1])) == Path('benchmark/data/common/score
         for folder in (scope, *others):
             (self.repo / folder).mkdir(parents=True)
             (self.repo / folder / 'score').write_text('pass')
-        (self.repo / MAP).write_text(json.dumps([dict(benchmark=entry, solution=scope)]))
+        public = 'benchmark/scripts/dev/rank.py'
+        (self.repo / public).write_text('#!/bin/sh\nexec python3 benchmark/check.py "$@"\n')
+        (self.repo / public).chmod(0o755)
+        (self.repo / MAP).write_text(json.dumps([dict(benchmark_rev=entry, benchmark_dev=public, solution=scope)]))
         self.git('add', 'benchmark', 'solution', MAP)
         self.git('commit', '-m', 'Shared public fixture')
         tree = self.repo / '.git/featsship/trial'
@@ -211,16 +214,25 @@ Path('benchmark/results/rev/output').write_text('measured')
                 self.assertIn('No such file', self.call(*run, 'cat', root / name, cwd=tree, ok=False).stderr)
         self.git('commit', '-am', 'Fail the public fixture', cwd=tree)
         (tree / 'benchmark/untracked.py').touch()
+        (tree / scope / 'score').write_text('pass')
         code = """import sys
+from pathlib import Path
 from unittest.mock import Mock, patch
+from exp_layout import run_pair
 with patch.dict(sys.modules, sop=Mock()):
     from score import evaluate
 for commit, passed in [('HEAD^', True), ('HEAD', False)]:
     state = dict(base='HEAD^', commit=commit, worktree=sys.argv[1])
-    binding = dict(scope=sys.argv[3], experiment=dict(benchmark=sys.argv[2], args=[sys.argv[3], '--mode', 'a b', '', '--mode', 'c']))
-    assert evaluate(dict(state=state, binding=binding)) is passed
+    pair = dict(benchmark_rev=sys.argv[2], benchmark_dev=sys.argv[4], args=[sys.argv[3], '--mode', 'a b', '', '--mode', 'c'])
+    try:
+        run_pair(Path(sys.argv[1]), state['base'], pair, sys.argv[3], commit=commit, mode='dev')
+    except ValueError as error:
+        assert not passed and 'exited 23' in str(error), error
+    else:
+        assert passed
+    assert evaluate(dict(state=state, binding=dict(scope=sys.argv[3], experiment=pair))) is passed
 """
-        self.call(python, '-c', code, tree, entry, scope, cwd=score)
+        self.call(python, '-c', code, tree, entry, scope, public, cwd=score)
         self.assertEqual((self.repo / result).read_text(), 'measured')
 
     def test_refuse_hidden_conflicts_and_retry_after_repair(self):

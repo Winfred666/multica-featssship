@@ -51,16 +51,21 @@ class ExperimentTests(unittest.TestCase):
         self.addCleanup(identity.stop)
         git(self.repo, 'init', '-b', 'main')
         layout(self.repo, dict(exp_enabled=True), create=True)
-        self.pair = dict(benchmark='benchmark/scripts/rev/check', args=['solution/reference'])
-        entry = self.repo / self.pair['benchmark']
+        self.pair = dict(benchmark_rev='benchmark/scripts/rev/check', benchmark_dev='benchmark/scripts/dev/check',
+                         args=['solution/reference'])
+        entry = self.repo / self.pair['benchmark_rev']
         entry.write_text('#!/bin/sh\ntest "$BENCH_DEBUG" = 1 && test -f "$1/input"\n')
         entry.chmod(0o755)
+        dev = self.repo / self.pair['benchmark_dev']
+        dev.write_text(entry.read_text())
+        dev.chmod(0o755)
         solution = self.repo / self.pair['args'][0]
         solution.mkdir()
         (solution / 'input').write_text('ready')
-        self.manifest = json.dumps([dict(benchmark=self.pair['benchmark'], solution=self.pair['args'][0])])
+        self.manifest = json.dumps([dict(benchmark_rev=self.pair['benchmark_rev'], benchmark_dev=self.pair['benchmark_dev'],
+                                         solution=self.pair['args'][0])])
         (self.repo / MAP).write_text(self.manifest)
-        git(self.repo, 'add', MAP, solution)
+        git(self.repo, 'add', MAP, solution, dev)
         git(self.repo, 'commit', '-m', 'baseline')
         self.base = git(self.repo, 'rev-parse', 'HEAD')
         self.actions = split_controller()
@@ -94,10 +99,16 @@ class ExperimentTests(unittest.TestCase):
     @patch('exp_layout.installed_exp', return_value=True)
     def test_exp_selection_and_report_check_the_pinned_map(self, installed):
         tree, _, context = self.variant('mapping')
+        context['binding'].update(experiment=self.pair, scope=self.pair['args'][0])
         state = context['state']
         manifest = tree / MAP
         manifest.unlink()
-        for data, message in ((None, MAP), ([], 'nonempty list'), ([{}], 'needs exactly benchmark and solution')):
+        row, = json.loads(self.manifest)
+        old = dict(benchmark=row['benchmark_rev'], solution=row['solution'])
+        for data, message in ((None, MAP), ([], 'nonempty list'),
+                              ([old], 'needs exactly benchmark_rev, benchmark_dev and solution'),
+                              ([dict(row, benchmark_dev=row['benchmark_rev'])], 'tracked executable'),
+                              ([dict(row, benchmark_dev='benchmark/scripts/dev/missing')], 'tracked executable')):
             if data is not None:
                 manifest.write_text(json.dumps(data))
             git(tree, 'add', MAP)
@@ -132,7 +143,7 @@ class ExperimentTests(unittest.TestCase):
 
     def retry_variant(self, installed, name):
         item = dict(name=name, module='Sampling', action=name, request='Try a curve.',
-                    experiment=dict(args=['solution/naive/']))
+                    experiment=dict(self.pair, args=['solution/naive/']))
         binding = request_config(dict(issues=[item]), installed, index=0)
         state = dict(developer_issue_id=name, developer_thread='thread', review_thread='review',
                      questionnaire={'que_comment_id': 'question'})

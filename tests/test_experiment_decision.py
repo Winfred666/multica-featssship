@@ -59,12 +59,12 @@ class ExperimentDispatchTests(test_workflow.WorkflowFixture):
         item = dict(name='sample', module='score', action='sample', request='Write an integer.', experiment=paths)
         main, _, name, env, path = self.start_batch([item])
         run = (test_workflow.MULTICA, 'sop', 'run', name)
-        crossed = dict(paths, benchmark=other['benchmark'])
+        crossed = dict(paths, benchmark_dev=other['benchmark_dev'])
         path.write_text(json.dumps({'issues': [dict(item, experiment=crossed)]}))
         for action in [('refresh', '--config-file', path), ('hotpatch',)]:
             result = self.call(*run, *action, env=env, ok=False)
-            self.assertIn('Undeclared EXP pair', json.loads(result.stdout)['error']['message'])
-        reviewer = self.repo / paths['benchmark']
+            self.assertIn('Undeclared EXP row', json.loads(result.stdout)['error']['message'])
+        reviewer = self.repo / paths['benchmark_rev']
         original = reviewer.read_text()
         reviewer.write_text(original + "assert Path(sys.argv[1]).name != 'other'\n")
         path.write_text(json.dumps({'issues': [dict(item, name='other')]}))
@@ -258,16 +258,6 @@ class ExperimentDecisionTests(ExperimentFixture):
         self.prepare()
         self.assertEqual(self.saved()['status'], 'develop')
 
-    def test_candidate_debug_failure_blocks_scoring(self):
-        self.prepare()
-        (self.tree / self.score_path).write_text('bad')
-        self.ws.call('git', 'commit', '-am', 'exp(Ranking): try alpha', cwd=self.tree)
-        failed = self.answer('candidate_ready', 'agent', summary='Bad input.', ok=False)
-        self.assertIn('check score.py on solution/ranking/alpha/ exited 1', failed['error']['message'])
-        self.assertNotIn('commit', self.saved())
-        self.candidate(5)
-        self.assertEqual(self.measurements, [])
-
     def test_shared_runtime_review(self):
         self.prepare()
         db = self.ws.db()
@@ -294,6 +284,12 @@ class ExperimentDecisionTests(ExperimentFixture):
                 self.assertEqual(self.step('measure')['status'], 'review')
             self.assertEqual(self.saved()['failure_count'], count)
             self.step('rework', '--finding', 'Improve the score.')
+        question = self.saved()['questionnaire']
+        (self.tree / self.score_path).write_text('00')
+        self.ws.call('git', 'commit', '-am', 'exp(Ranking): try alpha', cwd=self.tree)
+        self.answer('candidate_ready', 'agent', summary='Zero.', ok=False)
+        self.assertEqual(self.saved()['questionnaire'], question)
+        self.assertEqual(self.saved()['failure_count'], 4)
         self.candidate(3)
         self.setup_fault = True
         self.assertEqual(self.step('measure')['status'], 'review')
@@ -476,12 +472,17 @@ class ExperimentDecisionTests(ExperimentFixture):
         developer = ws.db()['issues'][self.child]['assignee_id']
         denied = self.step('push', actor=dict(self.env, MULTICA_AGENT_ID=developer), ok=False)
         self.assertIn('Reviewer', denied['error']['message'])
-        for score in ('bad', '2', '8'):
+        for score in ('bad', '8'):
             (self.tree / self.score_path).write_text(score)
             ws.call('git', 'commit', '--amend', '-a', '--no-edit', cwd=self.tree)
             self.step('push', ok=score == '8')
-            self.assertEqual(self.saved()['status'], 'integration' if score == '8' else 'amending')
-        self.assertEqual(self.measurements, ['6', '2', '8'])
+            self.assertEqual(self.saved()['status'], 'review' if score == '8' else 'amending')
+        self.assertEqual(self.measurements, ['6'])
+        self.assertEqual(self.step('measure')['status'], 'report')
+        self.assertEqual(self.measurements, ['6', '8'])
+        report = ws.review_report(self.env, SKILL)
+        self.assertEqual(self.step('submit', '--pdf', report)['status'], 'manual_approve')
+        self.answer('approve')
         self.assertEqual(ws.call('git', 'rev-parse', 'main', cwd=ws.remote).stdout.strip(), original)
         self.assertIn('MAIN', self.step('integrate', ok=False)['error']['message'])
         ws.call('git', 'commit', '--allow-empty', '-m', 'newer main')
