@@ -11,7 +11,7 @@ from exp_layout import check_pairs, public_checks, run_pair
 from review_flow import publish_report
 from shipping import COMPLETION_EDGES, approval_options, completion_nodes, require_replay
 from thread import deliver_handoff as artifacts, handoff_on_save, require_member_answer
-from score import evaluate, needs_heal, report, report_context
+from score import attempt_limit, evaluate, needs_heal, report, report_context
 from sop import Branch, Completed, Option, Parameter, State, Workflow
 
 def observed(context):
@@ -118,7 +118,7 @@ def developer(context):
     state, binding = context['state'], context['binding']
     content = mention(binding['developer_id'])
     if state.get('finding'):
-        attempt = f" Attempt {state['failure_count']}" if state.get('failure_count') else ''
+        attempt = f" Attempt {state['failure_count']} of {attempt_limit(context)}" if state.get('failure_count') else ''
         content += f"{attempt} ({state['previous_commit'][:12]}) {state['finding']}"
     return {'id': binding['developer_id'], 'issue_id': state['developer_issue_id'], 'thread': state['developer_thread'],
             'content': content}
@@ -222,15 +222,15 @@ def measure(args, context):
     """```dot
     digraph measure { pinned_commit -> driver -> measurement;
         measurement -> report [label="pass"];
-        measurement -> failure_report [label="miss 5+"];
-        measurement -> develop [label="misses 1-4"]; }
+        measurement -> failure_report [label="miss at or beyond max_attempts"];
+        measurement -> develop [label="miss below max_attempts"]; }
     ```"""
     state = context['state']
     if 'passed' not in state:
         state['passed'] = evaluate(context)
         state['failure_count'] = 0 if state['passed'] else state.get('failure_count', 0) + 1
         context['save_state']()
-    if not state['passed'] and not needs_heal(state):
+    if not state['passed'] and not needs_heal(context):
         return revise(state, 'Target missed. Revise the variant and resubmit.')
     evidence = {key: state[key] for key in ('variant', 'base', 'commit', 'route', 'submission', 'visual',
                                            'passed', 'failure_count')}
@@ -316,7 +316,7 @@ workflow = Workflow(
     State('review', 'Run measure on the pinned amendment. Keep REV inputs, logs and results private.',
           precheck=observed, owner=reviewer),
     Option('measure', 'Score the pinned candidate with benchmark_rev.', measure),
-    Branch('measurement', 'Pass, miss 5+, or return misses 1-4 to Developer?'),
+    Branch('measurement', 'Pass, reach max_attempts, or return to Developer for another attempt?'),
     State('manual_heal', 'Review the attached failure report. Request rework or cancel?',
           precheck=observed, owner=human),
     State('report', 'Audit the passing variant.', precheck=observed, owner=reviewer,

@@ -100,6 +100,8 @@ class ExperimentDispatchTests(test_workflow.WorkflowFixture):
 
 
 class ExperimentFixture(unittest.TestCase):
+    experiment = {}
+
     def setUp(self):
         ws = self.ws = PausableWorkflow()
         self.addCleanup(ws.doCleanups)
@@ -114,7 +116,7 @@ class ExperimentFixture(unittest.TestCase):
         self.paths = ws.experiment_paths(solution='solution/ranking/alpha/')
         self.score_path = self.paths['args'][0] + 'score'
         request = dict(name='alpha', direction='trial', module='Ranking', action='try alpha',
-                       request='Write an integer of at least 5 in score.', manual=False, experiment=self.paths)
+                       request='Write an integer of at least 5 in score.', manual=False, experiment=self.paths | self.experiment)
         main, self.thread, name, self.main_env, path = ws.start_batch([request])
         self.main = main['id']
         ws.call(test_workflow.MULTICA, 'sop', 'run', name, 'refresh', '--config-file', str(path), env=self.main_env)
@@ -186,6 +188,10 @@ sys.exit(int(urlopen(request).read()))
 
     def saved(self):
         return config_ref(self.ws.db()['issues'][self.issue], 'sop.' + SKILL)
+
+    def reviewer_wakes(self):
+        reviewer = self.env['MULTICA_AGENT_ID']
+        return sum(w['agent_id'] == reviewer for w in self.ws.db().get('wakeups', {}).values())
 
     def assert_pair(self, status):
         issues = self.ws.db()['issues']
@@ -286,9 +292,6 @@ class ExperimentDecisionTests(ExperimentFixture):
             denied = self.ws.call('judge', operation, env=worker, ok=False)
             self.assertIn('403', denied.stderr)
 
-        def wakes():
-            return sum(w['agent_id'] == agents[0] for w in self.ws.db().get('wakeups', {}).values())
-
         for count in range(1, 5):
             self.assertEqual(self.candidate(count)['status'], 'develop')
             self.assertEqual(self.saved()['failure_count'], count)
@@ -296,14 +299,14 @@ class ExperimentDecisionTests(ExperimentFixture):
         failed = self.candidate(3, ok=False)
         self.assertEqual(failed['error']['code'], 'benchmark_unscored')
         self.assertEqual(self.saved()['failure_count'], 4)
-        self.assertEqual(wakes(), 0)
+        self.assertEqual(self.reviewer_wakes(), 0)
         self.setup_fault = False
         pin = self.saved()['commit']
         (self.tree / self.score_path).write_text('9')
         self.ws.call('git', 'commit', '-am', 'later work', cwd=self.tree)
         self.answer('candidate_ready', 'agent', summary='Public checks passed.')
         self.assertEqual(self.saved()['status'], 'failure_report')
-        self.assertEqual(wakes(), 1)
+        self.assertEqual(self.reviewer_wakes(), 1)
         evaluation = config_ref(self.ws.db()['issues'][self.issue], 'featssship.experiment_evaluation')
         self.assertEqual((evaluation['failure_count'], evaluation['commit']), (5, pin))
         _, forward = self.submit_report('manual_heal', challenge=True)
@@ -312,7 +315,7 @@ class ExperimentDecisionTests(ExperimentFixture):
         self.assert_pair('in_progress')
 
         self.assertEqual(self.candidate(8)['status'], 'report')
-        self.assertEqual(wakes(), 2)
+        self.assertEqual(self.reviewer_wakes(), 2)
         self.assertEqual(self.saved()['failure_count'], 0)
         self.assertEqual(self.measurements, ['1', '2', '3', '4', '3', '3', '8'])
         self.submit_report('manual_approve', self.published, challenge=True)

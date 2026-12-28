@@ -62,6 +62,8 @@ test "$BENCH_DEBUG" = 1 && test "$#" = 1 &&
 test "$1" = "$PWD/solution/{variant}/{variant}" && test -f "$1/score"
 """, variant, f'solution/{variant}/base/')
         rows = json.loads((self.repo / MAP).read_text())
+        rows[0]['max_attempts'] = 10
+        rows[2]['max_attempts'] = 1
         base = self.call('git', 'rev-parse', 'HEAD').stdout.strip()
         items = [dict(name=v, module='CAD', action=v, request='Try ' + v, experiment=row)
                  for v, row in zip(variants, rows, strict=True)]
@@ -85,8 +87,10 @@ test "$1" = "$PWD/solution/{variant}/{variant}" && test -f "$1/score"
         batch = json.loads(attachment['data'])
         self.assertEqual(batch['dispatch_thread'], thread)
         self.assertEqual([item['experiment'] for item in batch['issues']], rows)
-        self.assertEqual([item['experiment'] for item in batch['resolved']],
-                         [dict(benchmark_rev=row['benchmark_rev'], benchmark_dev=row['benchmark_dev'], args=[row['solution']]) for row in rows])
+        for row, resolved in zip(rows, batch['resolved'], strict=True):
+            expected = row.copy()
+            expected['args'] = [expected.pop('solution')]
+            self.assertEqual(resolved['experiment'], expected)
 
         def children():
             return {r['id']: r for r in self.db()['issues'].values() if r.get('parent_issue_id') == main['id']}

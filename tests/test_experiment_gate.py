@@ -38,3 +38,19 @@ class ExperimentGateTests(ExperimentFixture):
         self.answer('candidate_ready', 'agent', summary='Public checks passed.')
         self.assertEqual(self.saved()['status'], 'report')
         self.assertEqual(self.measurements, ['5'])
+
+
+class ExperimentAttemptTests(ExperimentFixture):
+    experiment = dict(max_attempts=10)
+
+    def test_tenth_miss_wakes_reviewer(self):
+        self.prepare()
+        for count in range(1, 10):
+            self.assertEqual(self.candidate(1 + count % 4)['status'], 'develop')
+            self.assertEqual(self.saved()['failure_count'], count)
+        self.assertEqual(self.reviewer_wakes(), 0)
+        self.candidate(3)
+        self.assertEqual(self.saved()['status'], 'failure_report')
+        self.assertEqual(self.reviewer_wakes(), 1)
+        self.assertIn('Target missed on attempt 10', self.step()['instruction'])
+        self.submit_report('manual_heal')

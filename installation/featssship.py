@@ -149,11 +149,12 @@ def delegation_config(installed, batch, source, main_issue_id, dispatch_thread):
             from exp_layout import SCRIPTS
             item.pop('scope', None)
             resolved.pop('scope')
-            resolved['experiment'] = {key: resolved['experiment'][key] for key in (*SCRIPTS, 'args')}
-            item['questions'] = resolved['questions']
             selection = item.get('experiment', {})
+            fields = (*SCRIPTS, 'max_attempts') if 'max_attempts' in selection else SCRIPTS
+            resolved['experiment'] = {key: resolved['experiment'][key] for key in (*fields, 'args')}
+            item['questions'] = resolved['questions']
             if 'solution' in selection or 'args' not in selection:
-                item['experiment'] = {key: selection.get(key, '') for key in (*SCRIPTS, 'solution')}
+                item['experiment'] = {key: selection.get(key, '') for key in (*fields, 'solution')}
             else:
                 item['experiment'] = resolved['experiment']
         elif 'experiment' in resolved:

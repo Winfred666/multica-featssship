@@ -1,7 +1,7 @@
 """Run MAIN's local driver and guide the Reviewer through audit and reporting."""
 from pathlib import Path
 
-from exp_layout import run_pair
+from exp_layout import DEFAULT_MAX_ATTEMPTS, run_pair
 from review_flow import report_instructions
 
 LOG_RESULT = ('If you received a measured score and can share it, log only that score and, if possible, the OpenList '
@@ -12,8 +12,13 @@ AUDIT = ('Target met. Inspect the pinned commit against the task and review ques
          'Otherwise submit the adoption report this turn for human approval.')
 
 
-def needs_heal(state):
-    return state.get('passed') is False and state.get('failure_count', 0) >= 5
+def attempt_limit(context):
+    return context['binding']['experiment'].get('max_attempts', DEFAULT_MAX_ATTEMPTS)
+
+
+def needs_heal(context):
+    state = context['state']
+    return state.get('passed') is False and state.get('failure_count', 0) >= attempt_limit(context)
 
 
 def submission(context):
@@ -46,20 +51,21 @@ def report_context(context):
     state = context['state']
     if state.get('passed') is True:
         outcome = 'pass'
-    elif needs_heal(state):
+    elif needs_heal(context):
         outcome = 'budget_exhausted'
     else:
-        raise ValueError('Measure a pass or at least five misses before reporting.')
+        raise ValueError(f'Measure a pass or reach the scored miss limit ({attempt_limit(context)}) before reporting.')
     reference = f"EXP {outcome} {state['commit']}"
     return dict(context, state=dict(state, commit=reference))
 
 
 def report(context):
     state = context['state']
-    conclusion = (f"Target missed after {state['failure_count']} attempts. Assess rework or cancellation."
-                  if needs_heal(state) else AUDIT)
+    publication = report_context(context)
+    conclusion = AUDIT if state['passed'] else (
+        f"Target missed on attempt {state['failure_count']}. Assess rework or cancellation.")
     return {'instruction': '\n'.join([
-        *submission(context), LOG_RESULT, conclusion, report_instructions(report_context(context)),
+        *submission(context), LOG_RESULT, conclusion, report_instructions(publication),
         'Compare the measured candidate with the control (baseline) and at least one alternative. '
         'Summarize the attempt history, identify the best pin and distinguish it from the current revision. '
         'Explain the failure diagnosis and tradeoffs. Flag missing evidence and unsupported gains.',

@@ -20,7 +20,9 @@ TRACKED = {Path(EXP_SOLUTION), Path(DEV)}
 FOLDERS = TRACKED | set(map(Path, LOCAL)) | {Path(DATA) / part for part in ('dev', 'common', 'rev')}
 DIRECTORIES = sorted({p for folder in FOLDERS for p in (folder, *folder.parents) if p.parts})
 MAP = 'bench_solution_maps.json'
+DEFAULT_MAX_ATTEMPTS = 5
 EXP_PROMPT = (f'For each EXP issue, copy its chosen {MAP} row (benchmark_rev, benchmark_dev, solution) into experiment. '
+              f'Optional issues[].experiment.max_attempts limits scored misses (positive integer, default {DEFAULT_MAX_ATTEMPTS}). '
               'Rows may differ within one batch. One confirmation covers the batch. '
               'Write the research goal, deliverable and shared disqualifiers in request. '
               'Use the questions list for the exact gate, prohibited shortcuts and authorized panels, controls and budgets. '
@@ -253,6 +255,8 @@ def resolve(selected, config):
     checks = ('pipeline', 'require_pipeline', 'visual_attachment', 'require_visual', 'baseline_score')
     experiment = {k: v for k, v in selected.get('experiment', {}).items() if k in checks}
     experiment.update(scripts, args=args)
+    if 'max_attempts' in selection:
+        experiment['max_attempts'] = selection['max_attempts']
     return dict(experiment=experiment, scope=variant_scope(experiment, config.get('name')))
 
 
