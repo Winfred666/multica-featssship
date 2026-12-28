@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import re
 
+from diff_report import CHANGES_GUIDANCE, parse_changes
 from featssship import check_repo, check_subject, cli, feature_config, git, test
 from integration import (amend, diff_report, feature_link, handoff, merge_approved, push, recovery_detail,
                          submission_url, verdict, wake_recovery)
@@ -148,10 +149,7 @@ def submit(args, context):
     repo, binding, state = shared_repo(context), context['binding'], context['state']
     feature = git(repo, 'rev-parse', 'HEAD')
     check_subject(repo, binding, feature)
-    try:
-        changes = json.loads(args.changes)
-    except json.JSONDecodeError as error:
-        raise ValueError('Supply --changes as a JSON object mapping changed file paths to behavior explanations, not prose.') from error
+    changes = parse_changes(args.changes)
     report = diff_report(repo, binding, changes=changes)
     metadata = context['issue']['metadata']
     if metadata.get('git_remote_branch') == binding['branch']:
@@ -244,9 +242,9 @@ workflow = Workflow(
     *completion_nodes(observed, amend, owner('developer'),
                       'Developer: minimal inline replacements within the delivered feature only; reject another feature. '
                       'Verify, then push for automatic replay/publication preserving newer main commits. No fresh review or approval.'),
-    Option('submit', prompt='Request review. Map the three largest changed paths to behavior summaries in --changes JSON.', action=submit,
+    Option('submit', prompt='Request review. ' + CHANGES_GUIDANCE, action=submit,
            params=(Parameter('--summary', 'Delivered behavior and evidence'),
-                   Parameter('--changes', 'JSON object: changed file paths to behavior explanations'),
+                   Parameter('--changes', CHANGES_GUIDANCE),
                    Parameter('--published-revision', 'Recovery only: verified live and tracked feature revision to lease', required=False),
                    Parameter('--main-subject', 'Meaningful semantic subject for pending main product changes', required=False))),
     Option('approve', 'Verify the submitted Typst Daily Report and approve. Manual requires human approval.', verdict,
@@ -262,8 +260,8 @@ workflow = Workflow(
     Option('use_incoming', prompt='Keep incoming', action=choose_conflict),
     Option('custom_resolution', prompt='Custom resolution', action=choose_conflict,
            params=(Parameter('--steer', 'Resolution instructions for Reviewer'),)),
-    Option('push', prompt='Publish the amendment. Map the three largest changed paths to behavior summaries in --changes JSON.', action=push,
-           params=(Parameter('--changes', 'JSON object: changed file paths to behavior explanations'),)),
+    Option('push', prompt='Publish the amendment. ' + CHANGES_GUIDANCE, action=push,
+           params=(Parameter('--changes', CHANGES_GUIDANCE),)),
     Branch('approval', 'Child has the manual label?'),
     edges=(
         ('develop', 'submit'), ('develop', 'cancel'),

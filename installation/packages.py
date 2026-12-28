@@ -83,7 +83,7 @@ def build(role, destination, *, name=None, settings=None):
     for filename in (*ENGINE_FILES, 'DEBUG.md', 'entry.py', 'commit_report.py', 'installation.json'):
         (destination / filename).unlink(missing_ok=True)
     if role in ('feature', 'split-feature'):
-        for filename in ('shipping.py', 'review_flow.py'):
+        for filename in ('shipping.py', 'review_flow.py', 'diff_report.py'):
             shutil.copyfile(SOURCES['feature'] / filename, destination / filename)
         for old in ('github_issue.py', 'review_html.py', 'review.html'):
             (destination / old).unlink(missing_ok=True)

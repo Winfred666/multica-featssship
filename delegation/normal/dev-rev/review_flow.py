@@ -13,7 +13,7 @@ def project_label(issue):
 
 def report_instructions(context):
     return ('Answer the review questions with public evidence only. Keep private inputs, scoring details and diagnostics local.\n'
-            'Prefer the `typst-daily-report` symbolic SOP skill if available in the knowledge base or on the platform.\n'
+            'If possible, you must use the `typst-daily-report` symbolic SOP skill from the knowledge base or platform.\n'
             'Deliver a publication-ready horizontal report.\n'
             'One-sentence conclusion → Visual evidence → D2 route → Appendix\n'
             f'Use exactly one project named `{project_label(context["issue"])}`.\n'

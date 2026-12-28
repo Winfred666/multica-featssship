@@ -3,6 +3,7 @@ import shlex
 import shutil
 from pathlib import Path
 
+from diff_report import CHANGES_GUIDANCE, diff_table, parse_changes
 from featssship import (DELEGATION_KEY, bind_direction, check_feature_diff, check_main, check_repo, check_subject,
                        clean, cli, comment, config_ref, feature_config, git, index_worktree, link_config, mention, repo_root)
 from adoption import EVALUATION_KEY, amend, finish, locked_issue, pair_status, push, request_integration, reserve
@@ -10,14 +11,21 @@ from exp_layout import check_pairs, public_checks, run_pair
 from review_flow import publish_report
 from shipping import COMPLETION_EDGES, approval_options, completion_nodes, require_replay
 from thread import deliver_handoff as artifacts, handoff_on_save, require_member_answer
-from score import REVIEW_GUIDANCE, evaluate, needs_heal, report, review
+from score import LOG_RESULT, REVIEW_GUIDANCE, evaluate, needs_heal, report, review
 from sop import Branch, Completed, Option, Parameter, State, Workflow
 
 DEVELOPER_REPLY_GUIDANCE = (
     'Edit only the prepared variant folder. Never import from REV. '
     'Leave infrastructure and gitlink recovery to MAIN. Commit on the prepared branch. No Markdown writes. '
-    'Update any linked image in place. Answer candidate_ready with --summary only. MAIN receives your short '
-    'paragraph on the method and public checks verbatim. Omit pipeline source, paths and links. '
+    'Update any linked image in place. Before each reply, if possible, you must use `route-pipeline-method-d2` '
+    'to draw this variant against the baseline pipeline in a new notebook document under work/Project/Solutions/<content>/. '
+    'If possible, maintain the D2 solutions tree without that skill at work/Project/Solutions/<direction>, '
+    'where direction is the module in rev-exp(<direction>). Link the new node to the document and draw an arrow '
+    'from the parent this variant derives from. '
+    'Answer candidate_ready with --summary and --changes, including on rework. '
+    'MAIN receives --summary verbatim. Use one short paragraph on the method and public checks, '
+    'omitting pipeline source, paths and links. '
+    f'{CHANGES_GUIDANCE} '
     'Do not run the Reviewer SoP or hidden evaluation.')
 
 
@@ -111,6 +119,7 @@ def prepare(args, context):
         requirements.append('Link the required visual image to this issue.')
     description = (binding['request'] + '\n\nScope: ' + binding['scope'] + '\n\nVariant: ' + binding['name'] +
                    f'\n\nWork in {folder} on the prepared branch. Commit with `git commit -m {shlex.quote(binding["title"])}`. '
+                   f'For each submission, inspect `git diff --numstat {base} HEAD`. '
                    'No integration or push-to-main.\n\n' + '\n'.join([*requirements, DEVELOPER_REPLY_GUIDANCE]))
     cli('issue', 'update', child_id, '--description-stdin', '--no-start', input=description)
     cli('issue', 'update', child_id, '--status', 'in_progress', '--no-start')
@@ -194,12 +203,14 @@ def submitted(args, context):
     if state.get('previous_commit') and not check_feature_diff(repo, binding, state['previous_commit'], commit):
         raise ValueError('Revise the prepared variant before resubmitting it.')
     check_subject(repo, binding, commit)
+    diff = diff_table(repo, state['base'], commit, parse_changes(args.changes))
     child = cli('issue', 'get', state['developer_issue_id'])
     validate_pipeline(repo, commit, child, settings := binding['experiment'])
     visual = visual_reference(child, settings, args)
     run_pair(repo, state['base'], settings, binding['scope'], commit=commit)
     state.update(commit=commit, route=paragraph(args.summary), visual=visual,
                  variant=binding['name'], submission=f"{review_issue_url(context)}#comment-{question}")
+    comment(context['issue_id'], f"{state['route']}\n\nCandidate `{commit}`\n\n{diff}", context['native_comment_id'])
     state.pop('finding', None)
     return handoff_on_save(context, binding['reviewer_id'], 'Candidate ready: ' + state['variant'] + '.',
                            parent=state['review_thread'])
@@ -221,7 +232,7 @@ def measure(args, context):
         context['save_state']()
     if needs_heal(state):
         pair_status(context, 'in_review')
-        return {'phase': 'manual_heal', 'this_round_reply_guidance': 'End this turn silently.'}
+        return {'phase': 'manual_heal', 'this_round_reply_guidance': LOG_RESULT + ' End this turn silently.'}
     if not state['passed']:
         return {'phase': 'review'}
     evidence = {key: state[key] for key in ('variant', 'base', 'commit', 'route', 'submission', 'visual', 'passed')}
@@ -296,6 +307,7 @@ workflow = Workflow(
     State('develop', DEVELOPER_REPLY_GUIDANCE, precheck=observed, owner=developer),
     Option('candidate_ready', 'Submit the committed candidate and public route.', submitted,
            params=(Parameter('--summary', 'One verbatim method and public checks paragraph'),
+                   Parameter('--changes', CHANGES_GUIDANCE),
                    Parameter('--commit', 'Optional full HEAD assertion', required=False),
                    Parameter('--visual-attachment', 'Disambiguate linked image', required=False))),
     State('review', 'Inspect the pinned variant.', precheck=observed, owner=reviewer,

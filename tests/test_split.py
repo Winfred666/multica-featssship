@@ -88,7 +88,7 @@ class ExperimentTests(unittest.TestCase):
                        state=state, binding=binding, issue_id='review-' + name, issue={'metadata': {}}, save_state=Mock())
         self.actions['cli'].return_value = dict(id=name, metadata={})
         args = SimpleNamespace(summary=f'{name} uses **sampling**.  Public checks passed.', commit=None,
-                               visual_attachment=None)
+                               visual_attachment=None, changes='{"source": "Updates the candidate."}')
         return tree, args, context
 
     @patch('exp_layout.installed_exp', return_value=True)
@@ -152,7 +152,9 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual((tree / 'solution/naive/README.md').read_text(), 'Guide')
         git(tree, 'add', 'solution')
         git(tree, 'commit', '-m', binding['title'])
-        args = SimpleNamespace(summary='Curve.', commit=None, visual_attachment=None)
+        args = SimpleNamespace(summary='Curve.', commit=None, visual_attachment=None,
+                               changes=json.dumps({str(path.relative_to(tree)): 'Replaces the curve.'
+                                                   for path in (folder / 'score', folder / 'old')}))
         with self.assertRaisesRegex(ValueError, 'actual changes'):
             self.actions['submitted'](args, context)
         (folder / 'score').write_text('8')
@@ -202,6 +204,25 @@ class ExperimentTests(unittest.TestCase):
         self.assertNotIn('pipeline', state)
         self.assertIsNone(state['visual'])
 
+    def test_handoff_requires_explanations_and_reports_the_full_candidate(self):
+        tree, args, context = self.variant('ranking')
+        for lines in range(1, 5):
+            (tree / str(lines)).write_text('line\n' * lines)
+        git(tree, 'add', '.')
+        git(tree, 'commit', '-m', context['binding']['title'])
+        for args.changes in ('prose', '{"4": "Only one file"}'):
+            with self.assertRaisesRegex(ValueError, '--changes'):
+                self.actions['submitted'](args, context)
+        self.actions['comment'].assert_not_called()
+        self.assertNotIn('commit', context['state'])
+        args.changes = json.dumps({'4': 'Input | output', '3': 'Transform', '2': 'Validate'})
+        self.actions['submitted'](args, context)
+        issue, report, parent = self.actions['comment'].call_args.args
+        self.assertEqual((issue, parent), (context['issue_id'], context['native_comment_id']))
+        self.assertIn('+10 / -0 lines across 4 files', report)
+        self.assertEqual(report.splitlines()[-3:], [r'| `4` | +4 / -0 | Input \| output |',
+                                                   '| `3` | +3 / -0 | Transform |', '| `2` | +2 / -0 | Validate |'])
+
     def test_candidate_checks_markdown_from_the_prepared_base(self):
         tree, args, context = self.variant('guide')
         (tree / 'notes.MARKDOWN').write_text('details\n')
@@ -216,6 +237,7 @@ class ExperimentTests(unittest.TestCase):
 
     def test_project_requirements_and_metadata(self):
         tree, args, context = self.variant('beta', require_pipeline=True, require_visual=True)
+        args.changes = '{"design.txt": "Records the design."}'
         (tree / 'design.txt').write_text('input -> output')
         git(tree, 'add', '.')
         git(tree, 'commit', '-m', context['binding']['title'])
@@ -281,12 +303,14 @@ class ExperimentTests(unittest.TestCase):
                 metadata = context['issue']['metadata']
                 actions['cli'].return_value['attachments'] = [
                     dict(id=name, issue_id=name, content_type='image/png', markdown_url='/' + name)]
+                args.changes = '{"flow.txt": "Connects source to output."}'
                 (tree / 'flow.txt').write_text('source -> output\n' * 1024)
                 git(tree, 'add', '.')
                 git(tree, 'commit', '-m', context['binding']['title'])
                 head = git(tree, 'rev-parse', 'HEAD')
                 actions['submitted'](args, context)
                 prompt = actions['review'](context)['instruction']
+                self.assertNotIn('OpenList', prompt)
                 self.assertIn(head, prompt)
                 self.assertIn(context['state']['submission'], prompt)
                 self.upload.return_value = dict(id='report-' + name, issue_id=context['issue_id'], artifact_revision=1, filename='review.pdf',
@@ -302,6 +326,7 @@ class ExperimentTests(unittest.TestCase):
                 evidence = json.loads(metadata[actions['EVALUATION_KEY']])
                 self.assertEqual((evidence['variant'], evidence['commit'], evidence['baseline_score']), (name, head, 4))
                 instruction = actions['report'](context)['instruction']
+                self.assertIn('OpenList', instruction)
                 self.assertIn('Baseline 4', instruction)
                 self.assertIn(context['binding']['questions'][0], instruction)
                 actions['submit'](SimpleNamespace(pdf='report.pdf'), context)
@@ -318,6 +343,6 @@ class ExperimentTests(unittest.TestCase):
                 actions['submit'](SimpleNamespace(pdf='report.pdf'), context)
             self.assertEqual(actions['evaluate'].call_count, 2)
         self.assertEqual(self.upload.call_count, 2)
-        actions['comment'].assert_not_called()
+        self.assertEqual(actions['comment'].call_count, 2)
         self.assertEqual(git(self.repo, 'rev-parse', 'main'), self.base)
         self.assertFalse(any(call.args[1] in ('merge', 'push', 'rebase') for call in actions['git'].call_args_list))

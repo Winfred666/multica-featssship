@@ -331,9 +331,11 @@ class DelegationTests(WorkflowFixture):
                                'content': 'Candidate ready', 'revision': 1})
         self.db_path.write_text(json.dumps(db))
         env.update(MULTICA_COMMENT_ID=answer)
+        changes = json.dumps({'solution/clip-curves/score': 'Adjusts the score.',
+                              'solution/clip-curves/pipeline.txt': 'Connects source to output.'})
         def candidate(commit):
             return self.call(MULTICA, 'sop', 'run', skill, 'candidate_ready', '--issue', review['id'],
-                             '--commit', commit, '--summary', 'Variant', '--visual-attachment', image, env=env, ok=False)
+                             '--commit', commit, '--summary', 'Variant', '--changes', changes, '--visual-attachment', image, env=env, ok=False)
         self.assertIn('working-tree', json.loads(candidate(state['base']).stdout)['error']['message'])
         (folder / 'score').write_text('8')
         (folder / 'pipeline.txt').write_text('source -> output\n' * 1024)
@@ -357,7 +359,8 @@ class DelegationTests(WorkflowFixture):
         db['issues'][developer['id']]['attachments'] = [dict(db['attachments'][image], issue_id=developer['id'])]
         self.db_path.write_text(json.dumps(db))
         route = 'Connected source to output. Public checks passed.'
-        self.call(MULTICA, 'sop', 'run', skill, 'candidate_ready', '--issue', review['id'], '--summary', route, env=env)
+        self.call(MULTICA, 'sop', 'run', skill, 'candidate_ready', '--issue', review['id'], '--summary', route,
+                  '--changes', changes, env=env)
         state = self.assert_wakeup_after_save(review, skill, review_thread, 'review')
         self.assertEqual(state['submission'], f"https://app.fixture.invalid/fixture/issues/{review['id']}#comment-{question}")
         self.assertIn(state['submission'], state['output']['instruction'])

@@ -7,6 +7,8 @@ from review_flow import report_instructions
 RESCUE = ('If a valid-format solution halts abnormally, rescue the review pipeline and run measure on the same '
           'commit without weakening the rules, changing data or editing the solution.')
 
+LOG_RESULT = ('If you received a measured score and can share it, log only that score and, if possible, the OpenList '
+              'URI for the result folder on the variant node in work/Project/Solutions/<module>. Keep private results local.')
 REWORK_GUIDANCE = 'Use rework --finding with a public reason for an invalid format or a measured target miss.'
 REVIEW_GUIDANCE = (
     'outer_decide already authorized scoring. Inspect the pinned solution without editing it. Run measure. '
@@ -32,7 +34,7 @@ def review(context):
     state = context['state']
     details = submission(context)
     if state.get('passed') is False and not needs_heal(state):
-        details.append('Target missed. ' + REWORK_GUIDANCE)
+        details.extend((LOG_RESULT, 'Target missed. ' + REWORK_GUIDANCE))
     else:
         if 'passed' in state and state['passed'] is None:
             details.append('Unscored.')
@@ -51,7 +53,7 @@ def evaluate(context):
 
 
 def report(context):
-    return {'instruction': '\n'.join([*submission(context), report_instructions(context),
+    return {'instruction': '\n'.join([*submission(context), LOG_RESULT, report_instructions(context),
                                      'Compare at least two candidate proposals and report whether the evidence shows '
                                      'the adopted solution is better than the alternatives. '
                                      'Compare measurements with the baseline when available, explain tradeoffs, '

@@ -197,6 +197,8 @@ sys.exit(int(urlopen(request).read()))
         self.assertEqual(bool(self.ws.call('git', 'branch', '--list', 'feat/trial/alpha').stdout), not released)
 
     def answer(self, event, author='member', ok=True, **inputs):
+        if event == 'candidate_ready':
+            inputs.setdefault('changes', json.dumps({self.score_path: 'Sets the score.', 'message.txt': 'Updates the message.'}))
         command, actor = self.ws.batch_callback(SKILL, self.env, event, author, **inputs)
         post = self.transport.do_POST
 
@@ -359,11 +361,17 @@ class ExperimentDecisionTests(ExperimentFixture):
         self.assertIn('mention://agent/' + db['issues'][self.child]['assignee_id'], forward['content'])
         self.assertIn(finding, forward['content'])
         self.assertIn('#comment-' + card['id'], forward['content'])
+        self.assertIn('route-pipeline-method-d2', forward['content'])
         self.step()
         self.assertEqual(ws.db()['comments'], db['comments'])
         unchanged = self.answer('candidate_ready', 'agent', summary='Public checks passed.', ok=False)
         self.assertIn('Revise', unchanged['error']['message'])
         second = self.report(7, previous=self.published)
+        reports = [row['content'] for row in ws.db()['comments'] if '| File | Added / deleted | Change |' in row['content']]
+        self.assertEqual(len(reports), 2)
+        for state, report in zip((first, second), reports):
+            self.assertIn(state['commit'], report)
+            self.assertIn(f'| `{self.score_path}` | +1 / -1 | Sets the score. |', report)
         self.answer('approve', question=first['questionnaire']['que_comment_id'], ok=False)
         self.answer('approve')
         self.assert_pair('in_review')

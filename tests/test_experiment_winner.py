@@ -30,7 +30,8 @@ class ExperimentWinnerTests(ExperimentFixture):
             (tree / score_path).write_text(str(score))
             ws.call('git', 'add', score_path, cwd=tree)
             ws.call('git', 'commit', '-m', subject, cwd=tree)
-            command, reply = ws.batch_callback(SKILL, actor, 'candidate_ready', 'agent', summary='Public checks passed.')
+            command, reply = ws.batch_callback(SKILL, actor, 'candidate_ready', 'agent', summary='Public checks passed.',
+                                               changes=json.dumps({score_path: 'Sets the variant score.'}))
             self.step(*command[4:], actor=reply)
             if self.step('measure', actor=actor)['status'] == 'review':
                 self.step('rework', '--finding', 'Improve the score.', actor=actor)

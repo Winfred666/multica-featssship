@@ -173,7 +173,8 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(score.read_text(), '8')
         ws.git(tree, 'add', score)
         ws.git(tree, 'commit', '-m', db['issues'][state['developer_issue_id']]['title'].removeprefix('dev-'))
-        command, reply = ws.batch_callback(skill, actor, 'candidate_ready', 'agent')
+        command, reply = ws.batch_callback(skill, actor, 'candidate_ready', 'agent', summary='Updated score.',
+                                           changes=json.dumps({'solution/score/score': 'Sets the score.'}))
         ws.call(*command, env=reply)
         (ws.repo / paths['benchmark']).unlink()
         missing = ws.call(*exp_run, 'measure', env=actor, ok=False)

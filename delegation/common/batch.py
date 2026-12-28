@@ -23,6 +23,8 @@ DRAFT_PROMPT = ('Read <file path>. Edit only issues offline. Use refresh --confi
                 f'{EXP_PROMPT} '
                 'Supply exact shared module and variant action for exp(<module>): <action>. Live rev-exp titles group variants '
                 'across MAIN batches and directions. One winner per module. '
+                'If possible, consult the D2 solutions tree at work/Project/Solutions/<module> before proposing '
+                'a variant. Identify its parent and reuse lessons from earlier attempts, including cancelled ones. '
                 'Route only explicitly requested documentation to DEV direction "<docs direction>". Split mixed requests into separate '
                 'code and docs issues. No other direction may write Markdown. Keep READMEs brief and link to detailed docs.')
 OUTER_PROMPT = ('Members, external agents and other authorized respondents can confirm this batch here or request changes. '
