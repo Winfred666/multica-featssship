@@ -28,7 +28,7 @@ EXP_PROMPT = (f'For each EXP issue, copy its chosen {MAP} row (benchmark_rev, be
               'Use the questions list for the exact gate, prohibited shortcuts and authorized panels, controls and budgets. '
               'Keep Reviewer scoring instructions out of request. Leave standard workflow guidance to the templates. '
               'Dispatch derives each variant path from its name and checks both scripts offline with BENCH_DEBUG=1. Developer starts first. '
-              'After benchmark_dev passes, the callback runs benchmark_rev privately. Reviewer starts on pass or exhausted attempts. Only a human can approve EXP integration.')
+              'After DEV passes, the private REV callback wakes Reviewer on pass, exhaustion or error. Only a human can approve EXP integration.')
 SUBJECT = 'chore: initialize EXP layout'
 
 
@@ -203,8 +203,8 @@ def run_pair(worktree, base, pair, scope, *, commit=None, mode='debug'):
                     raise ValueError(f'{label}. {action} the mapped ignored Reviewer executable in the project checkout.')
                 command = ['bwrap', '--unshare-net', '--bind', '/', '/', '--', *command]
             try:
-                result = subprocess.run(command, cwd=root, env=script_env, timeout=timeout, stdout=subprocess.DEVNULL,
-                                        stderr=None if mode == 'rev' else subprocess.DEVNULL)
+                result = subprocess.run(command, cwd=root, env=script_env, timeout=timeout,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except subprocess.TimeoutExpired:
                 failures.append(f'{label} timed out after {timeout:g}s. {hint}')
             except OSError as error:

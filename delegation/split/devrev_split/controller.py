@@ -10,9 +10,10 @@ from adoption import EVALUATION_KEY, amend, finish, locked_issue, pair_status, p
 from exp_layout import check_pairs, public_checks, run_pair
 from review_flow import publish_report
 from shipping import COMPLETION_EDGES, approval_options, completion_nodes, require_replay
-from thread import deliver_handoff as artifacts, handoff_on_save, require_member_answer
-from score import attempt_limit, evaluate, needs_heal, report, report_context
+from thread import deliver_handoff as artifacts, require_member_answer
+from score import SUBMISSION, attempt_limit, evaluate, needs_heal, report, report_context, to_reviewer
 from sop import Branch, Completed, Option, Parameter, State, Workflow
+
 
 def observed(context):
     """The questionnaire author must also own its callback until the card closes."""
@@ -105,7 +106,7 @@ def prepare(args, context):
                    f'\n\nWorkspace: `{worktree}` · Scope: {binding["scope"]}\n\n'
                    f'Commit with `git commit -m {shlex.quote(binding["title"])}`. '
                    f'For each submission, inspect `git diff --numstat {base} HEAD`. '
-                   'Answer the linked candidate_ready questionnaire. No integration or push-to-main.\n\n' + public_checks(binding, worktree))
+                   f'{SUBMISSION} No integration or push-to-main.\n\n' + public_checks(binding, worktree))
     cli('issue', 'update', child_id, '--description-stdin', '--no-start', input=description)
     pair_status(context, 'in_progress')
     return {'this_round_reply_guidance': 'End this turn silently.'}
@@ -218,14 +219,18 @@ def revise(state, finding):
 def measure(args, context):
     """```dot
     digraph measure { pinned_commit -> driver -> measurement;
+        measurement -> repair [label="setup failure or no score"];
         measurement -> report [label="pass"];
         measurement -> failure_report [label="miss at or beyond max_attempts"];
         measurement -> develop [label="miss below max_attempts"]; }
     ```"""
     state = context['state']
     if 'passed' not in state:
-        state['passed'] = evaluate(context)
-        state['failure_count'] = 0 if state['passed'] else state.get('failure_count', 0) + 1
+        passed = evaluate(context)
+        if passed is None:
+            return to_reviewer(context, 'repair', 'Diagnose and repair the private benchmark')
+        state['passed'] = passed
+        state['failure_count'] = 0 if passed else state.get('failure_count', 0) + 1
         context['save_state']()
     if not state['passed'] and not needs_heal(context):
         return revise(state, 'Target missed. Revise the variant and resubmit.')
@@ -236,14 +241,9 @@ def measure(args, context):
     if baseline is not None:
         state['baseline_score'] = evidence['baseline_score'] = baseline
     link_config(context['issue_id'], evidence, EVALUATION_KEY)
-    result = {'phase': 'report' if state['passed'] else 'failure_report'}
-    if context['phase'] == 'develop':
-        message = 'Audit the passing candidate' if state['passed'] else 'Submit a failure report'
-        command = shlex.join(['multica', 'sop', 'run', context['skill']])
-        result.update(handoff_on_save(context, context['binding']['reviewer_id'],
-                                      f"{message} for {state['variant']}.", parent=state['review_thread'],
-                                      resume=f"Run `cd {shlex.quote(state['workdir'])} && {command}`."))
-    return result
+    if state['passed']:
+        return to_reviewer(context, 'report', 'Audit the passing candidate')
+    return to_reviewer(context, 'failure_report', 'Submit a failure report')
 
 
 def submit(args, context):
@@ -303,7 +303,7 @@ workflow = Workflow(
     State('ready', 'MAIN: prepare the Developer questionnaire from the pinned base.', initial=True, precheck=observed,
           owner=lambda context: {'id': context['binding']['delegator_id'], 'name': 'MAIN'}),
     Option('prepare', 'Address development to Developer.', prepare),
-    State('develop', 'Submit the committed candidate after passing the DEV gate.', precheck=observed, owner=developer),
+    State('develop', SUBMISSION, precheck=observed, owner=developer),
     Option('candidate_ready', 'Pass benchmark_dev on the commit and submit the public route.', submitted,
            params=(Parameter('--summary', 'One verbatim method and public checks paragraph'),
                    Parameter('--changes', CHANGES_GUIDANCE),
@@ -311,8 +311,10 @@ workflow = Workflow(
                    Parameter('--visual-attachment', 'Disambiguate linked image', required=False))),
     State('review', 'Run measure on the pinned amendment. Keep REV inputs, logs and results private.',
           precheck=observed, owner=reviewer),
+    State('repair', 'REV returned no score. Diagnose and repair the benchmark privately. Keep the rules, data and '
+          'solution unchanged. Only after repair, run measure on the pinned commit.', precheck=observed, owner=reviewer),
     Option('measure', 'Score the pinned candidate with benchmark_rev.', measure),
-    Branch('measurement', 'Pass, reach max_attempts, or return to Developer for another attempt?'),
+    Branch('measurement', 'Pass, exhausted attempts, retry candidate, or repair benchmark?'),
     State('manual_heal', 'Review the attached failure report. Request rework or cancel?',
           precheck=observed, owner=human),
     State('report', 'Audit the passing variant.', precheck=observed, owner=reviewer,
@@ -332,7 +334,8 @@ workflow = Workflow(
     Option('push', 'Check the committed amendment with benchmark_dev before measurement.', push),
     edges=(('ready', 'prepare'), ('prepare', 'develop'),
            ('develop', 'candidate_ready'), ('candidate_ready', 'measure'),
-           ('review', 'measure'), ('measure', 'measurement'), ('measurement', 'develop'),
+           ('review', 'measure'), ('repair', 'measure'), ('measure', 'measurement'),
+           ('measurement', 'repair'), ('measurement', 'develop'),
            ('measurement', 'report'), ('report', 'rework'),
            ('measurement', 'failure_report'), ('failure_report', 'submit'),
            ('report', 'submit'), ('submit', 'manual_approve'), ('submit', 'manual_heal'),

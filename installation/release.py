@@ -36,7 +36,7 @@ PATHS = {
         'ready prepare develop candidate_ready measure measurement report submit manual_approve approve integration integrate merge_result done',
         'merge_result manual_approve', 'done amend amending push review measure',
         'measurement failure_report submit manual_heal rework', 'manual_heal cancel',
-        'measurement develop', 'report rework develop',
+        'measurement develop', 'measurement repair measure', 'report rework develop',
         'manual_approve rework', 'manual_approve cancel FINISHED',
     ),
 }

@@ -1,9 +1,13 @@
-"""Run MAIN's local driver and guide the Reviewer through audit and reporting."""
+"""Run the private driver and guide experiment handoffs and reporting."""
+import shlex
 from pathlib import Path
 
 from exp_layout import DEFAULT_MAX_ATTEMPTS, run_pair
 from review_flow import report_instructions
+from thread import handoff_on_save
 
+SUBMISSION = ('After benchmark_dev passes, answer the linked candidate_ready question directly. '
+              'Do not mention Reviewer or wait for clearance.')
 LOG_RESULT = ('If you received a measured score and can share it, log only that score and, if possible, the OpenList '
               'URI for the result folder on the variant node in work/Project/Solutions/<module>. Keep private results local.')
 AUDIT = ('Target met. Inspect the pinned commit against the task and review questions without editing it. '
@@ -34,16 +38,23 @@ def submission(context):
 
 def evaluate(context):
     state, binding = context['state'], context['binding']
-    retry = 'Retry the same question' if context['phase'] == 'develop' else 'Retry measure'
-    hint = retry + ' on the pinned commit after repair. Keep the rules, data and solution unchanged.'
     try:
         code = run_pair(Path(state['worktree']), state['base'], binding['experiment'], binding['scope'],
                         commit=state['commit'], mode='rev')
-    except ValueError:
-        raise context['error']('benchmark_setup', 'Cannot submit to the private benchmark.', hint) from None
-    if code not in (0, 10):
-        raise context['error']('benchmark_unscored', 'The private benchmark did not return a score.', hint)
-    return code == 0
+    except (ValueError, OSError):
+        return None
+    return {0: True, 10: False}.get(code)
+
+
+def to_reviewer(context, phase, message):
+    result = {'phase': phase}
+    if context['phase'] == 'develop':
+        state = context['state']
+        command = shlex.join(['multica', 'sop', 'run', context['skill']])
+        result.update(handoff_on_save(context, context['binding']['reviewer_id'],
+                                      f"{message} for {state['variant']}.", parent=state['review_thread'],
+                                      resume=f"Run `cd {shlex.quote(state['workdir'])} && {command}`."))
+    return result
 
 
 def report_context(context):

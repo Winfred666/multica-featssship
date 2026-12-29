@@ -37,7 +37,8 @@ def start_experiment(child, request, repo, command):
     thread = next((row for row in roots if row['content'] == message), None) or comment(child['id'], message)
     scope = variant_scope(request['experiment'], request['name'])
     description = (reviewer_brief(request) + f'\n\nWorkspace: `{repo}` · Scope: {scope}\n\n'
-                   'Audit a passing candidate or report exhausted attempts after handoff. No integration or push-to-main.')
+                   'After handoff, audit a pass, report exhausted attempts or repair the private benchmark. '
+                   'No integration or push-to-main.')
     cli('issue', 'update', child['id'], '--description-stdin', '--no-start', input=description)
     run(*command, '--thread', thread['id'], cwd=repo)
 

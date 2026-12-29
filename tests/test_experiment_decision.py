@@ -135,7 +135,9 @@ class ExperimentFixture(unittest.TestCase):
                         MULTICA_COMMENT_ID='')
         self.assertEqual(self.saved()['status'], 'develop')
         self.assertEqual(self.saved()['workdir'], str(ws.repo))
-        self.assertEqual(self.reviewer_wakes(), 0)
+        self.developer = db['issues'][self.saved()['developer_issue_id']]['assignee_id']
+        self.reviewer = self.env['MULTICA_AGENT_ID']
+        self.assertEqual(self.wake_targets(), [self.developer])
 
     def prepare(self):
         ws = self.ws
@@ -149,7 +151,7 @@ class ExperimentFixture(unittest.TestCase):
         ws.db_path.write_text(json.dumps(db))
 
         self.measurements = []
-        self.setup_fault = False
+        self.api_timeout = False
         self.env['FIXTURE_TICKET'] = str(uuid.uuid4())
         self.env['BENCH_DEBUG'] = '1'
         client = ws.base / 'bin/judge'
@@ -165,6 +167,7 @@ if len(sys.argv) == 3:
 request = Request(os.environ['MULTICA_SERVER_URL'] + '/judge/' + sys.argv[1], data,
                   {'Authorization': os.environ['FIXTURE_TICKET']})
 print('unpublished client output')
+print('unpublished client diagnostics', file=sys.stderr)
 sys.exit(int(urlopen(request).read()))
 """)
         client.chmod(0o755)
@@ -179,16 +182,17 @@ sys.exit(int(urlopen(request).read()))
                 return request.send_error(404)
             value = request.rfile.read(int(request.headers['Content-Length'])).decode()
             self.measurements.append(value)
-            if self.setup_fault or not value.isdecimal():
+            if not value.isdecimal():
                 return request.send_error(422)
             request.send_response(200)
             request.end_headers()
-            request.wfile.write(b'0' if int(value) >= 5 else b'10')
+            request.wfile.write(b'124' if self.api_timeout else b'0' if int(value) >= 5 else b'10')
 
         self.transport.do_POST = benchmark
 
     def step(self, *args, actor=None, ok=True):
         result = self.ws.call(test_workflow.MULTICA, 'sop', 'run', SKILL, *args, env=actor or self.env, ok=ok)
+        self.assertNotIn('unpublished client', result.stdout + result.stderr)
         if not ok:
             self.assertNotEqual(result.returncode, 0, result.stdout)
         return json.loads(result.stdout)
@@ -196,14 +200,13 @@ sys.exit(int(urlopen(request).read()))
     def saved(self):
         return config_ref(self.ws.db()['issues'][self.issue], 'sop.' + SKILL)
 
-    def reviewer_wakes(self):
-        reviewer = self.env['MULTICA_AGENT_ID']
+    def wake_targets(self):
         db = self.ws.db()
         self.assertFalse(any(call[:4] == ['issue', 'status', self.issue, 'todo'] for call in db['calls']))
         self.assertTrue(all('--no-start' in call for call in db['calls'] if call[0] == 'issue' and
                             call[1] in ('assign', 'update') and call[2] == self.issue))
-        return (sum(w['agent_id'] == reviewer for w in db.get('wakeups', {}).values()) +
-                sum('mention://agent/' + reviewer in row['content'] for row in db['comments']))
+        return ([agent for row in db['comments'] for agent in db['agents'] if 'mention://agent/' + agent in row['content']] +
+                [wake['agent_id'] for wake in db.get('wakeups', {}).values()])
 
     def assert_pair(self, status):
         issues = self.ws.db()['issues']
@@ -298,18 +301,19 @@ class ExperimentDecisionTests(ExperimentFixture):
         for count in range(1, 5):
             self.assertEqual(self.candidate(count)['status'], 'develop')
             self.assertEqual(self.saved()['failure_count'], count)
-        self.setup_fault = True
-        failed = self.candidate(3, ok=False)
-        self.assertEqual(failed['error']['code'], 'benchmark_unscored')
+        self.assertEqual(self.wake_targets(), [self.developer] * 5)
+        self.api_timeout = True
+        self.assertEqual(self.candidate(3)['status'], 'repair')
         self.assertEqual(self.saved()['failure_count'], 4)
-        self.assertEqual(self.reviewer_wakes(), 0)
-        self.setup_fault = False
+        self.assertEqual(self.wake_targets(), [self.developer] * 5 + [self.reviewer])
+        self.api_timeout = False
         pin = self.saved()['commit']
         (self.tree / self.score_path).write_text('9')
         self.ws.call('git', 'commit', '-am', 'later work', cwd=self.tree)
-        self.answer('candidate_ready', 'agent', summary='Public checks passed.')
-        self.assertEqual(self.saved()['status'], 'failure_report')
-        self.assertEqual(self.reviewer_wakes(), 1)
+        self.assertEqual(self.step()['status'], 'repair')
+        self.assertEqual(self.measurements, ['1', '2', '3', '4', '3'])
+        self.assertEqual(self.step('measure')['status'], 'failure_report')
+        self.assertEqual(self.wake_targets(), [self.developer] * 5 + [self.reviewer])
         evaluation = config_ref(self.ws.db()['issues'][self.issue], 'featssship.experiment_evaluation')
         self.assertEqual((evaluation['failure_count'], evaluation['commit']), (5, pin))
         _, forward = self.submit_report('manual_heal', challenge=True)
@@ -318,11 +322,11 @@ class ExperimentDecisionTests(ExperimentFixture):
         self.assert_pair('in_progress')
 
         self.assertEqual(self.candidate(8)['status'], 'report')
-        self.assertEqual(self.reviewer_wakes(), 2)
+        self.assertCountEqual(self.wake_targets(), [self.developer] * 6 + [self.reviewer] * 2)
         self.assertEqual(self.saved()['failure_count'], 0)
         self.assertEqual(self.measurements, ['1', '2', '3', '4', '3', '3', '8'])
         self.submit_report('manual_approve', self.published, challenge=True)
-        self.assertNotIn('unpublished client output', json.dumps(self.ws.db()))
+        self.assertNotIn('unpublished client', json.dumps(self.ws.db()))
 
     def test_cancel(self):
         self.prepare()
