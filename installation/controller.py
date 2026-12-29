@@ -22,7 +22,7 @@ PROMPT = ('Revise the shared featssship-config.json attachment with publish --pa
           'and solution (baseline or adapter directory under solution/). '
           'Both take the same absolute variant directory as argv[1] and identical remaining arguments. '
           'BENCH_DEBUG=1 runs one offline case through the real connection without APIs, training, private inputs or scoring. '
-          'Exit 0 within BENCH_DEBUG_TIMEOUT seconds (default 15). Normally benchmark_dev runs an easy public check '
+          'Exit 0 within BENCH_DEBUG_TIMEOUT seconds (default 30). Normally benchmark_dev runs an easy public check '
           'and must exit 0 before the private benchmark_rev check (0 pass, 10 miss). '
           'Keep data, all of benchmark/scripts/ and Reviewer results local to MAIN. Run DEV inside Bubblewrap. '
           'Optional verify_command reads settings as JSON on stdin and must pass before local hooks are installed. '

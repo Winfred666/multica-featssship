@@ -160,7 +160,7 @@ def run_pair(worktree, base, pair, scope, *, commit=None, mode='debug'):
         timeout = None
         if debug:
             env['BENCH_DEBUG'] = '1'
-            timeout = float(env.get('BENCH_DEBUG_TIMEOUT', '15'))
+            timeout = float(env.get('BENCH_DEBUG_TIMEOUT', '30'))
             if not math.isfinite(timeout) or timeout <= 0:
                 raise ValueError('Set BENCH_DEBUG_TIMEOUT to positive seconds.')
         else:
