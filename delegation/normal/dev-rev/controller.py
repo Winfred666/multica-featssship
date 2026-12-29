@@ -15,7 +15,9 @@ from thread import deliver_handoff, handoff_on_save, post, reply_parent, require
 from sop import Branch, Completed, Option, Parameter, State, Workflow
 
 REVIEW_PROMPT = (
-    'Reviewer: inspect the submitted diff in this issue\'s shared folder and branch without source edits or tests. '
+    'Reviewer: inspect the diff and independently test the submitted revision in this issue\'s shared folder and branch. '
+    'Keep the submitted source unchanged. You may run any relevant tests without a sandbox, '
+    'including project Reviewer scripts and live UI or Playwright checks where applicable. '
     'The SoP checks both scripts in every EXP row with BENCH_DEBUG=1 before approval and after a wait or replay. '
     'Approve or return corrections.'
     ' Compare at least two candidate proposals and report whether the evidence shows '
