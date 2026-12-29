@@ -249,14 +249,15 @@ assert sys.argv[2:] == ['--mode', 'a b', '', '--mode', 'c']
         rows = [dict(benchmark_rev='benchmark/scripts/rev/check', benchmark_dev=public, solution='solution/' + name)
                 for name in ('one', 'two')]
         dev = self.repo / public
-        dev.write_text('#!/bin/sh\ntest "$BENCH_DEBUG" = 1 && grep -qx ready "$1/input" || exit 10\n')
+        dev.write_text('#!/bin/sh\ntest "$BENCH_DEBUG" = 1 && grep -qx ready "$1/input" || exit 10\n'
+                       'test ! -f benchmark/scripts/rev/check\n')
         dev.chmod(0o755)
         entry = self.repo / rows[0]['benchmark_rev']
         script = """#!/bin/sh
 echo "$BENCH_DEBUG ${1##*/}" >> "$HOME/runs"
 echo private-output
 echo private-error >&2
-test "$BENCH_DEBUG" = 1 && test -f "$1/input" || exit 10
+test "$BENCH_DEBUG" = 1 && cat "$1/input" >/dev/null || exit 10
 """
         entry.write_text(script)
         entry.chmod(0o755)

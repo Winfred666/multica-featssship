@@ -183,8 +183,6 @@ def run_pair(worktree, base, pair, scope, *, commit=None, mode='debug'):
                 if debug:
                     sandbox.extend(['--unshare-net', '--ro-bind', solution, solution])
                 command = [*sandbox, '--', *command]
-            elif debug:
-                command = ['bwrap', '--unshare-net', '--bind', '/', '/', '--', *command]
             try:
                 result = subprocess.run(command, cwd=root, env=script_env, timeout=timeout,
                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
