@@ -20,13 +20,16 @@ def require_member_answer(context, state):
     question = state.get('questionnaire', {}).get('que_comment_id')
     if question and context['native_comment_id'] and context['native_issue_id'] == context['issue_id']:
         replies = cli('issue', 'comment', 'list', context['issue_id'], '--thread', question, '--full')
+        authors = ('member', 'agent') if context['args'].event in ('rework', 'amend') else ('member',)
         answer = next((row for row in replies if row['id'] == context['native_comment_id']
-                       and row.get('parent_id') == question and row.get('author_type') == 'member'), None)
+                       and row.get('parent_id') == question and row.get('author_type') in authors), None)
         prefix = '!sop-remote ' + context['skill'] + ' '
-        if (answer and answer['content'].startswith(prefix) and
-                json.loads(answer['content'][len(prefix):]).get('args') == context['argv']):
-            return
-    raise ValueError('Only a human answer to the current questionnaire can choose this option.')
+        if answer and answer['content'].startswith(prefix):
+            payload = json.loads(answer['content'][len(prefix):])
+            if (isinstance(payload, dict) and payload.get('que_comment_id', question) == question
+                    and payload.get('args') == context['argv']):
+                return
+    raise ValueError('Reply to the current questionnaire. Only a human answer can approve or cancel.')
 
 
 def reply_parent(context):

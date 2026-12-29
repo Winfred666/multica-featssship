@@ -1,4 +1,5 @@
 """Develop and review in the issue's shared folder and branch; report to MAIN."""
+from functools import wraps
 import json
 from pathlib import Path
 import re
@@ -10,7 +11,7 @@ from integration import (amend, diff_report, feature_link, handoff, merge_approv
 from review_flow import report_instructions
 from shipping import (COMPLETION_EDGES, FINAL_DONE, approval_options, completion_nodes,
                       parent_worktrees, retained_rebase, shared_repo)
-from thread import deliver_handoff, handoff_on_save, post, reply_parent
+from thread import deliver_handoff, handoff_on_save, post, reply_parent, require_member_answer
 from sop import Branch, Completed, Option, Parameter, State, Workflow
 
 REVIEW_PROMPT = (
@@ -93,6 +94,15 @@ def observed(context):
         state['reply_parent'] = child_thread
     elif context['args'].thread:
         state['reply_parent'] = context['args'].thread
+
+
+def outer_decision(action):
+    @wraps(action)
+    def decide(args, context):
+        if context['phase'] in ('manual_approve', 'done') and getattr(args, 'on_label_change', None) is None:
+            require_member_answer(context, context['state'])
+        return action(args, context)
+    return decide
 
 
 def enter_develop(context):
@@ -239,7 +249,7 @@ workflow = Workflow(
     State('integration_error', INTEGRATION_PROMPT, precheck=observed, view=integration_view, owner=owner('reviewer'), preview='Reviewer: diagnose integration failure and select recovery or rework.'),
     State('conflict_decide', 'Choose upstream, incoming or custom resolution.', precheck=observed,
           owner=outer_owner, view=conflict_view, preview='MAIN: decide unresolved upstream versus incoming feature intent.'),
-    *completion_nodes(observed, amend, owner('developer'),
+    *completion_nodes(observed, outer_decision(amend), owner('developer'),
                       'Developer: minimal inline replacements within the delivered feature only; reject another feature. '
                       'Verify, then push for automatic replay/publication preserving newer main commits. No fresh review or approval.'),
     Option('submit', prompt='Request review. ' + CHANGES_GUIDANCE, action=submit,
@@ -249,7 +259,7 @@ workflow = Workflow(
                    Parameter('--main-subject', 'Meaningful semantic subject for pending main product changes', required=False))),
     Option('approve', 'Verify the submitted Typst Daily Report and approve. Manual requires human approval.', verdict,
            params=(Parameter('--pdf', 'Submitted release/report.pdf'),)),
-    *approval_options('final_approve', merge_approved, verdict, approve_params=(
+    *approval_options('final_approve', outer_decision(merge_approved), outer_decision(verdict), approve_params=(
         Parameter('--on-label-change', 'Resume only if manual was removed from this approved revision.', required=False),)),
     Option('environment_repaired', prompt='Reviewer recovery completed: retry publication with required checks.', action=recover,
            params=(Parameter('--main-subject', 'Semantic subject for pending main product changes', required=False),
