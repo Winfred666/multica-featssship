@@ -248,7 +248,7 @@ assert sys.argv[2:] == ['--mode', 'a b', '', '--mode', 'c']
         public = 'benchmark/scripts/dev/check'
         rows = [dict(benchmark_rev='benchmark/scripts/rev/check', benchmark_dev=public, solution='solution/' + name)
                 for name in ('one', 'two')]
-        dev = tree / public
+        dev = self.repo / public
         dev.write_text('#!/bin/sh\ntest "$BENCH_DEBUG" = 1 && grep -qx ready "$1/input" || exit 10\n')
         dev.chmod(0o755)
         entry = self.repo / rows[0]['benchmark_rev']
@@ -267,7 +267,7 @@ test "$BENCH_DEBUG" = 1 && test -f "$1/input" || exit 10
             (folder / 'input').write_text('ready')
         broken = tree / 'solution/two/input'
         broken.write_text('broken')
-        changes = {path: 'Connect the pair.' for path in (manifest.name, public, 'solution/one/input', 'solution/two/input')}
+        changes = {path: 'Connect the pair.' for path in (manifest.name, 'solution/one/input', 'solution/two/input')}
         runs = self.base / 'runs'
 
         def submit(*flags):
@@ -312,10 +312,8 @@ test "$BENCH_DEBUG" = 1 && test -f "$1/input" || exit 10
         missing = json.loads(self.call(*approve, cwd=tree, env=env, ok=False).stdout)
         self.assertEqual(missing['status'], 'review')
         message = missing['error']['message']
-        self.assertIn('offline BENCH_DEBUG=1 connectivity check (not scoring)', message)
-        self.assertIn(rows[0]['benchmark_rev'] + ' on solution/one', message)
-        self.assertIn('Restore the mapped ignored Reviewer executable in the project checkout', message)
-        self.assertIn('retry approval', message)
+        self.assertIn(rows[0]['benchmark_rev'], message)
+        self.assertIn('Restore the mapped local benchmark_rev executable', message)
         self.assertNotIn('Errno', message)
         entry.write_text(script)
         entry.chmod(0o755)

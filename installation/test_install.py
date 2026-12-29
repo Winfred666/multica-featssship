@@ -83,8 +83,9 @@ class ExperimentInstallationTests(WorkflowFixture):
         self.assertEqual(json.loads(draft.read_text())['issues'][0]['experiment'], {'benchmark_rev': '', 'benchmark_dev': '', 'solution': ''})
 
     def test_untrack_local_benchmarks_without_changing_their_files(self):
-        local = ('data/dev/item', 'data/common/sample', 'data/rev/input', 'data/other', 'scripts/rev/nested/run.py', 'results/rev/output')
-        shared = ('scripts/dev/caller', 'scripts/common/check', 'results/public/chart')
+        local = ('data/dev/item', 'data/common/sample', 'data/rev/input', 'data/other', 'scripts/rev/nested/run.py',
+                 'scripts/dev/caller', 'scripts/common/check', 'scripts/helper.py', 'results/rev/output')
+        shared = ('results/public/chart',)
         for name in (*local, *shared):
             path = self.repo / 'benchmark' / name
             path.parent.mkdir(parents=True, exist_ok=True)

@@ -244,13 +244,16 @@ class WorkflowFixture(ReviewReports, unittest.TestCase):
         public = 'benchmark/scripts/dev/' + name
         dev = self.repo / public
         dev.parent.mkdir(parents=True, exist_ok=True)
+        (self.repo / 'benchmark/scripts/helper.py').touch()
         dev.write_text(checker or '''#!/usr/bin/env python3
+from scripts import helper
 import os, sys
 from pathlib import Path
 solution = Path(sys.argv[1])
+assert Path(helper.__file__).resolve() == Path.cwd() / 'benchmark/scripts/helper.py'
 assert solution.is_absolute() and (solution / 'score').is_file()
-assert not list(Path('benchmark/scripts/rev').iterdir())
-assert not list(Path('benchmark/data/rev').iterdir())
+for private in ('benchmark/scripts/rev', 'benchmark/data/rev', 'benchmark/results/rev'):
+    assert not list(Path(private).glob('*'))
 if 'BENCH_DEBUG' not in os.environ:
     assert 'FIXTURE_TICKET' not in os.environ
     assert int((solution / 'score').read_text()) > 0
@@ -273,15 +276,17 @@ else:
         pair = dict(benchmark_rev=entry, benchmark_dev=public, solution=solution)
         manifest = self.repo / 'bench_solution_maps.json'
         manifest.write_text(json.dumps([*json.loads(manifest.read_text()), pair]) + '\n')
-        self.call('git', 'add', solution, manifest, public)
+        self.call('git', 'add', solution, manifest)
         self.call('git', 'commit', '-m', 'Prepare experiment')
         self.call('git', 'push', 'origin', 'main')
         return dict(benchmark_rev=entry, benchmark_dev=public, args=[solution])
 
     def assert_benchmark_links(self, tree):
-        for name in ('benchmark/data', 'benchmark/scripts/rev', 'benchmark/results/rev'):
+        for name in ('benchmark/data/dev', 'benchmark/data/common'):
             self.assertTrue((tree / name).is_symlink())
             self.assertTrue((tree / name).samefile(self.repo / name))
+        for name in ('benchmark/data/rev', 'benchmark/scripts/rev', 'benchmark/results/rev'):
+            self.assertFalse((tree / name).exists())
 
     def db(self):
         return json.loads(self.db_path.read_text())

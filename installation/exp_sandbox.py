@@ -1,11 +1,45 @@
 """Isolate public EXP commands and the DEV benchmark from Reviewer files."""
 import os
 from pathlib import Path
+import shutil
 
-from featssship import git
+from featssship import git, ignore_directory_link, ignored
+from project_python import main_root
 
 EXP_SOLUTION = 'solution/'
 DATA = 'benchmark/data'
+SCRIPT_DIR = 'benchmark/scripts'
+REV, DEV = SCRIPT_DIR + '/rev', SCRIPT_DIR + '/dev'
+RESULTS = 'benchmark/results/rev'
+LOCAL = (DATA, SCRIPT_DIR, RESULTS)
+
+
+def link_benchmarks(worktree, destination=None, *, dev=False):
+    """Copy public scripts from MAIN. Only staged checks need Reviewer files."""
+    main, root = main_root(worktree), destination or worktree
+    if root == main:
+        return
+    scripts = main / SCRIPT_DIR
+    if scripts.is_dir() and ignored(main, SCRIPT_DIR):
+        def skip(folder, names):
+            return [n for n in names if n in ('rev', '__pycache__') or (Path(folder) / n).is_symlink()]
+
+        shutil.copytree(scripts, root / SCRIPT_DIR, ignore=skip, dirs_exist_ok=True)
+    names = (DATA, REV, RESULTS) if destination else (DATA + '/dev', DATA + '/common')
+    if dev:
+        if not scripts.is_dir():
+            names = (DATA,)
+        names += ('benchmark/result', 'result', 'data')
+    for name in names:
+        source, target = main / name, root / name
+        if not source.is_dir() or not ignored(main, name):
+            continue
+        if not destination:
+            if target.exists() or target.is_symlink() or not ignored(worktree, name + '/'):
+                continue
+            ignore_directory_link(worktree, name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.symlink_to(source, target_is_directory=True)
 
 
 def reviewer_dirs(roots):

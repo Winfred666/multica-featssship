@@ -8,16 +8,12 @@ import subprocess
 import sys
 import tempfile
 
-from exp_sandbox import DATA, EXP_SOLUTION, bubblewrap
+from exp_sandbox import DATA, DEV, EXP_SOLUTION, LOCAL, REV, SCRIPT_DIR, bubblewrap, link_benchmarks
 from project_python import check_python, main_root, python, uses_python, uv_project
-from featssship import active_pair, cli, config_ref, exclude_local, git, ignore_directory_link, ignored, read_config, run
+from featssship import active_pair, cli, config_ref, exclude_local, git, ignored, read_config, run
 
-REV = 'benchmark/scripts/rev/'
-DEV = 'benchmark/scripts/dev/'
 SCRIPTS = ('benchmark_rev', 'benchmark_dev')
-LOCAL = (DATA, REV.rstrip('/'), 'benchmark/results/rev')
-TRACKED = {Path(EXP_SOLUTION), Path(DEV)}
-FOLDERS = TRACKED | set(map(Path, LOCAL)) | {Path(DATA) / part for part in ('dev', 'common', 'rev')}
+FOLDERS = set(map(Path, (*LOCAL, REV, DEV, EXP_SOLUTION))) | {Path(DATA) / part for part in ('dev', 'common', 'rev')}
 DIRECTORIES = sorted({p for folder in FOLDERS for p in (folder, *folder.parents) if p.parts})
 MAP = 'bench_solution_maps.json'
 DEFAULT_MAX_ATTEMPTS = 5
@@ -32,26 +28,6 @@ EXP_PROMPT = (f'For each EXP issue, copy its chosen {MAP} row (benchmark_rev, be
 SUBJECT = 'chore: initialize EXP layout'
 
 
-def link_benchmarks(worktree, destination=None, *, dev=False):
-    """Share MAIN's ignored directories with a branch or a measurement directory."""
-    main = main_root(worktree)
-    names = (*LOCAL, 'benchmark/result', 'result', 'data') if dev else LOCAL
-    for name in names:
-        source, target = main / name, (destination or worktree) / name
-        if not source.is_dir() or not ignored(main, name):
-            continue
-        if dev:
-            if target.exists() or target.is_symlink() or not ignored(worktree, name + '/'):
-                continue
-            ignore_directory_link(worktree, name)
-        elif target.resolve() == source:
-            continue
-        elif target.exists() or target.is_symlink():
-            raise ValueError(f'Preserve the existing {target} before linking MAIN’s benchmarks.')
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.symlink_to(source, target_is_directory=True)
-
-
 def public_path(path):
     return path.is_relative_to('benchmark') and '..' not in path.parts and not any(path.is_relative_to(p) for p in LOCAL)
 
@@ -61,7 +37,11 @@ def restore_experiment(worktree, root, base, scope, *, commit=None, baseline=Non
     def restore(tree, *paths):
         run('git', '--no-replace-objects', '--work-tree', root, 'restore', '--worktree', '--source', tree, '--', *paths,
             cwd=worktree, env=dict(os.environ, GIT_INDEX_FILE=str(root / '.index')))
-    restore(base, 'benchmark/', *(':(exclude)' + path for path in LOCAL))
+    entries = git(worktree, '--no-replace-objects', 'ls-tree', '-z', '--name-only', base, '--', 'benchmark/', 'benchmark/results/')
+    public = [':(literal)' + name for name in entries.split('\0') if public_path(Path(name))]
+    (root / 'benchmark').mkdir()
+    if public:
+        restore(base, *public)
     source = Path(baseline or scope)
     restore(commit or base, ':(literal)' + str(source))
     solution = root / scope
@@ -81,7 +61,7 @@ def restore_experiment(worktree, root, base, scope, *, commit=None, baseline=Non
     return solution
 
 
-def pairs(repo, base):
+def pairs(repo, base, *, public_only=False):
     try:
         rows = json.loads(git(repo, '--no-replace-objects', 'cat-file', 'blob', f'{base}:{MAP}'))
     except ValueError as error:
@@ -89,6 +69,8 @@ def pairs(repo, base):
     if not isinstance(rows, list) or not rows:
         raise ValueError(f'{MAP} must be a nonempty list of EXP rows.')
     main = main_root(repo)
+    if not ignored(main, SCRIPT_DIR):
+        raise ValueError(f'Keep {SCRIPT_DIR}/ Git-ignored on MAIN.')
     result = {}
     for number, row in enumerate(rows, 1):
         label = f'{MAP} row {number}'
@@ -98,12 +80,16 @@ def pairs(repo, base):
             if not isinstance(value, str) or not value.strip() or '\0' in value or '..' in Path(value).parts:
                 raise ValueError(f'{label}: invalid {field} path.')
         rev, dev, solution = (Path(row[field]) for field in (*SCRIPTS, 'solution'))
-        if Path(REV) not in rev.parents or not ignored(main, rev):
-            raise ValueError(f'{label}: benchmark_rev must name an ignored Reviewer entry in {REV}.')
-        mode = git(repo, '--no-replace-objects', 'ls-tree', '--format=%(objectmode)', base, '--',
-                   ':(literal)' + str(dev)) if Path(DEV) in dev.parents else None
-        if mode != '100755':
-            raise ValueError(f'{label}: benchmark_dev must name a tracked executable in {DEV} at {base}.')
+        for field, path, folder in (('benchmark_dev', dev, DEV), ('benchmark_rev', rev, REV)):
+            entry = main / path
+            if Path(folder) not in path.parents or not ignored(main, path):
+                raise ValueError(f'{label}: {field} must name an ignored executable in {folder}/.')
+            if field == 'benchmark_rev' and public_only:
+                continue
+            local = entry.is_file() and entry.resolve() == entry
+            if not local or not os.access(entry, os.X_OK):
+                action = 'Grant execute permission to' if local else 'Restore'
+                raise ValueError(f'{label}: {action} the mapped local {field} executable {path} in the project checkout.')
         if Path(EXP_SOLUTION) not in solution.parents:
             raise ValueError(f'{label}: solution must name a directory under {EXP_SOLUTION}.')
         pair = dict(benchmark_rev=row['benchmark_rev'], benchmark_dev=row['benchmark_dev'], args=[row['solution']])
@@ -124,10 +110,10 @@ def installed_exp(repo, issue):
     return enabled(read_config(config_ref(main)))
 
 
-def select_pair(repo, base, settings, issue):
+def select_pair(repo, base, settings, issue, *, public_only=False):
     if not installed_exp(repo, issue):
         raise ValueError('Enable EXP in the installed project configuration before selecting a benchmark.')
-    return declared_pair(repo, base, settings)
+    return declared_pair(repo, base, settings, public_only=public_only)
 
 
 def row_key(settings):
@@ -137,9 +123,9 @@ def row_key(settings):
     return settings['benchmark_rev'], settings['benchmark_dev'], args[0].rstrip('/')
 
 
-def declared_pair(repo, base, settings):
+def declared_pair(repo, base, settings, *, public_only=False):
     key = row_key(settings)
-    pair = pairs(repo, base).get(key)
+    pair = pairs(repo, base, public_only=public_only).get(key)
     if not pair:
         raise ValueError(f'Undeclared EXP row {key} in {base}:{MAP}. Choose one row and retry.')
     pair['args'].extend(settings['args'][1:])
@@ -159,7 +145,7 @@ def bench_data(root, role, entry):
 def run_pair(worktree, base, pair, scope, *, commit=None, mode='debug'):
     """Stage once. Run both offline probes, the public gate or Reviewer scoring."""
     if commit:
-        declared_pair(worktree, commit, pair)
+        declared_pair(worktree, commit, pair, public_only=mode == 'dev')
     main = main_root(worktree)
     baseline, *extra = pair['args']
     debug = mode == 'debug'
@@ -198,9 +184,6 @@ def run_pair(worktree, base, pair, scope, *, commit=None, mode='debug'):
                     sandbox.extend(['--unshare-net', '--ro-bind', solution, solution])
                 command = [*sandbox, '--', *command]
             elif debug:
-                if not (root / entry).is_file() or not os.access(root / entry, os.X_OK):
-                    action = 'Grant execute permission to' if (root / entry).is_file() else 'Restore'
-                    raise ValueError(f'{label}. {action} the mapped ignored Reviewer executable in the project checkout.')
                 command = ['bwrap', '--unshare-net', '--bind', '/', '/', '--', *command]
             try:
                 result = subprocess.run(command, cwd=root, env=script_env, timeout=timeout,
@@ -308,7 +291,7 @@ def layout(repo, config, *, create=False):
             raise ValueError(f'Commit a directory at HEAD:{folder} before installing EXP.')
         if path.is_symlink() or (path.exists() or str(folder) in tracked) and not path.is_dir():
             raise ValueError(f'EXP requires a real directory at {path}.')
-        if folder in TRACKED and str(folder) not in tracked:
+        if folder == Path(EXP_SOLUTION) and str(folder) not in tracked:
             marker = path / '.gitkeep'
             if marker.is_symlink() or marker.exists() and (not marker.is_file() or marker.stat().st_size):
                 raise ValueError(f'Move the conflicting EXP placeholder {marker}.')

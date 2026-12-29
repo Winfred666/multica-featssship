@@ -65,7 +65,7 @@ class ExperimentTests(unittest.TestCase):
         self.manifest = json.dumps([dict(benchmark_rev=self.pair['benchmark_rev'], benchmark_dev=self.pair['benchmark_dev'],
                                          solution=self.pair['args'][0])])
         (self.repo / MAP).write_text(self.manifest)
-        git(self.repo, 'add', MAP, solution, dev)
+        git(self.repo, 'add', MAP, solution)
         git(self.repo, 'commit', '-m', 'baseline')
         self.base = git(self.repo, 'rev-parse', 'HEAD')
         self.actions = split_controller()
@@ -107,8 +107,8 @@ class ExperimentTests(unittest.TestCase):
         old = dict(benchmark=row['benchmark_rev'], solution=row['solution'])
         for data, message in ((None, MAP), ([], 'nonempty list'),
                               ([old], 'needs exactly benchmark_rev, benchmark_dev and solution'),
-                              ([dict(row, benchmark_dev=row['benchmark_rev'])], 'tracked executable'),
-                              ([dict(row, benchmark_dev='benchmark/scripts/dev/missing')], 'tracked executable')):
+                              ([dict(row, benchmark_dev=row['benchmark_rev'])], 'ignored executable'),
+                              ([dict(row, benchmark_dev='benchmark/scripts/dev/missing')], 'Restore')):
             if data is not None:
                 manifest.write_text(json.dumps(data))
             git(tree, 'add', MAP)
