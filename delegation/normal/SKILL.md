@@ -44,5 +44,6 @@ Dispatch derives each variant path from the child’s name and checks connectivi
 offline with `BENCH_DEBUG=1`. Reviewer scores the candidate. MAIN must obtain
 human approval before integrating any EXP candidate.
 
+Copy only the selected [optional mutation tools](./PROJECT.md) into the EXP `request`.
 See `../common/batch.py` for draft guidance and `../common/experiment.py` for
 validation (packaged as `./batch.py` and `./experiment.py`).
