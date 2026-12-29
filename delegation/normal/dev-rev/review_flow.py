@@ -12,12 +12,14 @@ def project_label(issue):
 
 
 def report_instructions(context):
-    return ('Answer the review questions with public evidence only. Keep private inputs, scoring details and diagnostics local.\n'
-            'If possible, you must use the `typst-daily-report` symbolic SOP skill from the knowledge base or platform.\n'
-            'Deliver a publication-ready horizontal report.\n'
+    return ('Use `typst-daily-report` to answer the review questions in a publication-ready horizontal report.\n'
+            'Keep private inputs, scoring details and diagnostics local.\n'
             'One-sentence conclusion → Visual evidence → D2 route → Appendix\n'
-            'Evidence: Compare baseline and current behavior on the same inputs in a visual table. '
-            'When ground truth is available, use a dense grid showing baseline, current output and ground truth side by side.\n'
+            'Prove the conclusion using only public evidence comparing baseline and candidate on matched inputs.\n'
+            'If a 2D render comparison against ground truth (GT) is critical and publishable, '
+            'use `dense-visual-grid` to show baseline, candidate and GT side by side. '
+            'Otherwise, follow the evidence questions in `typst-daily-report`.\n'
+            'For substantial statistical comparisons, include a chart in addition to the D2 route.\n'
             'Route: Draw the full data flow from input to output in D2 and highlight the changed variant.\n'
             f'Use exactly one project named `{project_label(context["issue"])}`.\n'
             f'Cite an official publication or commit. Include the reviewed revision `{context["state"]["commit"]}` '
