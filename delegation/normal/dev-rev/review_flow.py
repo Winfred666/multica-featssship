@@ -12,18 +12,12 @@ def project_label(issue):
 
 
 def report_instructions(context):
-    return ('Use `typst-daily-report` to answer the review questions in a publication-ready horizontal report.\n'
+    return ('Use `typst-daily-report` to answer the review questions.\n'
+            'Prove the conclusion with public evidence on matched inputs.\n'
             'Keep private inputs, scoring details and diagnostics local.\n'
-            'One-sentence conclusion → Visual evidence → D2 route → Appendix\n'
-            'Prove the conclusion using only public evidence comparing baseline and candidate on matched inputs.\n'
-            'If a 2D render comparison against ground truth (GT) is critical and publishable, '
-            'use `dense-visual-grid` to show baseline, candidate and GT side by side. '
-            'Otherwise, follow the evidence questions in `typst-daily-report`.\n'
-            'For substantial statistical comparisons, include a chart in addition to the D2 route.\n'
-            'Route: Draw the full data flow from input to output in D2 and highlight the changed variant.\n'
+            'Highlight the changed variant in the D2 route.\n'
             f'Use exactly one project named `{project_label(context["issue"])}`.\n'
-            f'Cite an official publication or commit. Include the reviewed revision `{context["state"]["commit"]}` '
-            'in the reference label or URL.\n'
+            f'Include `{context["state"]["commit"]}` in a reference label or URL.\n'
             'Pass only the submitted PDF path here.')
 
 
