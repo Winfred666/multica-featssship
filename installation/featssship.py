@@ -124,6 +124,7 @@ def request_config(batch, installed=None, *, index):
             result.update(review_question_profile=profile, questions=questions)
     if result['type'] == 'exp':
         from exp_layout import resolve
+        result['reviewer_id'] = selected.get('reviewer_id', result['reviewer_id'])
         module, action = result.pop('module', ''), result.pop('action', '')
         result['title'] = f'exp({module}): {action}' if module.strip() and action.strip() else ''
         result.pop('review_question_profile', None)

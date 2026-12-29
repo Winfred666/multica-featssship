@@ -27,6 +27,7 @@ PROMPT = ('Revise the shared featssship-config.json attachment with publish --pa
           'Keep data, all of benchmark/scripts/ and Reviewer results local to MAIN. Run DEV inside Bubblewrap. '
           'Optional verify_command reads settings as JSON on stdin and must pass before local hooks are installed. '
           'Set role.id to reuse a live agent or remove it to create one. Reviewer must be distinct from MAIN and Developer. '
+          'For EXP only, set directions[].reviewer_id to override the installation Reviewer. '
           'Use mcp_config: {} to opt out of default tools. Keep secrets and private experiments out of this attachment. '
           'Confirmation installs tools and workflows and creates MAIN. GitHub projects also get local Git hooks.')
 

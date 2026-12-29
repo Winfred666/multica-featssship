@@ -79,6 +79,8 @@ def validate(config):
                 raise ValueError('DEV questions must be a nonempty list of strings.')
         elif direction['type'] != 'exp':
             raise ValueError('Direction type must be dev or exp.')
+        elif 'reviewer_id' in direction:
+            required(direction, 'reviewer_id')
         if 'developer_id' in direction:
             required(direction, 'developer_id')
         direction.setdefault('branch_prefix', 'feat/' + direction['name'])
@@ -179,10 +181,12 @@ def resolve_roles(context, config, previous, *, keep=None):
     check_repo(repo, config, parent=True)
     exp_layout.layout(repo, config)
     issue['runtime_path'] = context['state'].get('runtime_path')
-    overrides = {d['developer_id'] for d in config['directions'] if 'developer_id' in d}
-    existing = existing_agents(issue, config, previous, overrides=overrides, keep=keep)
+    developers = {d['developer_id'] for d in config['directions'] if 'developer_id' in d}
+    exp = [d for d in config['directions'] if d.get('type') == 'exp' and 'reviewer_id' in d]
+    existing = existing_agents(issue, config, previous, overrides=developers | {d['reviewer_id'] for d in exp}, keep=keep)
     main, developer, reviewer = ((existing[role] or {}).get('id') for role in ROLE_IDS)
-    if reviewer and reviewer in overrides | {main, developer}:
+    if (reviewer and reviewer in developers | {main, developer}
+            or any(d['reviewer_id'] in (main, d.get('developer_id', developer)) for d in exp)):
         raise ValueError('Select distinct MAIN and Reviewer agents, and distinct Developer and Reviewer agents.')
     if keep:
         if any(not existing[role] or existing[role]['id'] != keep[key] for role, key in ROLE_IDS.items()):
