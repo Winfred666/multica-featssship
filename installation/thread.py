@@ -64,13 +64,17 @@ def deliver_handoff(context):
         return {}
     agent_id, message, parent, issue_id, resume = handoff
     state = context['state']
-    summary = message.partition('\n')[0]
     if not resume:
         command = f"multica sop run {context['skill']}"
         if issue_id != context['issue_id']:
             action, = state['output']['next_step']
             command = action['command'] + ' --issue ' + context['issue_id']
         resume = f"Resume {state['status']} in {state['workdir']} with `{command}`."
+    return send_handoff(context, agent_id, message, parent=parent, issue_id=issue_id, resume=resume)
+
+
+def send_handoff(context, agent_id, message, *, parent, issue_id, resume):
+    summary = message.partition('\n')[0]
     try:
         if not parent:
             raise ValueError('No saved reply thread on the SoP owner issue.')

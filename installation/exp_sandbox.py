@@ -32,7 +32,8 @@ def link_benchmarks(worktree, destination=None, *, dev=False):
         names += ('benchmark/result', 'result', 'data')
     for name in names:
         source, target = main / name, root / name
-        if not source.is_dir() or not ignored(main, name):
+        ignore_path = DATA if name.startswith(DATA + '/') and (main / DATA).is_symlink() else name
+        if not source.is_dir() or not ignored(main, ignore_path):
             continue
         if not destination:
             if target.exists() or target.is_symlink() or not ignored(worktree, name + '/'):

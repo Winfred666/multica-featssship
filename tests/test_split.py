@@ -3,6 +3,7 @@ import json
 import os
 import runpy
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -14,6 +15,7 @@ sys.path[:0] = [str(ROOT / 'installation'), str(ROOT / 'delegation/common'),
                 str(ROOT / 'delegation/split/devrev_split'), str(ROOT / 'delegation/normal/dev-rev')]
 from packages import build
 from exp_layout import MAP, layout, run_pair, select_pair
+from exp_sandbox import bubblewrap, link_benchmarks
 from featssship import git, request_config
 
 
@@ -72,7 +74,7 @@ class ExperimentTests(unittest.TestCase):
         common = Mock()
         common.request.return_value = dict(daemon_app_url='https://app.fixture.invalid', slug='fixture')
         self.enterContext(patch.dict(sys.modules, common=common))
-        self.actions.update(run_pair=Mock(), comment=Mock(), git=Mock(wraps=git))
+        self.actions.update(evaluate=Mock(return_value=True), comment=Mock(), git=Mock(wraps=git))
         self.upload = Mock()
         report = self.actions['publish_report'].__globals__
         self.enterContext(patch.dict(report, verified_pdf=Mock(return_value=(b'PDF', 'digest')), cli=self.upload))
@@ -95,6 +97,27 @@ class ExperimentTests(unittest.TestCase):
         args = SimpleNamespace(summary=f'{name} uses **sampling**.  Public checks passed.', commit=None,
                                visual_attachment=None, changes='{"source": "Updates the candidate."}')
         return tree, args, context
+
+    def test_fresh_worktree_links_only_public_data_from_ignored_symlink(self):
+        data = self.repo / 'benchmark/data'
+        release = self.repo / '.git/release'
+        data.rename(release)
+        data.symlink_to(release)
+        for role in ('dev', 'common', 'rev'):
+            (release / role / 'sample').write_text(role)
+        tree, _, _ = self.variant('links')
+        link_benchmarks(tree)
+        for role in ('dev', 'common'):
+            link = tree / 'benchmark/data' / role
+            self.assertTrue(link.is_symlink())
+            self.assertTrue(link.samefile(release / role))
+        self.assertFalse((tree / 'benchmark/data/rev').exists())
+        self.assertEqual(git(tree, 'status', '--porcelain'), '')
+        subprocess.run([*bubblewrap(self.repo, tree, self.pair['args'][0]), '--', 'sh', '-ec',
+                        'test -r benchmark/data/dev/sample && test -r benchmark/data/common/sample && '
+                        'test ! -w benchmark/data/dev/sample && test ! -w benchmark/data/common/sample && '
+                        'test ! -r "$1/rev/sample" && test ! -r "$2/rev/sample"',
+                        'check', data, release], cwd=tree, check=True)
 
     @patch('exp_layout.installed_exp', return_value=True)
     def test_exp_selection_and_report_check_the_pinned_map(self, installed):
@@ -359,7 +382,7 @@ class ExperimentTests(unittest.TestCase):
                 for omitted in ('flow.txt', 'source -> output'):
                     self.assertNotIn(omitted, public)
                 actions['submit'](SimpleNamespace(pdf='report.pdf'), context)
-            self.assertEqual(actions['evaluate'].call_count, 2)
+            self.assertEqual(actions['evaluate'].call_count, 4)
         self.assertEqual(self.upload.call_count, 2)
         self.assertEqual(actions['comment'].call_count, 2)
         self.assertEqual(git(self.repo, 'rev-parse', 'main'), self.base)

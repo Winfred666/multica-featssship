@@ -24,8 +24,13 @@ EXP_PROMPT = (f'For each EXP issue, copy its chosen {MAP} row (benchmark_rev, be
               'Use the questions list for the exact gate, prohibited shortcuts and authorized panels, controls and budgets. '
               'Keep Reviewer scoring instructions out of request. Leave standard workflow guidance to the templates. '
               'Dispatch derives each variant path from its name and checks both scripts offline with BENCH_DEBUG=1. Developer starts first. '
-              'After DEV passes, the private REV callback wakes Reviewer on pass, exhaustion or error. Only a human can approve EXP integration.')
+              'Scored checks return 0 for pass, 10 for miss. DEV must pass before private REV. Reviewer wakes on REV pass, '
+              'exhaustion or an unscored check. Only a human can approve EXP integration.')
 SUBJECT = 'chore: initialize EXP layout'
+
+
+class BenchmarkMiss(ValueError):
+    """The checker completed and the candidate missed the target."""
 
 
 def public_path(path):
@@ -61,7 +66,7 @@ def restore_experiment(worktree, root, base, scope, *, commit=None, baseline=Non
     return solution
 
 
-def pairs(repo, base, *, public_only=False):
+def pairs(repo, base, *, scripts=SCRIPTS):
     try:
         rows = json.loads(git(repo, '--no-replace-objects', 'cat-file', 'blob', f'{base}:{MAP}'))
     except ValueError as error:
@@ -69,7 +74,7 @@ def pairs(repo, base, *, public_only=False):
     if not isinstance(rows, list) or not rows:
         raise ValueError(f'{MAP} must be a nonempty list of EXP rows.')
     main = main_root(repo)
-    if not ignored(main, SCRIPT_DIR):
+    if scripts and not ignored(main, SCRIPT_DIR):
         raise ValueError(f'Keep {SCRIPT_DIR}/ Git-ignored on MAIN.')
     result = {}
     for number, row in enumerate(rows, 1):
@@ -81,11 +86,11 @@ def pairs(repo, base, *, public_only=False):
                 raise ValueError(f'{label}: invalid {field} path.')
         rev, dev, solution = (Path(row[field]) for field in (*SCRIPTS, 'solution'))
         for field, path, folder in (('benchmark_dev', dev, DEV), ('benchmark_rev', rev, REV)):
-            entry = main / path
-            if Path(folder) not in path.parents or not ignored(main, path):
+            if Path(folder) not in path.parents or (field in scripts and not ignored(main, path)):
                 raise ValueError(f'{label}: {field} must name an ignored executable in {folder}/.')
-            if field == 'benchmark_rev' and public_only:
+            if field not in scripts:
                 continue
+            entry = main / path
             local = entry.is_file() and entry.resolve() == entry
             if not local or not os.access(entry, os.X_OK):
                 action = 'Grant execute permission to' if local else 'Restore'
@@ -110,10 +115,10 @@ def installed_exp(repo, issue):
     return enabled(read_config(config_ref(main)))
 
 
-def select_pair(repo, base, settings, issue, *, public_only=False):
+def select_pair(repo, base, settings, issue, *, scripts=SCRIPTS):
     if not installed_exp(repo, issue):
         raise ValueError('Enable EXP in the installed project configuration before selecting a benchmark.')
-    return declared_pair(repo, base, settings, public_only=public_only)
+    return declared_pair(repo, base, settings, scripts=scripts)
 
 
 def row_key(settings):
@@ -123,9 +128,9 @@ def row_key(settings):
     return settings['benchmark_rev'], settings['benchmark_dev'], args[0].rstrip('/')
 
 
-def declared_pair(repo, base, settings, *, public_only=False):
+def declared_pair(repo, base, settings, *, scripts=SCRIPTS):
     key = row_key(settings)
-    pair = pairs(repo, base, public_only=public_only).get(key)
+    pair = pairs(repo, base, scripts=scripts).get(key)
     if not pair:
         raise ValueError(f'Undeclared EXP row {key} in {base}:{MAP}. Choose one row and retry.')
     pair['args'].extend(settings['args'][1:])
@@ -145,7 +150,7 @@ def bench_data(root, role, entry):
 def run_pair(worktree, base, pair, scope, *, commit=None, mode='debug'):
     """Stage once. Run both offline probes, the public gate or Reviewer scoring."""
     if commit:
-        declared_pair(worktree, commit, pair, public_only=mode == 'dev')
+        declared_pair(worktree, commit, pair, scripts=SCRIPTS if mode == 'debug' else ('benchmark_' + mode,))
     main = main_root(worktree)
     baseline, *extra = pair['args']
     debug = mode == 'debug'
@@ -169,10 +174,9 @@ def run_pair(worktree, base, pair, scope, *, commit=None, mode='debug'):
         for role in ('dev', 'rev') if debug else (mode,):
             entry = pair['benchmark_' + role]
             label = f'EXP {entry} on {scope}'
-            hint = 'Correct the committed variant and retry the public check.'
+            hint = 'Check the local debug case with the absolute solution path as argv[1].'
             if debug:
                 label = f'Automatic offline BENCH_DEBUG=1 connectivity check (not scoring): {label}'
-                hint = 'Check the local debug case with the absolute solution path as argv[1].'
             command = [root / entry, solution, *extra]
             env['BENCH_DATA'] = bench_data(root, role, entry)
             script_env = env
@@ -191,10 +195,14 @@ def run_pair(worktree, base, pair, scope, *, commit=None, mode='debug'):
             except OSError as error:
                 raise ValueError(f'{label}: {error}') from None
             else:
-                if mode == 'rev':
-                    return result.returncode
-                if result.returncode:
+                if not result.returncode:
+                    continue
+                if debug:
                     failures.append(f'{label} exited {result.returncode} (expected 0). {hint}')
+                elif result.returncode == 10:
+                    raise BenchmarkMiss(f'{label} missed the target.')
+                else:
+                    raise ValueError(f'{label} exited {result.returncode} without a verdict.')
         if failures:
             raise ValueError('\n'.join(failures))
         return 0
@@ -248,11 +256,10 @@ def public_checks(config, worktree):
     launch = shlex.join([executable, '-E', str(Path(__file__).resolve()), mode, config['scope']])
     pair = config['experiment']
     entry = pair['benchmark_dev']
-    command = shlex.join(['env', '-u', 'BENCH_DEBUG', 'BENCH_DATA=' + bench_data(worktree, 'dev', entry),
+    command = shlex.join(['env', 'BENCH_DEBUG=1', 'BENCH_DATA=' + bench_data(worktree, 'dev', entry),
                           entry, str(worktree / config['scope']), *pair['args'][1:]])
     return (f'From the worktree root run Developer commands with `{launch} COMMAND ...`. '
-            f'Run the easy public check with `{launch} {command}`. '
-            'candidate_ready repeats it on the committed variant. On failure, fix it and retry the same question.')
+            f'Optional offline connectivity check (not scored): `{launch} {command}`.')
 
 
 def public(scope, command, *, require_python):

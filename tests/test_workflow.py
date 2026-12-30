@@ -256,7 +256,10 @@ for private in ('benchmark/scripts/rev', 'benchmark/data/rev', 'benchmark/result
     assert not list(Path(private).glob('*'))
 if 'BENCH_DEBUG' not in os.environ:
     assert 'FIXTURE_TICKET' not in os.environ
-    assert int((solution / 'score').read_text()) > 0
+    value = (solution / 'score').read_text()
+    with (Path.home() / 'public-checks').open('a') as checks:
+        print(value, file=checks)
+    sys.exit(0 if int(value) > 0 else 10)
 ''')
         dev.chmod(0o755)
         if checker is None:

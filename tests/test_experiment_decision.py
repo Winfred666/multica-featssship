@@ -107,6 +107,7 @@ class ExperimentDispatchTests(test_workflow.WorkflowFixture):
 
 class ExperimentFixture(unittest.TestCase):
     experiment = {}
+    direction_reviewer = False
 
     def setUp(self):
         ws = self.ws = PausableWorkflow()
@@ -116,6 +117,9 @@ class ExperimentFixture(unittest.TestCase):
         self.transport = server.call_args.args[1]
         config = ws.read_answers()
         config['directions'] = [dict(name=d, type='exp', questions=['Worth adopting?']) for d in ('trial', 'alternate')]
+        if self.direction_reviewer:
+            created = ws.call('multica', 'agent', 'create', '--name', 'Trial Reviewer', '--runtime-id', ws.ids['runtime'])
+            config['directions'][0]['reviewer_id'] = json.loads(created.stdout)['id']
         ws.write_answers(config)
         ws.installer_package = build('installation', ws.base / 'installer')
         ws.install()
@@ -131,7 +135,8 @@ class ExperimentFixture(unittest.TestCase):
         review, = [row for row in db['issues'].values() if row.get('parent_issue_id') == self.main]
         self.issue = review['id']
         self.source = next(row['id'] for row in db['comments'] if row['issue_id'] == self.issue)
-        self.env = dict(self.main_env, MULTICA_ISSUE_ID=self.issue, MULTICA_AGENT_ID=config_ref(main)['installed_reviewer_id'],
+        reviewer = config['directions'][0].get('reviewer_id', config_ref(main)['installed_reviewer_id'])
+        self.env = dict(self.main_env, MULTICA_ISSUE_ID=self.issue, MULTICA_AGENT_ID=reviewer,
                         MULTICA_COMMENT_ID='')
         self.assertEqual(self.saved()['status'], 'develop')
         self.assertEqual(self.saved()['workdir'], str(ws.repo))

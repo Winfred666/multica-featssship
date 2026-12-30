@@ -7,11 +7,11 @@ from diff_report import CHANGES_GUIDANCE, diff_table, parse_changes
 from featssship import (DELEGATION_KEY, bind_direction, check_feature_diff, check_main, check_repo, check_subject,
                        clean, cli, comment, config_ref, feature_config, git, index_worktree, label_exp, link_config, mention, repo_root)
 from adoption import EVALUATION_KEY, amend, finish, locked_issue, pair_status, push, request_integration, reserve
-from exp_layout import check_pairs, public_checks, run_pair
+from exp_layout import check_pairs, public_checks
 from review_flow import publish_report
 from shipping import COMPLETION_EDGES, approval_options, completion_nodes, require_replay
 from thread import deliver_handoff as artifacts, require_member_answer
-from score import SUBMISSION, attempt_limit, evaluate, needs_heal, report, report_context, to_reviewer
+from score import SUBMISSION, attempt_limit, evaluate, needs_heal, public_failure, report, report_context, to_reviewer
 from sop import Branch, Completed, Option, Parameter, State, Workflow
 
 
@@ -197,11 +197,12 @@ def submitted(args, context):
     child = cli('issue', 'get', state['developer_issue_id'])
     validate_pipeline(repo, commit, child, settings := binding['experiment'])
     visual = visual_reference(child, settings, args)
-    try:
-        run_pair(repo, state['base'], settings, binding['scope'], commit=commit, mode='dev')
-    except ValueError as error:
-        raise context['error']('benchmark_dev', str(error), public_checks(binding, repo)) from None
-    state.update(commit=commit, route=paragraph(args.summary), visual=visual,
+    route = paragraph(args.summary)
+    passed = evaluate(context, public_commit=commit)
+    if not passed:
+        public_failure(context, commit, question, missed=passed is False)
+    state.pop('public_notices', None)
+    state.update(commit=commit, route=route, visual=visual,
                  variant=binding['name'], submission=f"{review_issue_url(context)}#comment-{question}")
     comment(context['issue_id'], f"{state['route']}\n\nCandidate `{commit}`\n\n{diff}", context['native_comment_id'])
     state.pop('finding', None)
@@ -304,7 +305,7 @@ workflow = Workflow(
           owner=lambda context: {'id': context['binding']['delegator_id'], 'name': 'MAIN'}),
     Option('prepare', 'Address development to Developer.', prepare),
     State('develop', SUBMISSION, precheck=observed, owner=developer),
-    Option('candidate_ready', 'Pass benchmark_dev on the commit and submit the public route.', submitted,
+    Option('candidate_ready', 'Submit the public route and run benchmark_dev on the commit.', submitted,
            params=(Parameter('--summary', 'One verbatim method and public checks paragraph'),
                    Parameter('--changes', CHANGES_GUIDANCE),
                    Parameter('--commit', 'Optional full HEAD assertion', required=False),

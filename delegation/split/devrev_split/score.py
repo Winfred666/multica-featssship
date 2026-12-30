@@ -1,12 +1,12 @@
-"""Run the private driver and guide experiment handoffs and reporting."""
+"""Route experiment checks, handoffs and reporting."""
 import shlex
 from pathlib import Path
 
-from exp_layout import DEFAULT_MAX_ATTEMPTS, run_pair
+from exp_layout import BenchmarkMiss, DEFAULT_MAX_ATTEMPTS, run_pair
 from review_flow import report_instructions
-from thread import handoff_on_save
+from thread import handoff_on_save, send_handoff
 
-SUBMISSION = ('After benchmark_dev passes, answer the linked candidate_ready question directly. '
+SUBMISSION = ('Answer the linked candidate_ready question to run the required scored benchmark_dev on your commit. '
               'Do not mention Reviewer or wait for clearance.')
 LOG_RESULT = ('If you received a measured score and can share it, log only that score and, if possible, the OpenList '
               'URI for the result folder on the variant node in work/Project/Solutions/<module>. Keep private results local.')
@@ -36,14 +36,38 @@ def submission(context):
     return details
 
 
-def evaluate(context):
+def public_failure(context, commit, question, missed):
+    """A rejected answer keeps its card open and cannot use the after-save handoff."""
     state, binding = context['state'], context['binding']
+    if missed:
+        owner, issue, parent = binding['developer_id'], state['developer_issue_id'], state['questionnaire']['forwarded_comment_id']
+        message = f'Public DEV target missed on {commit[:12]}.'
+        resume = 'Revise the variant, commit and retry the same candidate_ready question.'
+    else:
+        owner, issue, parent = binding['reviewer_id'], context['issue_id'], state['review_thread']
+        message = f'Public DEV returned no verdict on {commit[:12]}.'
+        resume = (f"Repair benchmark_dev without changing the rules, data or solution. Then mention Developer on "
+                  f"[DEV](mention://issue/{state['developer_issue_id']}) to retry the same candidate_ready question.")
+    notice = commit if missed else question
+    notices = state.setdefault('public_notices', {})
+    if notices.get(owner) != notice:
+        send_handoff(context, owner, message, parent=parent, issue_id=issue, resume=resume)
+        notices[owner] = notice
+        context['save_state']()
+    raise context['error']('benchmark_dev', message, resume) from None
+
+
+def evaluate(context, *, public_commit=None):
+    """Only a completed check can pass or miss. Setup and execution failures require repair."""
+    state, binding = context['state'], context['binding']
+    mode, commit = ('dev', public_commit) if public_commit else ('rev', state['commit'])
     try:
-        code = run_pair(Path(state['worktree']), state['base'], binding['experiment'], binding['scope'],
-                        commit=state['commit'], mode='rev')
-    except (ValueError, OSError):
+        run_pair(Path(state['worktree']), state['base'], binding['experiment'], binding['scope'], commit=commit, mode=mode)
+    except BenchmarkMiss:
+        return False
+    except Exception:
         return None
-    return {0: True, 10: False}.get(code)
+    return True
 
 
 def to_reviewer(context, phase, message):
