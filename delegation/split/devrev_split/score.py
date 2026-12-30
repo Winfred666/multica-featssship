@@ -101,6 +101,9 @@ def report(context):
         f"Target missed on attempt {state['failure_count']}. Assess rework or cancellation.")
     return {'instruction': '\n'.join([
         *submission(context), LOG_RESULT, conclusion, report_instructions(publication),
+        'For reconstruction quality, use dense-visual-grid with public GT, baseline and the pinned candidate. '
+        'If only scores remain, recover matched DEV renders with the project renderer. '
+        'Report a blocked replay rather than substituting a chart or schematic.',
         'Compare the measured candidate with the control (baseline) and at least one alternative. '
         'Summarize the attempt history, identify the best pin and distinguish it from the current revision. '
         'Explain the failure diagnosis and tradeoffs. Flag missing evidence and unsupported gains.',

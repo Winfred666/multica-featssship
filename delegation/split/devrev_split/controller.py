@@ -98,6 +98,8 @@ def prepare(args, context):
     notes = ['Prefer a module dictionary naming responsibilities, inputs and outputs. '
              'Connect the modules in a local pipeline using the project’s format.']
     notes.append('If possible, use route-pipeline-method-d2 to compare with baseline and link the variant to its parent in the solutions tree.')
+    notes.append('For visual reconstruction, keep permitted public DEV geometry or renders outside Git before cleanup. '
+                 'Record case IDs, baseline and variant revisions, and the matched render command with each result.')
     if settings.get('pipeline') or settings.get('require_pipeline'):
         notes.append('Commit the pipeline required by the project.')
     if settings.get('visual_attachment') or settings.get('require_visual'):
