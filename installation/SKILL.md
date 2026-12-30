@@ -4,6 +4,9 @@ description: Install featssship, update MAIN, start a new stage or retire an ins
 metadata: {sop: symbolic}
 ---
 
+Prepare the callback environment to pass [`preflight()`](./guardrails.py)
+and its Python check, [`check_python()`](./project_python.py).
+
 On the active Install issue, run `multica sop run multica-featssship-installation`
 from the shared MAIN checkout outside Multica task workspaces. Add `--thread <UUID>`
 on comments. Keep the featssship source in a separate persistent Git checkout.
