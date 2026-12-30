@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
 from test_workflow import WorkflowFixture
-from install import DUTIES, ROLE_DEFAULTS, agent, role_tools
+from install import DUTIES, agent, role_tools
 from featssship import config_ref, test as run_test
 from exp_layout import MAP, link_benchmarks
 
@@ -22,28 +22,22 @@ class RoleToolsTests(unittest.TestCase):
             self.assertEqual(role_tools('developer', {'runtime_id': 'other', 'mcp_config': {}}, issue), {})
             provision.assert_not_called()
 
-    def test_assigned_codegraph_and_saved_context7_need_only_instructions(self):
-        context7 = ROLE_DEFAULTS['developer']['mcp_config']['mcpServers']['context7']
-        worker = dict(id='dev', runtime_id='remote', instructions='', description='Keep',
-                      mcp_config={'mcpServers': {'context7': context7}})
-        with patch('install.cli', side_effect=[[{'name': 'codegraph'}], {}]) as cli, patch('install.provision') as provision:
-            agent('developer', {'instructions': 'Read the guide'}, {}, worker)
-            provision.assert_not_called()
-            cli.assert_called_with('agent', 'update', 'dev', '--instructions', 'Read the guide', input=None)
-
-    def test_partial_setup_merges_only_missing_tools_and_empty_fields(self):
-        saved = {'other': True, 'mcpServers': {'codegraph': {'command': 'mine'}, 'custom': {}}}
-        worker = dict(id='dev', runtime_id='local', instructions='Keep', description='', mcp_config=saved,
+    def test_reuse_fills_only_empty_fields_with_partial_tools(self):
+        worker = dict(id='dev', runtime_id='remote', instructions='Keep', description='',
+                      mcp_config={'mcpServers': {'codegraph': {'command': 'mine'}}},
                       model='existing', thinking_level='')
-        resolved = {'context7': {'command': 'local-context7'}}
-        with patch('install.cli', side_effect=[[], {'runtime_id': 'local'}, {}]) as cli, \
-                patch('install.provision', return_value=resolved) as provision:
-            agent('developer', {'model': 'new', 'thinking_level': 'high'}, {'assignee_id': 'installer'}, worker)
-            self.assertEqual(list(provision.call_args.args[1]), ['context7'])
-            self.assertEqual(cli.call_args.args, ('agent', 'update', 'dev', '--description', DUTIES['developer'],
-                                                  '--thinking-level', 'high', '--mcp-config-stdin'))
-            self.assertEqual(json.loads(cli.call_args.kwargs['input']),
-                             {'other': True, 'mcpServers': saved['mcpServers'] | resolved})
+        with patch('install.cli') as cli, patch('install.provision') as provision:
+            agent('developer', {'model': 'new', 'thinking_level': 'high'}, {}, worker)
+            provision.assert_not_called()
+            cli.assert_called_once_with('agent', 'update', 'dev', '--description', DUTIES['developer'],
+                                        '--thinking-level', 'high', input=None)
+
+    def test_reuse_surfaces_instruction_update_denial(self):
+        worker = dict(id='dev', instructions='')
+        with patch('install.cli', side_effect=ValueError('permission denied')) as cli:
+            with self.assertRaisesRegex(ValueError, 'permission denied'):
+                agent('developer', {'instructions': 'Read the guide'}, {}, worker)
+            cli.assert_called_once_with('agent', 'update', 'dev', '--instructions', 'Read the guide', input=None)
 
 
 class ReusedInstallationTests(WorkflowFixture):
@@ -52,8 +46,7 @@ class ReusedInstallationTests(WorkflowFixture):
         for role in ('delegator', 'developer', 'reviewer'):
             config[role]['id'] = role
             db['agents'][role] = dict(db['agents'][self.ids['main']], id=role, runtime_id='remote',
-                                      instructions='Keep', description='Keep',
-                                      mcp_config=ROLE_DEFAULTS.get(role, {}).get('mcp_config'))
+                                      instructions='Keep', description='Keep')
         self.db_path.write_text(json.dumps(db))
         self.write_answers(config)
         self.install()

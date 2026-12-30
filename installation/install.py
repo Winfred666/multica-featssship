@@ -102,26 +102,15 @@ def managed_servers(role, settings):
     return {k: v for k, v in defaults.get('mcpServers', {}).items() if requested.get(k) == v}
 
 
-def missing_servers(role, settings, existing):
+def role_tools(role, settings, issue):
     servers = managed_servers(role, settings)
-    if not servers or not existing:
-        return servers
-    if existing.get('mcp_config_redacted'):
-        return {}
-    saved = (existing.get('mcp_config') or {}).get('mcpServers', {})
-    assigned = {s['name'] for s in cli('agent', 'mcp', 'list', existing['id'])}
-    return {name: spec for name, spec in servers.items() if name not in saved and name not in assigned}
-
-
-def role_tools(role, settings, issue, existing=None):
-    missing = missing_servers(role, settings, existing)
-    if not missing:
-        return None if existing else settings.get('mcp_config')
-    runtime = (existing or settings)['runtime_id']
+    if not servers:
+        return settings.get('mcp_config')
+    runtime = settings['runtime_id']
     if runtime != cli('agent', 'get', issue['assignee_id'])['runtime_id']:
         raise ValueError(f'{role}: cannot provision remote runtime {runtime} from the installer. Run on that runtime or supply an explicit MCP configuration.')
-    resolved = provision(repo_root(), missing, issue.get('runtime_path'))
-    config = (existing or settings).get('mcp_config') or {}
+    resolved = provision(repo_root(), servers, issue.get('runtime_path'))
+    config = settings.get('mcp_config', {})
     return {**config, 'mcpServers': config.get('mcpServers', {}) | resolved}
 
 
@@ -141,13 +130,14 @@ def agent(role, settings, issue, existing):
         fields['description'] = DUTIES[role]
     if settings.get('thinking_level'):
         fields['thinking_level'] = settings['thinking_level']
-    tools = role_tools(role, settings, issue, existing)
     if existing:
+        tools = None
         fields = {key: value for key, value in fields.items() if value and key in existing and not existing[key]}
-        if not fields and tools is None:
+        if not fields:
             return existing['id']
         words = ['agent', 'update', existing['id']]
     else:
+        tools = role_tools(role, settings, issue)
         words = ['agent', 'create', '--name', settings['name'], '--runtime-id', settings['runtime_id']]
     for key, value in fields.items():
         words += ['--' + key.replace('_', '-'), value]
@@ -171,7 +161,7 @@ def existing_agents(issue, config, previous, *, overrides=frozenset(), keep=None
 def provisioning_path(issue, config, previous):
     roles = {role: config.get(role, {}) for role in ROLE_DEFAULTS}
     existing = existing_agents(issue, roles, previous)
-    if any(missing_servers(role, settings, existing[role]) for role, settings in roles.items()):
+    if any(not existing[role] and managed_servers(role, settings) for role, settings in roles.items()):
         return runtime_path()
 
 

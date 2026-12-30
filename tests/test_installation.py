@@ -1,8 +1,8 @@
 import json
 from unittest.mock import patch
 
-from test_workflow import MULTICA, WorkflowFixture
-from install import defaults
+from test_workflow import MULTICA, WorkflowFixture, config_ref
+from install import DUTIES, defaults
 
 
 class InstallationTests(WorkflowFixture):
@@ -57,22 +57,27 @@ class InstallationTests(WorkflowFixture):
             agent = agents[config[role]['name']]
             self.assertEqual({key: agent[key] for key in settings}, settings)
 
-    def test_install_fills_only_missing_reused_tools(self):
+    def test_confirm_reuses_reviewer_without_playwright(self):
         db = self.db()
-        db['agents']['reviewer'] = dict(db['agents'][self.ids['main']], id='reviewer', instructions='Keep', mcp_config_redacted=True)
         worker = db['agents'][self.ids['main']]
-        worker['mcp_config'] = {'mcpServers': {'context7': {'command': 'custom'}}}
+        db['agents']['reviewer'] = dict(worker, id='reviewer', instructions='Keep', description='', mcp_config={})
+        worker['mcp_config_redacted'] = True
         self.db_path.write_text(json.dumps(db))
         config = self.read_answers()
         config['delegator']['id'] = config['developer']['id'] = self.ids['main']
         config['reviewer']['id'] = 'reviewer'
         self.write_answers(config)
-        self.install()
-        agents = self.db()['agents']
-        self.assertEqual(agents['reviewer'], db['agents']['reviewer'])
-        added = agents[self.ids['main']]['mcp_config']['mcpServers'].pop('codegraph')
-        self.assertEqual(added['args'], ['serve', '--mcp'])
-        self.assertEqual(agents, db['agents'])
+        self.installer()
+        self.assertEqual(self.installer('publish', '--patch', '{}')['status'], 'outer_decide')
+        self.assertEqual(len(self.db()['issues']), 1)
+        self.assertEqual(self.installer('confirm')['status'], 'finished')
+        result = self.db()
+        db['agents']['reviewer']['description'] = DUTIES['reviewer']
+        self.assertEqual(result['agents'], db['agents'])
+        install, main = result['issues'].values()
+        self.assertEqual(install['status'], 'done')
+        self.assertEqual(main['assignee_id'], self.ids['main'])
+        self.assertEqual(config_ref(main)['installed_reviewer_id'], 'reviewer')
 
     def test_install_rejects_self_review(self):
         config = self.read_answers()
