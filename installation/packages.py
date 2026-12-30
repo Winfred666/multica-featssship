@@ -15,8 +15,25 @@ SEPARATE_CHECKOUTS = 'Use separate Git checkouts for featssship source and targe
 ENGINE_FILES = ('wrapper.py', 'sop.py', 'monitor.py', 'common.py')
 
 
+def declared_name(path):
+    return next(line[6:] for line in path.read_text().splitlines() if line.startswith('name: '))
+
+
 def skill_name(role):
-    return next(line[6:] for line in (SOURCES[role] / 'SKILL.md').read_text().splitlines() if line.startswith('name: '))
+    return declared_name(SOURCES[role] / 'SKILL.md')
+
+
+def bundles(project_id, config, *, installed=None):
+    folder = skill_name('delegation')
+    if installed:
+        legacy = folder + '-' + project_id[:8]
+        if (installed / legacy / 'SKILL.md').is_file():
+            folder = legacy
+    workflows = {'delegation': (folder, config.get('delegation_sop', folder))}
+    for role in ('feature', 'split-feature'):
+        name = skill_name(role)
+        workflows[role] = (name, name)
+    return workflows
 
 
 def main_guide(path):

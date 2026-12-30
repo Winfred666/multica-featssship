@@ -281,6 +281,8 @@ class NextStageTests(WorkflowFixture):
     def test_first_refresh_after_update_keeps_the_draft_source(self):
         self.install()
         main, _, name, env, draft = self.start_batch([{'name': 'draft', 'request': 'Edit message.'}])
+        self.assertIn('`multica sop run multica-featssship`', main['description'])
+        self.assertIn('`multica sop run multica-featssship --thread', (self.skills / name / 'SKILL.md').read_text())
         original = json.loads(draft.read_text())
         self.menu(self.installer('update', '--patch', '{"manual":false}'))
         self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', draft, env=env)
@@ -289,15 +291,22 @@ class NextStageTests(WorkflowFixture):
         row = self.db()['attachments'][config_ref(current, 'sop.' + name)['attachment_id']]
         self.assertEqual(json.loads(row['data']), original)
 
-    def test_published_batch_keeps_its_settings_across_update(self):
+    def test_suffixed_install_keeps_its_pending_batch_and_command_across_update(self):
+        from packages import build
         self.install()
-        main, _, name, env, draft = self.start_batch([{'name': 'pending', 'request': 'Edit message.'}])
+        legacy = 'multica-featssship-' + self.ids['project'][:8]
+        folder = (self.skills / 'multica-featssship').rename(self.skills / legacy)
+        build('delegation', folder, name=legacy)
+        main, _, name, env, draft = self.start_batch([{'name': 'pending', 'request': 'Edit message.'}], name=legacy)
         self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', draft, env=env)
         db = self.db()
         state = config_ref(db['issues'][main['id']], 'sop.' + name)
         reviewed, = json.loads(db['attachments'][state['attachment_id']]['data'])['resolved']
         direction = dict(self.read_answers()['directions'][0], branch_prefix='feat/new', test_command='make new')
+        (folder / 'batch.py').unlink()
         self.menu(self.installer('update', '--patch', json.dumps({'directions': [direction], 'manual': False})))
+        self.assertFalse((self.skills / 'multica-featssship').exists())
+        self.assertEqual(config_ref(self.db()['issues'][main['id']], 'sop.' + name), state)
         self.confirm(name, env)
         child, = [i for i in self.db()['issues'].values() if i.get('parent_issue_id') == main['id']]
         with patch.dict(os.environ, self.env, clear=True):
@@ -306,7 +315,7 @@ class NextStageTests(WorkflowFixture):
         self.assertEqual(self.git(tree, 'branch', '--show-current'), reviewed['branch'])
         self.assertIn(f"Test: `{reviewed['test_command']}`", child['description'])
         self.assertIn('manual', {label['name'] for label in child['labels']})
-        *_, draft = self.start_batch([{'name': 'later', 'request': 'Edit again.'}])
+        *_, draft = self.start_batch([{'name': 'later', 'request': 'Edit again.'}], name=legacy)
         later, = json.loads(draft.read_text())['resolved']
         self.assertEqual((later['branch'], later['test_command'], later['manual']), ('feat/new/later', 'make new', False))
 
@@ -425,6 +434,8 @@ class NextStageTests(WorkflowFixture):
         before = self.db()
         config = self.read_answers()
         previous = json.loads(self.binding.read_text())
+        self.assertIn('`multica sop run custom-dispatch`', before['issues'][previous['main']]['description'])
+        self.assertIn('cannot rename', self.installer('update', '--patch', '{"delegation_sop":"renamed"}')['instruction'])
         (self.skills / DEV / 'config.json').write_text('{"DEBUG": false, "local": true}')
         (self.upstream / GUIDE).write_text(guide.replace('description: ', 'description: Published '))
         self.git(self.upstream, 'commit', '-am', 'Update guidance')

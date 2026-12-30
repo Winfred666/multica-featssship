@@ -11,7 +11,7 @@ from featssship import (ROLE_IDS, active_pair, attachment, check_active, check_r
                         feature_branch, git, link_config, read_config, repo_root, run, with_docs)
 from guardrails import equip, preflight
 from project_python import check_python, link_feature, runtime
-from packages import build, skill_name
+from packages import build, bundles, declared_name, skill_name
 from role_tools import provision, runtime_path
 from thread import save_update
 from uninstall import worktrees
@@ -272,12 +272,6 @@ def project_hooks(config, directory):
         return hooks
 
 
-def bundles(project_id, config):
-    name = 'multica-featssship-' + project_id[:8]
-    return {'delegation': (name, config.get('delegation_sop', name)),
-            **{role: (skill_name(role), skill_name(role)) for role in ('feature', 'split-feature')}}
-
-
 def launch(repo, script, config, issue, main, *args):
     run(runtime(repo, config), '-E', str(script), *args, cwd=repo, input=json.dumps([config, issue, main]))
 
@@ -293,11 +287,15 @@ def deploy(config, issue, root, *, installer=None):
     if root.get('assignee_type') != 'agent':
         raise ValueError('The MAIN root must be assigned to a MAIN agent.')
     exclude_local(repo)
-    workflows = bundles(issue['project_id'], config)
-    command_name = workflows['delegation'][1]
+    directory = repo / '.agents/skills'
+    workflows = bundles(issue['project_id'], config, installed=directory if installer else None)
+    folder, command_name = workflows['delegation']
+    guide = directory / folder / 'SKILL.md'
+    if installer and config_ref(root) and guide.is_file() and declared_name(guide) != command_name:
+        raise ValueError('An update cannot rename the active delegation command.')
     skills = [installation]
     for role, (folder, name) in workflows.items():
-        skills.append(build(role, repo / '.agents/skills' / folder, name=name if role == 'delegation' else None))
+        skills.append(build(role, directory / folder, name=name if role == 'delegation' else None))
     settings = dict(config, install_issue_id=issue.get('id'), main_issue_id=root['id'])
     if command := config.get('verify_command'):
         result = subprocess.run(command, shell=True, cwd=repo, env=check_python(repo, config),

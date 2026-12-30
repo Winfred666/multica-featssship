@@ -7,9 +7,9 @@ import shutil
 from tempfile import TemporaryDirectory
 
 from featssship import active_pair, check_active, git, lock_installation, run
-from install import bundles, launch
+from install import launch
 from project_python import main_root
-from packages import ROOT, SEPARATE_CHECKOUTS, skill_name
+from packages import ROOT, SEPARATE_CHECKOUTS, bundles, skill_name
 
 INSTALLER = skill_name('installation')
 SKILLS = Path('.agents/skills')
@@ -84,7 +84,7 @@ def sync(context, prepare):
                 git(repo, 'clone', '--no-local', str(ROOT.parent), str(source))
         merge(source, scratch, undo)
         config, issue, main = prepare()
-        names = [(INSTALLER, INSTALLER), *bundles(project, config).values()]
+        names = [(INSTALLER, INSTALLER), *bundles(project, config, installed=skills).values()]
         for folder, _ in names:
             live = skills / folder
             if live.exists():

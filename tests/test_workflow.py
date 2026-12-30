@@ -356,14 +356,13 @@ else:
         env.update(MULTICA_ISSUE_ID=child['id'], MULTICA_AGENT_ID=child['assignee_id'], MULTICA_COMMENT_ID='')
         return main, thread, name, env, child
 
-    def start_batch(self, items):
+    def start_batch(self, items, *, name='multica-featssship'):
         db = self.db()
         main = next(row for row in db['issues'].values() if row['title'].startswith('MAIN DEV:'))
         thread = str(uuid.uuid4())
         db['comments'].append({'id': thread, 'issue_id': main['id'], 'parent_id': None,
                                'content': 'Batch request', 'revision': 1})
         self.db_path.write_text(json.dumps(db))
-        name = 'multica-featssship-' + self.ids['project'][:8]
         env = {**self.env, 'MULTICA_ISSUE_ID': main['id'], 'MULTICA_AGENT_ID': main['assignee_id'],
                'MULTICA_WORKSPACE_ID': self.ids['workspace'], 'MULTICA_COMMENT_ID': thread}
         self.call(MULTICA, 'sop', 'run', name, '--thread', thread, '--config', json.dumps({'issues': items}), env=env)
