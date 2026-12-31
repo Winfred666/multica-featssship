@@ -113,7 +113,7 @@ def confirm(args, context):
     try:
         launch(context['repo'], context['sop_dir'] / 'install.py', config, issue, root, '--initial')
         activate(context, issue, root)
-        cli('issue', 'status', context['issue_id'], 'done')
+        cli('issue', 'status', context['issue_id'], 'in_review')
     except (ValueError, OSError, RuntimeError) as error:
         context['notice'] = f'MAIN was created but installation stopped. {error} Use next_stage to recover.'
         return {'phase': 'finished'}

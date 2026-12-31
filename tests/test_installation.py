@@ -75,7 +75,9 @@ class InstallationTests(WorkflowFixture):
         db['agents']['reviewer']['description'] = DUTIES['reviewer']
         self.assertEqual(result['agents'], db['agents'])
         install, main = result['issues'].values()
-        self.assertEqual(install['status'], 'done')
+        self.assertEqual((install['status'], main['status']), ('in_review', 'backlog'))
+        self.assertEqual(main['parent_issue_id'], install['id'])
+        self.assertEqual(config_ref(install, 'sop.multica-featssship-installation')['main_issue_id'], main['id'])
         self.assertEqual(main['assignee_id'], self.ids['main'])
         self.assertEqual(config_ref(main)['installed_reviewer_id'], 'reviewer')
 
