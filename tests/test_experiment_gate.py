@@ -1,7 +1,10 @@
 """Exercise the public gate on the packaged questionnaire."""
+from io import BytesIO
+import json
 import shlex
+from unittest.mock import patch
 
-from test_experiment_decision import ExperimentFixture
+from test_experiment_decision import ExperimentFixture, SKILL
 from exp_layout import run_pair
 
 
@@ -15,7 +18,93 @@ class ExperimentGateTests(ExperimentFixture):
         self.assertEqual(self.measurements, ['6'])
         self.assertEqual(self.wake_targets(), [self.developer, self.reviewer])
 
-    def test_public_failure_retries_same_question_before_measure(self):
+    def miss_callback(self, score):
+        self.prepare()
+        ws = self.ws
+        (self.tree / self.score_path).write_text(score)
+        ws.call('git', 'commit', '-am', 'exp(Ranking): try alpha', cwd=self.tree)
+        assignee = ws.db()['issues'][self.issue]['assignee_id']
+        command, actor = ws.batch_callback(SKILL, dict(self.env, MULTICA_AGENT_ID=assignee),
+                                           'candidate_ready', 'agent', summary='Try a score.',
+                                           changes=json.dumps({self.score_path: 'Sets the score.'}))
+        return command[4:], actor
+
+    def test_interrupted_miss_resumes_only_the_developer_question(self):
+        command, actor = self.miss_callback('3')
+        question = self.saved()['questionnaire']['que_comment_id']
+        get = self.transport.do_GET
+
+        def timeout(request):
+            if request.path.startswith(f'/api/issues/{self.issue}/comments?thread={question}'):
+                return request.send_error(504, 'TLS handshake timed out')
+            get(request)
+
+        with patch.object(self.transport, 'do_GET', timeout):
+            failure = self.step(*command, actor=actor, ok=False)
+        self.assertIn('TLS handshake timed out', failure['error']['message'])
+        self.assertEqual(self.saved()['failure_count'], 1)
+        self.assertEqual(self.wake_targets(), [self.developer])
+        self.assertEqual(self.step(*command, actor=actor)['status'], 'develop')
+        pending = self.saved()
+        self.assertEqual(pending['failure_count'], 1)
+        self.assertNotEqual(pending['questionnaire']['que_comment_id'], question)
+        comments = self.ws.db()['comments']
+        self.assertEqual(self.step(*command, actor=actor)['status'], 'develop')
+        self.assertEqual(self.ws.db()['comments'], comments)
+        self.assertEqual(self.saved(), pending)
+        self.ws.call('git', 'commit', '--allow-empty', '-m', 'exp(Ranking): try alpha', cwd=self.tree)
+        unchanged = self.answer('candidate_ready', 'agent', summary='Try a score.')
+        self.assertEqual(unchanged, dict(status='develop', instruction='End this turn silently.'))
+        self.assertEqual(self.saved()['questionnaire'], pending['questionnaire'])
+        self.assertEqual(self.wake_targets(), [self.developer] * 3)
+        self.assertEqual(self.saved()['failure_count'], 1)
+        self.assertEqual((self.ws.base / 'public-checks').read_text().splitlines(), ['3'])
+        self.assertEqual(self.measurements, ['3'])
+        self.assertEqual(self.candidate(6)['status'], 'report')
+
+    def test_miss_retries_developer_lookup_before_question_closes(self):
+        command, actor = self.miss_callback('3')
+        question = self.saved()['questionnaire']
+        db = self.ws.db()
+        agent = db['agents'].pop(self.developer)
+        self.ws.db_path.write_text(json.dumps(db))
+        failed = self.step(*command, actor=actor, ok=False)
+        self.assertIn(self.developer, failed['error']['message'])
+        self.assertEqual(self.saved()['questionnaire'], question)
+        db = self.ws.db()
+        db['agents'][self.developer] = agent
+        self.ws.db_path.write_text(json.dumps(db))
+        self.assertEqual(self.step(*command, actor=actor)['status'], 'develop')
+        self.assertNotEqual(self.saved()['questionnaire']['que_comment_id'], question['que_comment_id'])
+        self.assertEqual(self.wake_targets(), [self.developer, self.developer])
+        self.assertEqual(self.saved()['failure_count'], 1)
+        self.assertEqual(self.measurements, ['3'])
+
+    def test_public_miss_lost_forward_receipt_does_not_wake_twice(self):
+        command, actor = self.miss_callback('00')
+        post = self.transport.do_POST
+
+        def lost_receipt(request):
+            if request.path == f'/api/issues/{self.child}/comments' and 'args' not in self.saved()['questionnaire']:
+                with patch.object(request, 'wfile', BytesIO()):
+                    post(request)
+                return request.send_error(504, 'Forward response lost')
+            post(request)
+
+        with patch.object(self.transport, 'do_POST', lost_receipt):
+            failed = self.step(*command, actor=actor, ok=False)
+        self.assertIn('Forward response lost', failed['error']['message'])
+        self.assertNotIn('forwarded_comment_id', self.saved()['questionnaire'])
+        comments = self.ws.db()['comments']
+        self.assertEqual(self.step(*command, actor=actor)['status'], 'develop')
+        self.assertEqual(self.wake_targets(), [self.developer, self.developer])
+        self.assertEqual(self.ws.db()['comments'], comments)
+        forward, = [row for row in comments if 'target missed' in row['content']]
+        self.assertEqual(self.saved()['questionnaire']['forwarded_comment_id'], forward['id'])
+        self.assertEqual((self.ws.base / 'public-checks').read_text().splitlines(), ['00'])
+        self.assertEqual(self.measurements, [])
+
+    def test_public_miss_forwards_a_new_question_before_measure(self):
         self.prepare()
         ws = self.ws
         before = self.saved()
@@ -30,45 +119,55 @@ class ExperimentGateTests(ExperimentFixture):
         reviewer = ws.repo / self.paths['benchmark_rev']
         original = reviewer.read_text()
         reviewer.unlink()
-        failed = self.answer('candidate_ready', 'agent', summary='Zero.', ok=False)
-        self.assertIn('target missed', failed['error']['message'])
-        self.assertEqual(failed['error']['code'], 'benchmark_dev')
+        miss = self.answer('candidate_ready', 'agent', summary='Zero.')
+        self.assertEqual(miss, dict(status='develop', instruction='End this turn silently.'))
         pending = self.saved()
-        self.assertEqual(pending['status'], 'develop')
-        self.assertEqual(pending['questionnaire'], before['questionnaire'])
+        card = pending['questionnaire']
+        self.assertNotEqual(card['que_comment_id'], before['questionnaire']['que_comment_id'])
         self.assertFalse({'commit', 'submission', 'passed', 'failure_count'} & pending.keys())
+        notice, = [row for row in ws.db()['comments'] if 'target missed' in row['content']]
+        self.assertEqual((notice['issue_id'], notice['parent_id']), (self.child, before['developer_thread']))
+        self.assertEqual(notice['id'], card['forwarded_comment_id'])
+        self.assertIn('Revise', notice['content'])
+        self.assertIn('#comment-' + card['que_comment_id'], notice['content'])
+        for _ in range(2):
+            self.assertEqual(self.answer('candidate_ready', 'agent', summary='Zero.'), miss)
+        correction, = [row for row in ws.db()['comments'] if 'Variant unchanged' in row['content']]
+        self.assertEqual(correction['parent_id'], notice['id'])
+        self.assertIn('Revise', correction['content'])
+        self.assertEqual(self.saved()['questionnaire'], card)
         self.assertEqual(self.measurements, [])
         self.assertEqual((ws.base / 'public-checks').read_text().splitlines(), ['00'])
-        self.assertEqual(self.wake_targets(), [self.developer, self.developer])
-        notice, = [row for row in ws.db()['comments'] if 'target missed' in row['content']]
-        self.assertEqual((notice['issue_id'], notice['parent_id']), (self.child, before['questionnaire']['forwarded_comment_id']))
-        self.assertEqual(notice['trigger_outcomes'], [dict(target_id=self.developer, status='queued')])
+        self.assertEqual(self.wake_targets(), [self.developer] * 3)
         self.assertEqual(self.candidate(5)['status'], 'repair')
         repair = self.saved()
         self.assertFalse({'questionnaire', 'passed', 'failure_count'} & repair.keys())
         self.assertNotIn('featssship.experiment_evaluation', ws.db()['issues'][self.issue]['metadata'])
-        self.assertEqual(self.wake_targets(), [self.developer, self.developer, self.reviewer])
+        self.assertEqual(self.wake_targets(), [self.developer] * 3 + [self.reviewer])
         self.assertIn('repair', self.step()['instruction'])
+        reviewer.write_text('#!/bin/sh\necho unpublished-output >&2\nexit 27\n')
+        reviewer.chmod(0o755)
         self.assertEqual(self.step('measure')['status'], 'repair')
+        self.assertNotIn('unpublished-output', str(ws.db()))
+        self.assertNotIn('failure_count', self.saved())
         ws.call(*shlex.split(rerun), cwd=self.tree)
         reviewer.write_text(original)
-        reviewer.chmod(0o755)
         self.assertEqual(self.step('measure')['status'], 'report')
         self.assertEqual(self.saved()['commit'], repair['commit'])
-        self.assertEqual(self.wake_targets(), [self.developer, self.developer, self.reviewer])
+        self.assertEqual(self.wake_targets(), [self.developer] * 3 + [self.reviewer])
         self.assertEqual(self.measurements, ['5'])
 
     def test_missing_public_checker_wakes_reviewer_before_execution(self):
         self.prepare()
         before = self.saved()
         (self.ws.repo / self.paths['benchmark_dev']).unlink()
-        failed = self.candidate(6, ok=False)
-        self.assertIn('no verdict', failed['error']['message'])
+        self.assertEqual(self.candidate(6)['status'], 'develop')
+        self.assertEqual(self.answer('candidate_ready', 'agent', summary='Retry.')['status'], 'develop')
         self.assertEqual(self.wake_targets(), [self.developer, self.reviewer])
         self.assertEqual(self.saved()['questionnaire'], before['questionnaire'])
         self.assertEqual(self.measurements, [])
 
-    def test_unscored_public_check_wakes_direction_reviewer_once(self):
+    def test_public_script_error_guides_developer_once_without_counting(self):
         self.prepare()
         self.candidate(3)
         before = self.saved()
@@ -76,32 +175,28 @@ class ExperimentGateTests(ExperimentFixture):
         original = checker.read_text()
         error = '#!/bin/sh\necho unpublished-output\necho unpublished-output >&2\nexit 23\n'
         checker.write_text(error)
-        failed = self.candidate(7, ok=False)
-        self.assertIn('no verdict', failed['error']['message'])
-        self.assertNotIn('unpublished-output', str(failed))
-        self.assertEqual(self.wake_targets(), [self.developer, self.developer, self.reviewer])
+        retry = self.candidate(7)
+        self.assertEqual(retry, dict(status='develop', instruction='End this turn silently.'))
+        self.assertEqual(self.answer('candidate_ready', 'agent', summary='Retry.'), retry)
+        self.assertEqual(self.wake_targets(), [self.developer] * 3)
+        self.assertEqual(self.saved()['questionnaire'], before['questionnaire'])
         checker.write_text('#!/bin/sh\nexit 10\n')
-        for _ in range(2):
-            miss = self.answer('candidate_ready', 'agent', summary='Retry.', ok=False)
-            self.assertIn('target missed', miss['error']['message'])
-        checker.write_text(error)
-        self.answer('candidate_ready', 'agent', summary='Retry.', ok=False)
+        self.assertEqual(self.answer('candidate_ready', 'agent', summary='Retry.')['status'], 'develop')
         pending = self.saved()
-        self.assertEqual(pending['status'], 'develop')
-        self.assertEqual(pending['questionnaire'], before['questionnaire'])
+        self.assertNotEqual(pending['questionnaire'], before['questionnaire'])
         self.assertEqual(pending['failure_count'], 1)
         self.assertFalse({'commit', 'submission', 'passed'} & pending.keys())
         self.assertEqual(self.measurements, ['3'])
-        self.assertEqual(self.wake_targets(), [self.developer, self.developer, self.reviewer, self.developer])
+        self.assertEqual(self.wake_targets(), [self.developer] * 4)
         db = self.ws.db()
         self.assertNotIn('unpublished-output', str(db))
-        notice, = [row for row in db['comments'] if 'no verdict' in row['content']]
-        self.assertEqual(notice['issue_id'], self.issue)
-        self.assertEqual(notice['trigger_outcomes'], [dict(target_id=self.reviewer, status='queued')])
+        notice, = [row for row in db['comments'] if 'DEV returned no score' in row['content']]
+        self.assertEqual(notice['issue_id'], self.child)
+        self.assertIn('public check', notice['content'])
+        self.assertEqual(notice['trigger_outcomes'], [dict(target_id=self.developer, status='queued')])
         checker.write_text(original)
-        self.assertEqual(self.answer('candidate_ready', 'agent', summary='Retry.')['status'], 'report')
-        self.assertEqual(self.measurements, ['3', '7'])
-        self.assertNotIn('public_notices', self.saved())
+        self.assertEqual(self.candidate(8)['status'], 'report')
+        self.assertEqual(self.measurements, ['3', '8'])
 
 
 class ExperimentAttemptTests(ExperimentFixture):

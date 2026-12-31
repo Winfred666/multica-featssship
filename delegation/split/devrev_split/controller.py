@@ -11,7 +11,7 @@ from exp_layout import check_pairs, public_checks
 from review_flow import publish_report
 from shipping import COMPLETION_EDGES, approval_options, completion_nodes, require_replay
 from thread import deliver_handoff as artifacts, require_member_answer
-from score import SUBMISSION, attempt_limit, evaluate, needs_heal, public_failure, report, report_context, to_reviewer
+from score import SUBMISSION, evaluate, needs_heal, public_repair, report, report_context, resume_miss, retry_question, revise, to_reviewer
 from sop import Branch, Completed, Option, Parameter, State, Workflow
 
 
@@ -116,8 +116,7 @@ def developer(context):
     state, binding = context['state'], context['binding']
     content = mention(binding['developer_id'])
     if state.get('finding'):
-        attempt = f" Attempt {state['failure_count']} of {attempt_limit(context)}" if state.get('failure_count') else ''
-        content += f"{attempt} ({state['previous_commit'][:12]}) {state['finding']}"
+        content += f" ({state['previous_commit'][:12]}) {state['finding']}"
     return {'id': binding['developer_id'], 'issue_id': state['developer_issue_id'], 'thread': state['developer_thread'],
             'content': content}
 
@@ -153,13 +152,6 @@ def visual_reference(child, settings, args):
         raise ValueError('Link the required image to the Developer issue.')
 
 
-def current_question(context):
-    question = context['state'].get('questionnaire', {}).get('que_comment_id')
-    if not question or not context['native_comment_id'] or context['native_issue_id'] != context['issue_id']:
-        raise ValueError('Answer the native questionnaire on the Reviewer issue.')
-    return question
-
-
 def review_issue_url(context):
     from common import request
 
@@ -173,7 +165,14 @@ def review_issue_url(context):
 
 def submitted(args, context):
     state, binding = context['state'], context['binding']
-    question = current_question(context)
+    reply = context['native_comment_id']
+    if not reply or context['native_issue_id'] != context['issue_id']:
+        raise ValueError('Answer the native questionnaire on the Reviewer issue.')
+    if reply == state.get('miss', {}).get('reply'):
+        return
+    publication = state.get('questionnaire', {})
+    if not (question := publication.get('que_comment_id')) or 'args' in publication:
+        raise ValueError('Answer the current Developer questionnaire on the Reviewer issue.')
     if 'commit' in state:
         if args.commit and args.commit != state['commit']:
             raise ValueError('Retry the pinned candidate commit.')
@@ -191,7 +190,7 @@ def submitted(args, context):
     if not check_feature_diff(repo, binding, state['base'], commit):
         raise ValueError('Commit actual changes in the prepared variant folder before answering.')
     if state.get('previous_commit') and not check_feature_diff(repo, binding, state['previous_commit'], commit):
-        raise ValueError('Revise the prepared variant before resubmitting it.')
+        return retry_question(context, 'Variant unchanged. Revise the variant and commit it before retrying.')
     check_subject(repo, binding, commit)
     diff = diff_table(repo, state['base'], commit, parse_changes(args.changes))
     child = cli('issue', 'get', state['developer_issue_id'])
@@ -199,33 +198,33 @@ def submitted(args, context):
     visual = visual_reference(child, settings, args)
     route = paragraph(args.summary)
     passed = evaluate(context, public_commit=commit)
-    if not passed:
-        public_failure(context, commit, question, missed=passed is False)
-    state.pop('public_notices', None)
+    if passed is None:
+        return public_repair(context, commit)
+    state.pop('notice', None)
+    if passed is False:
+        context['public_miss'] = commit
+        return
     state.update(commit=commit, route=route, visual=visual,
                  variant=binding['name'], submission=f"{review_issue_url(context)}#comment-{question}")
-    comment(context['issue_id'], f"{state['route']}\n\nCandidate `{commit}`\n\n{diff}", context['native_comment_id'])
     state.pop('finding', None)
+    state.pop('miss', None)
+    comment(context['issue_id'], f"{route}\n\nCandidate `{commit}`\n\n{diff}", reply)
     context['save_state']()
-
-
-def revise(state, finding):
-    state['previous_commit'] = state.pop('commit')
-    state['finding'] = finding
-    for key in ('passed', 'baseline_score', 'report_id', 'report_digest', 'submission', 'route', 'visual'):
-        state.pop(key, None)
-    return {'phase': 'develop', 'this_round_reply_guidance': 'End this turn silently.'}
 
 
 def measure(args, context):
     """```dot
-    digraph measure { pinned_commit -> driver -> measurement;
+    digraph measure { pinned_commit -> driver -> measurement; public_miss -> measurement; saved_miss -> measurement;
         measurement -> repair [label="setup failure or no score"];
         measurement -> report [label="pass"];
         measurement -> failure_report [label="miss at or beyond max_attempts"];
-        measurement -> develop [label="miss below max_attempts"]; }
+        measurement -> develop [label="public miss, saved miss or miss below max_attempts"]; }
     ```"""
     state = context['state']
+    if commit := context.get('public_miss'):
+        return revise(context, 'Public DEV target missed. Revise the variant, commit and resubmit.', public_commit=commit)
+    if 'miss' in state:
+        return resume_miss(state)
     if 'passed' not in state:
         passed = evaluate(context)
         if passed is None:
@@ -234,7 +233,7 @@ def measure(args, context):
         state['failure_count'] = 0 if passed else state.get('failure_count', 0) + 1
         context['save_state']()
     if not state['passed'] and not needs_heal(context):
-        return revise(state, 'Target missed. Revise the variant and resubmit.')
+        return revise(context, 'Target missed. Revise the variant, commit and resubmit.')
     evidence = {key: state[key] for key in ('variant', 'base', 'commit', 'route', 'submission', 'visual',
                                            'passed', 'failure_count')}
     settings = context['binding'].get('experiment', {})
@@ -296,7 +295,7 @@ def decide(args, context):
         return request_integration(context)
     if args.event == 'rework':
         pair_status(context, 'in_progress')
-        return revise(state, args.finding)
+        return revise(context, args.finding)
     return finish(args, context)
 
 

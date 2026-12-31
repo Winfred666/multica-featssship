@@ -1,13 +1,15 @@
 """Route experiment checks, handoffs and reporting."""
+import os
 import shlex
 from pathlib import Path
 
 from exp_layout import BenchmarkMiss, DEFAULT_MAX_ATTEMPTS, run_pair
+from featssship import cli, repo_root
 from review_flow import report_instructions
 from thread import handoff_on_save, send_handoff
 
-SUBMISSION = ('Answer the linked candidate_ready question to run the required scored benchmark_dev on your commit. '
-              'Do not mention Reviewer or wait for clearance.')
+SUBMISSION = ('Answer the linked candidate_ready question to run benchmark_dev on your commit. '
+              'Contact Reviewer only if the public checker needs repair.')
 LOG_RESULT = ('If you received a measured score and can share it, log only that score and, if possible, the OpenList '
               'URI for the result folder on the variant node in work/Project/Solutions/<module>. Keep private results local.')
 AUDIT = ('Target met. Inspect the pinned commit against the task and review questions without editing it. '
@@ -36,25 +38,59 @@ def submission(context):
     return details
 
 
-def public_failure(context, commit, question, missed):
-    """A rejected answer keeps its card open and cannot use the after-save handoff."""
+def revise(context, finding, *, public_commit=None):
+    state = context['state']
+    state['previous_commit'] = public_commit or state.pop('commit')
+    if not public_commit and state.get('failure_count'):
+        finding = f"Attempt {state['failure_count']} of {attempt_limit(context)}. {finding}"
+    state['finding'] = finding
+    if context['phase'] == 'develop':
+        state['miss'] = dict(reply=context['native_comment_id'], question=state['questionnaire']['que_comment_id'])
+    for key in ('passed', 'baseline_score', 'report_id', 'report_digest', 'submission', 'route', 'visual'):
+        state.pop(key, None)
+    return {'phase': 'develop', 'this_round_reply_guidance': 'End this turn silently.'}
+
+
+def resume_miss(state):
+    """Only the original question can still need acceptance. Leave publication to the native renderer."""
+    card = state.get('questionnaire', {})
+    question = card.get('que_comment_id')
+    if question == state['miss']['question'] and 'args' not in card:
+        return {'phase': 'develop', 'this_round_reply_guidance': 'End this turn silently.'}
+    if question and 'args' not in card and not card.get('forwarded_comment_id'):
+        owner = state['owner']
+        replies = cli('issue', 'comment', 'list', owner['issue_id'], '--thread', owner['thread'], '--full')
+        for reply in replies:
+            if (reply.get('parent_id') == owner['thread'] and reply['content'].startswith(owner['content'] + '\n\n[Question](')
+                    and reply['content'].endswith(f'#comment-{question})')):
+                card['forwarded_comment_id'] = reply['id']
+                break
+    return {'accepted': False, 'returncode': 0, 'this_round_reply_guidance': 'End this turn silently.'}
+
+
+def retry_question(context, message, *, reviewer=False):
+    """Keep the same question open without turning an expected correction into a failed remote task."""
     state, binding = context['state'], context['binding']
-    if missed:
-        owner, issue, parent = binding['developer_id'], state['developer_issue_id'], state['questionnaire']['forwarded_comment_id']
-        message = f'Public DEV target missed on {commit[:12]}.'
-        resume = 'Revise the variant, commit and retry the same candidate_ready question.'
-    else:
-        owner, issue, parent = binding['reviewer_id'], context['issue_id'], state['review_thread']
-        message = f'Public DEV returned no verdict on {commit[:12]}.'
-        resume = (f"Repair benchmark_dev without changing the rules, data or solution. Then mention Developer on "
-                  f"[DEV](mention://issue/{state['developer_issue_id']}) to retry the same candidate_ready question.")
-    notice = commit if missed else question
-    notices = state.setdefault('public_notices', {})
-    if notices.get(owner) != notice:
+    card = state['questionnaire']
+    notice = [card['que_comment_id'], message]
+    if state.get('notice') != notice:
+        if reviewer:
+            owner, issue, parent = binding['reviewer_id'], context['issue_id'], state['review_thread']
+            resume = f"Then ask Developer on [DEV](mention://issue/{state['developer_issue_id']}) to retry the same question."
+        else:
+            owner, issue, parent = binding['developer_id'], state['developer_issue_id'], card['forwarded_comment_id']
+            resume = 'Answer the same linked candidate_ready question.'
         send_handoff(context, owner, message, parent=parent, issue_id=issue, resume=resume)
-        notices[owner] = notice
-        context['save_state']()
-    raise context['error']('benchmark_dev', message, resume) from None
+        state['notice'] = notice
+    return {'accepted': False, 'returncode': 0, 'this_round_reply_guidance': 'End this turn silently.'}
+
+
+def public_repair(context, commit):
+    script = repo_root() / context['binding']['experiment']['benchmark_dev']
+    if not script.is_file() or script.resolve() != script or not os.access(script, os.X_OK):
+        return retry_question(context, 'Restore benchmark_dev as a local executable on MAIN.', reviewer=True)
+    return retry_question(context, f'DEV returned no score on {commit[:12]}. Run the public check from the DEV issue. '
+                          'Fix the variant or ask Reviewer to repair the checker.')
 
 
 def evaluate(context, *, public_commit=None):
