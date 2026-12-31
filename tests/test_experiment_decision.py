@@ -107,6 +107,7 @@ class ExperimentDispatchTests(test_workflow.WorkflowFixture):
 
 class ExperimentFixture(unittest.TestCase):
     experiment = {}
+    issue_fields = {}
     direction_reviewer = False
 
     def setUp(self):
@@ -125,7 +126,7 @@ class ExperimentFixture(unittest.TestCase):
         ws.install()
         self.paths = ws.experiment_paths(solution='solution/ranking/alpha/')
         self.score_path = self.paths['args'][0] + 'score'
-        request = dict(name='alpha', direction='trial', module='Ranking', action='try alpha',
+        request = dict(self.issue_fields, name='alpha', direction='trial', module='Ranking', action='try alpha',
                        request='Write an integer of at least 5 in score.', manual=False, experiment=self.paths | self.experiment)
         main, self.thread, name, self.main_env, path = ws.start_batch([request])
         self.main = main['id']

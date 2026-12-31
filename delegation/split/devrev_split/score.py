@@ -16,6 +16,15 @@ AUDIT = ('Target met. Inspect the pinned commit against the task and review ques
          'Otherwise submit the adoption report this turn for human approval.')
 
 
+def mutation_guidance(binding):
+    lines = ['Record each variant’s parent, change, DEV evidence and comparison with the parent in the solutions tree. '
+             'Use only public information with outside tools or researchers.']
+    for step in binding.get('mutation_recipe', []):
+        label = 'Required' if step['required'] else 'Optional'
+        lines.append(f"- {label}: {step['hint'].strip()}")
+    return '\n'.join(lines)
+
+
 def attempt_limit(context):
     return context['binding']['experiment'].get('max_attempts', DEFAULT_MAX_ATTEMPTS)
 

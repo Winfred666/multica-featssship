@@ -99,7 +99,8 @@ def request_config(batch, installed=None, *, index):
     config = {key: value for key, value in batch.items() if key not in ('issues', 'resolved')} | batch['issues'][index]
     installed = installed if installed is not None else read_config(config['source'])
     docs = docs_direction(directions := installed['directions'])
-    project = [d['name'] for d in directions if d['name'] != docs]
+    project = [d['name'] for d in directions if d['name'] != docs
+               and not (installed.get('exp_enabled') and d['name'] == 'bench_anchor')]
     name = config.get('direction', project[0] if len(project) == 1 else None)
     selected = next((d for d in directions if d['name'] == name), {})
     result = {key: installed[key] for key in ('repository', 'tech_stack') if key in installed}
@@ -110,6 +111,12 @@ def request_config(batch, installed=None, *, index):
     result['developer_id'] = selected.get('developer_id', result['developer_id'])
     result.update(config, docs_direction=docs, prerequisites=selected.get('prerequisites', []), type=selected.get('type', 'dev'))
     result.pop('sandbox', None)
+    if 'mutation_recipe' in config:
+        recipe = config['mutation_recipe']
+        if result['type'] != 'exp' or not isinstance(recipe, list) or any(
+                not isinstance(step, dict) or step.keys() != {'required', 'hint'} or not isinstance(step['required'], bool)
+                or not isinstance(step['hint'], str) or not step['hint'].strip() for step in recipe):
+            raise ValueError(f'issues[{index}].mutation_recipe is EXP-only. Use a list of steps with a required boolean and a nonblank hint.')
     if selected and result['type'] == 'dev':
         title = re.sub(r'^(?:(?:dev-|rev-|Develop:)\s*)+', '', ' '.join(config.get('title', '').splitlines()).strip())
         prefix = re.fullmatch(r'([a-z]+)(?:\([^()]*\))?:\s*(.*)', title)

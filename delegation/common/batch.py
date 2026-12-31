@@ -17,7 +17,7 @@ from wrapper import save_state, state_key
 
 FIELDS = {**dict.fromkeys(('name', 'request', 'direction', 'title', 'module', 'action', 'scope', 'github_issue',
                            'branch', 'review_question_profile', 'parent_branch', 'developer_id'), str),
-          'manual': bool, 'experiment': dict, 'sandbox': dict, 'questions': list}
+          'manual': bool, 'experiment': dict, 'sandbox': dict, 'questions': list, 'mutation_recipe': list}
 DRAFT_PROMPT = ('Read <file path>. Edit only issues offline. Use refresh --config-file PATH for outer confirmation '
                 'or hotpatch for one explicitly requested short patch. '
                 f'{EXP_PROMPT} '

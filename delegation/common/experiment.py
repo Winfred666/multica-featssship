@@ -4,6 +4,7 @@ import shlex
 import shutil
 from pathlib import Path
 
+from directions import ANCHOR, ANCHOR_GUIDE
 from exp_layout import SUBMISSION, public_checks, run_pair, select_pair, variant_scope
 from project_python import main_root
 from featssship import (DELEGATION_KEY, bind_direction, check_repo, cli, comment, config_ref, feature_config, git, index_worktree,
@@ -93,8 +94,11 @@ def prepare(review, request, repo, common, state):
                    f'Commit with `git commit -m {shlex.quote(binding["title"])}`. '
                    f'For each submission, inspect `git diff --numstat {base} HEAD`. '
                    f'{SUBMISSION} No integration or push-to-main.\n\n' + public_checks(binding, worktree))
+    anchor = repo / ANCHOR
+    comparison = (f'\n\nUse MAIN’s ignored public `{anchor}` per `{repo / ANCHOR_GUIDE}`. Fill only the Variant column.'
+                  if anchor.is_file() else '')
     for issue_id, brief in ((child_id, description), (review_id, review_description)):
-        cli('issue', 'update', issue_id, '--description-stdin', '--status', 'in_progress', '--no-start', input=brief)
+        cli('issue', 'update', issue_id, '--description-stdin', '--status', 'in_progress', '--no-start', input=brief + comparison)
 
 
 def dispatch_experiment(child, request):

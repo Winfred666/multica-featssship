@@ -6,6 +6,38 @@ from unittest.mock import patch
 
 from test_experiment_decision import ExperimentFixture, SKILL
 from exp_layout import run_pair
+from featssship import DELEGATION_KEY
+
+
+class ExperimentRecipeTests(ExperimentFixture):
+    issue_fields = dict(mutation_recipe=[
+        dict(required=False, hint='Ask Community Researcher about alternatives.'),
+        dict(required=True, hint='Test one change on the same cases.'),
+    ])
+
+    def test_approved_recipe_reaches_each_developer_question_once(self):
+        self.prepare()
+        db = self.ws.db()
+        batch = self.ws.document(db['issues'][self.child], DELEGATION_KEY)
+        for item in (batch['issues'][0], batch['resolved'][0]):
+            self.assertEqual(item['mutation_recipe'], self.issue_fields['mutation_recipe'])
+        self.assertNotIn('Community Researcher', db['issues'][self.child]['description'])
+        self.assertEqual(self.candidate('00')['status'], 'develop')
+        self.assertEqual(self.candidate(3)['status'], 'develop')
+        self.assertEqual(self.candidate(6)['status'], 'report')
+        self.assertEqual(self.step('rework', '--finding', 'Check ties.')['status'], 'develop')
+        self.assertEqual(self.wake_targets(), [self.developer] * 3 + [self.reviewer, self.developer])
+        first, public, scored, rework = [r['content'] for r in self.ws.db()['comments']
+                                         if r['issue_id'] == self.child and '[Question]' in r['content']]
+        self.assertIn('Public DEV target missed', public)
+        self.assertIn('Attempt 1 of 5', scored)
+        self.assertIn('Check ties.', rework)
+        for prompt in (first, public, scored, rework):
+            self.assertIn('parent, change, DEV evidence and comparison', prompt)
+            self.assertIn('only public information', prompt)
+            self.assertEqual([line for line in prompt.splitlines() if line.startswith('- ')], [
+                '- Optional: Ask Community Researcher about alternatives.',
+                '- Required: Test one change on the same cases.'])
 
 
 class ExperimentGateTests(ExperimentFixture):

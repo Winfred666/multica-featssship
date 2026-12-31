@@ -37,11 +37,10 @@ def bundles(project_id, config, *, installed=None):
 
 
 def main_guide(path):
-    intro, heading, section = path.read_text().partition('## Before dispatching EXP\n\n')
+    intro, heading, _ = path.read_text().partition('## Before dispatching EXP\n\n')
     if heading:
         intro = intro.replace('Only a human can\nconfirm.', 'An external respondent can confirm the batch.')
-        _, separator, tail = section.rpartition('\n\n')
-        path.write_text(intro + heading + EXP_PROMPT + separator + tail)
+        path.write_text(intro + heading + EXP_PROMPT + '\n')
 
 
 def build(role, destination, *, name=None, settings=None):

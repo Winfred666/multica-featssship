@@ -1,8 +1,26 @@
-"""Select the documentation direction and retain the routing of pinned batches."""
+"""Installer directions and routing for pinned batches."""
 import re
+from pathlib import Path
 
+ANCHOR = Path('benchmark/result/dev/bench_anchor/anchor.json')
+ANCHOR_GUIDE = Path('.agents/skills/multica-featssship-installation/delegation/bench-anchor/SKILL.md')
 LEGACY_SCOPE = 'Explicitly requested Markdown documentation anywhere in the repository.'
 DOCS_SCOPE = 'Explicitly requested documentation in any format, including .md and .markdown anywhere in the repository.'
+
+
+def with_bench_anchor(directions):
+    for direction in directions:
+        if direction.get('name') == 'bench_anchor':
+            if direction.get('type', 'dev') != 'dev':
+                raise ValueError('bench_anchor must be a DEV direction.')
+            return directions
+    return [*directions, {
+        'name': 'bench_anchor', 'type': 'dev', 'branch_prefix': 'feat/bench_anchor',
+        'scope': (f'Follow the bench_anchor setup in MAIN’s `{ANCHOR_GUIDE}`. '
+                  f'Save the ignored public anchor at `{ANCHOR}` in the MAIN checkout.'),
+        'test_command': 'git diff --check',
+        'questions': ['Does the public anchor reproduce the matched ground truth and baseline with Variant blank?'],
+    }]
 
 
 def docs_direction(directions):

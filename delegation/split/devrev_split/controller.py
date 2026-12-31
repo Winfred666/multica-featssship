@@ -10,7 +10,7 @@ from review_flow import publish_report
 from shipping import (COMPLETION_EDGES, approval_options, completion_nodes, delegator, developer, main_thread,
                       require_replay, reviewer)
 from thread import deliver_handoff as artifacts
-from score import (approval_view, evaluate, needs_heal, public_repair, recover_forward, report, report_context,
+from score import (approval_view, evaluate, mutation_guidance, needs_heal, public_repair, recover_forward, report, report_context,
                    retry_question, revise, to_reviewer)
 from sop import Branch, Completed, Option, Parameter, State, Workflow
 
@@ -56,7 +56,7 @@ def developer_view(context):
     content = mention(binding['developer_id'])
     if state.get('finding'):
         content += f" ({state['previous_commit'][:12]}) {state['finding']}"
-    instruction = content + '\n\n' + SUBMISSION
+    instruction = content + '\n\n' + mutation_guidance(binding) + '\n\n' + SUBMISSION
     return {'instruction': instruction}
 
 

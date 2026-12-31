@@ -6,10 +6,40 @@ from unittest.mock import patch
 
 from test_workflow import MULTICA, WorkflowFixture
 from exp_layout import MAP, check_pairs
+from packages import build
 from featssship import DELEGATION_KEY, config_ref, feature_config, link_config, request_config
 
 
+GUIDE = '.agents/skills/multica-featssship-installation/delegation/bench-anchor/SKILL.md'
+
+
 class DelegationScopeTests(WorkflowFixture):
+    def test_bench_anchor_is_one_normal_dev_direction(self):
+        self.installer_package = build('installation', self.repo / '.agents/skills/multica-featssship-installation')
+        self.write_answers(dict(self.read_answers(), directions=[dict(name='trial', type='exp')]))
+        self.installer()
+        self.installer('publish', '--patch', '{}')
+        directions = self.read_answers()['directions']
+        anchor, = [d for d in directions if d['name'] == 'bench_anchor']
+        self.assertEqual(anchor['type'], 'dev')
+        self.installer('request_edit', '--change-request', 'Customize the check.')
+        anchor['test_command'] = 'git status --short'
+        self.installer('publish', '--patch', json.dumps(dict(directions=directions)))
+        self.installer('confirm')
+        self.assertEqual([d for d in self.read_answers()['directions'] if d['name'] == 'bench_anchor'], [anchor])
+        self.call('git', 'push', 'origin', 'main')
+        main, _, name, env, path = self.start_batch([
+            dict(name='setup', direction='bench_anchor', request='Set up the benchmark.')])
+        self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', path, env=env)
+        self.confirm(name, env)
+        child, = [r for r in self.db()['issues'].values() if r.get('parent_issue_id') == main['id']]
+        self.assertEqual(child['title'], 'feat(bench_anchor): setup')
+        self.assertIn(anchor['test_command'], child['description'])
+        self.assertIn('benchmark/result/dev/bench_anchor/anchor.json', child['description'])
+        self.assertIn('multica sop run multica-featssship-develop-review', child['description'])
+        self.assertIn(GUIDE, child['description'])
+        self.assertTrue((self.repo / GUIDE).is_file())
+
     def test_retry_after_pair_activation_publishes_one_question(self):
         skill = 'multica-featssship-devrev-split'
         self.write_answers(dict(self.read_answers(), directions=[dict(name='trial', type='exp')]))
@@ -50,6 +80,8 @@ class DelegationScopeTests(WorkflowFixture):
         forward, = [row for row in resumed['comments'] if '[Question](' in row['content']]
         self.assertEqual(forward['issue_id'], pending['developer_issue_id'])
         self.assertEqual(forward['id'], state['questionnaire']['forwarded_comment_id'])
+        self.assertNotIn('anchor.json', review['description'])
+        self.assertNotIn('anchor.json', resumed['issues'][forward['issue_id']]['description'])
 
         tree = Path(state['worktree'])
         folder = tree / 'solution/one'
@@ -68,6 +100,10 @@ class DelegationScopeTests(WorkflowFixture):
         config['directions'].append(dict(name='trial', type='exp', experiment=dict(require_pipeline=True, require_visual=True)))
         self.write_answers(config)
         self.install()
+        anchor = self.repo / 'benchmark/result/dev/bench_anchor/anchor.json'
+        anchor.parent.mkdir(parents=True)
+        anchor.write_text('{}')
+        self.call('git', 'check-ignore', anchor)
         target = 'Reduce curve overshoot. Deliver a clipping function that preserves both endpoints. No hard-coded outputs.'
         questions = ['Does peak error fall by 10% on panel B against the unmodified control within 30 seconds?',
                      'Reject panel lookups and skipped curves before locked scoring.']
@@ -79,6 +115,8 @@ class DelegationScopeTests(WorkflowFixture):
         self.assertEqual(guide.count('BENCH_DEBUG=1'), 1)
         draft = config_ref(self.db()['issues'][main['id']], 'sop.' + name)
         for prompt in (guide, draft['output']['instruction']):
+            self.assertIn('issues[].mutation_recipe', prompt)
+            self.assertEqual(prompt.count(GUIDE), 1)
             self.assertIn('shared disqualifiers in request', prompt)
             self.assertIn('questions list for the exact gate', prompt)
         self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', path, env=env)
@@ -94,6 +132,10 @@ class DelegationScopeTests(WorkflowFixture):
         self.assertNotIn('--public', brief)
         self.assertNotIn('multica sop run', brief)
         developer, = [row for row in self.db()['issues'].values() if row.get('parent_issue_id') == review['id']]
+        for issue in (review, developer):
+            self.assertIn(str(anchor), issue['description'])
+            self.assertIn(str(self.repo / GUIDE), issue['description'])
+        self.assertNotIn('anchor.json', children['feat(message): repair']['description'])
         brief = developer['description']
         self.assertTrue(brief.startswith(target + '\n\n'))
         self.assertLess(brief.index('module dictionary'), brief.index('local pipeline'))
@@ -170,7 +212,15 @@ test "$1" = "$PWD/solution/{variant}/{variant}" && test -f "$1/score"
     def test_dev_only(self):
         self.install()
         self.assertNotIn('exp_enabled', self.read_answers())
+        self.assertNotIn('bench_anchor', [d['name'] for d in self.read_answers()['directions']])
         self.check_handoff([])
+
+    def test_mutation_recipe_requires_an_exp_and_typed_public_hints(self):
+        installed = dict(directions=[dict(name='trial', type='exp'), dict(name='code')])
+        for direction, step in [('trial', dict(required=1, hint='Compare.')), ('trial', dict(required=True, hint=' ')),
+                                ('trial', dict(hint='Compare.')), ('code', dict(required=True, hint='Compare.'))]:
+            with self.subTest(direction=direction, step=step), self.assertRaisesRegex(ValueError, 'mutation_recipe'):
+                request_config(dict(issues=[dict(direction=direction, mutation_recipe=[step])]), installed, index=0)
 
     def test_mixed_installation(self):
         config = self.read_answers()

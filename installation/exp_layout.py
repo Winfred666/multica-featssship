@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 
+from directions import ANCHOR, ANCHOR_GUIDE, with_bench_anchor
 from exp_sandbox import DATA, DEV, EXP_SOLUTION, LOCAL, REV, SCRIPT_DIR, bubblewrap, link_benchmarks
 from project_python import check_python, main_root, python, uses_python, uv_project
 from featssship import active_pair, cli, config_ref, exclude_local, git, ignored, read_config, run
@@ -20,6 +21,10 @@ DEFAULT_MAX_ATTEMPTS = 5
 SUBMISSION = ('Answer the linked candidate_ready question to run benchmark_dev on your commit. '
               'Contact Reviewer only if the public checker needs repair.')
 EXP_PROMPT = (f'For each EXP issue, copy its chosen {MAP} row (benchmark_rev, benchmark_dev, solution) into experiment. '
+              'Set issues[].mutation_recipe once per EXP as an ordered list of {"required": true, "hint": "public step"}. '
+              'Set required to false for optional techniques. Each develop round repeats the hints, so omit them from request. '
+              'Only on request for a new benchmark or GT + baseline script, delegate bench_anchor once as normal DEV. '
+              f'Point its request to the absolute path of `{ANCHOR_GUIDE}` in MAIN. Reuse MAIN’s ignored public `{ANCHOR}` if present. '
               f'Optional issues[].experiment.max_attempts limits scored misses (positive integer, default {DEFAULT_MAX_ATTEMPTS}). '
               'Rows may differ within one batch. One confirmation covers the batch. '
               'Write the research goal, deliverable and shared disqualifiers in request. '
@@ -279,6 +284,7 @@ def defaults(config):
     config.pop('sandbox', None)
     if any(d.get('type') == 'exp' for d in config.get('directions', [])):
         config['exp_enabled'] = True
+        config['directions'] = with_bench_anchor(config['directions'])
     else:
         config.pop('exp_enabled', None)
 
@@ -319,7 +325,7 @@ def layout(repo, config, *, create=False):
         raise ValueError('Preserve staged changes before untracking local benchmarks.')
     if not create:
         return
-    exclude_local(repo, ['/' + name for name in LOCAL])
+    exclude_local(repo, [f'/{name}' for name in (*LOCAL, ANCHOR.parent)])
     for folder in FOLDERS:
         (repo / folder).mkdir(parents=True, exist_ok=True)
     for path, content in files.items():
