@@ -17,17 +17,13 @@ the visual as the project requires. Keep pipeline code, paths and links out
 of the summary and review. Developer does not run this SoP.
 
 The callback repeats the public check, pins the commit and measures it privately.
-Until scored misses reach `experiment.max_attempts`, only Developer receives
-a new question after each miss. Revise the variant and resubmit. Keep private
-inputs, logs and results isolated from Developer and candidate code.
+Keep private inputs, logs and results isolated from Developer and candidate code.
 
 Reviewer wakes once on a pass (`report`) or the last allowed miss
-(`failure_report`). From REV, resume with
-`multica sop run multica-featssship-devrev-split` and follow the report
-instructions. Return suspect passes for rework. Otherwise submit the report
-for a human decision. Only a pass can be approved. Rework requires a revised
-commit from the same Developer, fresh measurement and a new decision. Cancel
-ends both issues. Neither Developer nor Reviewer merges or pushes main.
+(`failure_report`). From REV, run
+`multica sop run multica-featssship-devrev-split` and follow the
+[controller](./controller.py) instructions. Neither Developer nor Reviewer
+merges or pushes main.
 
 After human approval, only MAIN runs the following command on the MAIN issue
 from the target repository root.

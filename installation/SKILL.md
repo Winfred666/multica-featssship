@@ -14,7 +14,7 @@ on comments. Keep the featssship source in a separate persistent Git checkout.
 In `edit`, use `publish --patch '<JSON>'` to propose changes to
 `featssship-config.json` attachment. Set the repository, live role IDs or creation settings
 and full directions list with scope, checks and review questions. Exclude secrets
-and hidden data. Only a human confirms MAIN creation or requests edits.
+and hidden data. See the [Install controller](./controller.py) for draft actions.
 
 For EXP projects, include `bench_anchor` as a normal `dev` direction.
 

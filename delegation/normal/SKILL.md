@@ -17,14 +17,8 @@ Use that exact subject for the DEV title and commit. Only EXP issue titles add `
 
 From the target repository in MAIN DEV:, run
 `multica sop run multica-featssship --thread <request UUID>`.
-Confirmation resolves Git from this installed bundle's target checkout, even
-when the callback's saved workdir is MAIN's task context. One confirmation from
-an authorized external respondent at [`outer_decide`](./controller.py) covers
-the entire batch. MAIN cannot confirm its own batch. Retrying the approved
-batch reuses saved children.
-The SoP state owns the active batch; a leftover checkpoint cannot block a new
-draft. Successful dispatch clears progress and keeps child configuration
-references. Later `--help` shows this guide; start the next draft with `--thread <request UUID>` and optional `--config`.
+MAIN cannot [confirm its own batch](./controller.py). Once a child exists,
+do not refresh the batch.
 
 In `edit`, choose `hotpatch` only when the user explicitly requests
 a hot patch/fixture, direct patch/fixture or quick patch/fixture. Describing it does not invoke it.

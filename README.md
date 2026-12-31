@@ -6,7 +6,7 @@ MAIN delegates; Developer implements and tests; Reviewer reviews and ships.
 
 Requires Python 3.11+, Git and authenticated `multica` with `sop run` support.
 Assign an Install issue with the target repository, directions and known role IDs.
-Review its `featssship-config.json` attachment and choose `confirm` or `request_edit`.
+A member confirms the proposed `featssship-config.json` on Install.
 Confirmation installs local skills, creates MAIN and subscribes CEO. Install and
 MAIN share the attachment by ID. MAIN and Developer may share an agent.
 Reviewer must be distinct from both.
@@ -106,10 +106,6 @@ Change the repository, roles or directions as needed. Match the checkout to the
 new origin and branch. Run `publish --patch '{}'` for review. One human `confirm`
 syncs upstream, deploys a new Install and MAIN, then retires the originals.
 
-On a merge conflict, resolve the reported files in the indicated worktree and
-stage them with `git add`. From the target root, repeat `update` or use `resume`
-in stage repair to reuse the confirmed draft and saved issue IDs.
-
 #### Uninstall
 
 Run on the original installer host as the assigned installer. Use the **old
@@ -152,17 +148,8 @@ Only `uninstalled` confirms completion.
 
 ## Shipping overview
 
-Describe a batch of issues on MAIN. MAIN drafts one `{"issues":[...]}` config
-(default: one item). Download and edit the whole JSON, then use
-`refresh --config-file PATH` to publish it. The native questionnaire in the same
-issue thread lets a human confirm dispatch directly or submit one batch-change
-request to MAIN for drafting. Partial batches retry with `confirm` without
-recreating children; do not edit a batch once a child exists.
-Reviewer approves or requests corrections in the same feature issue, then owns
-approved integration, push and completion. Developer handles source corrections.
-
-DEBUG mode publishes HTML state graphs during runs. See [workflow details](docs/workflow.md)
-for development and protocol documentation.
+Describe the batch on MAIN. Edit `issues` in the draft and run
+`refresh --config-file PATH` to publish it. See the [workflow controllers](docs/workflow.md).
 
 ## Configuration
 
@@ -170,22 +157,15 @@ Each batch keeps its `featssship-config.json` attachment and role IDs from the
 first draft through review, dispatch and child execution. `update` applies to new
 batches. Existing children keep their settings when `next_stage` replaces MAIN.
 
-For dev children, `manual` sets the initial `manual` label. An item boolean
-overrides the installation default of `true`. You can add or remove the label
-on the child even after submission. When Reviewer approves, a labelled child
-waits for a human decision. Otherwise integration starts immediately.
-Both paths require independent review and the configured checks.
-[Removing it while waiting](docs/workflow.md#live-manual-approval) wakes Reviewer
-to resume the approved revision. Experiments always require human approval.
+For DEV, `manual` sets the initial `manual` label. An item can override the
+installation default of `true`. The [DEV controller](delegation/normal/dev-rev/controller.py)
+checks the live label. Experiments always require human approval.
 
 Fresh installs provide `review_question_profiles`: `simplify` for `simplify:`
 and `refactor:` titles, `minimal` otherwise. Set `review_question_profile` on
 an item to select another configured preset. Q1 precedes direction questions.
 Updates preserve existing profiles and questions. Edit `issues` only: each
 publication rebuilds the attachment's `resolved` snapshot for review.
-
-Installation, batch and manual review questionnaires remain human-addressed.
-[The installed CLI cannot authorize agents for individual choices](docs/workflow.md#outer-authorization).
 
 Set `directions[].developer_id` to an existing agent UUID in the installer config:
 
@@ -204,17 +184,7 @@ The batch item's `developer_id` takes precedence over the direction's
 
 Set `directions[].type` to `exp` for experiments or `dev` for shipping (the default).
 Follow [MAIN’s setup guide](delegation/normal/SKILL.md#before-dispatching-exp)
-before dispatch.
-
-From the target repository root, MAIN prepares the Reviewer and Developer
-issues, worktree and questionnaire for each variant, then wakes only Developer.
-Developer commits in the prepared worktree and answers `candidate_ready`.
-Private measurement runs automatically. Intermediate misses go back to Developer.
-
-Reviewer wakes once on a pass or when misses reach the configured limit.
-Only MAIN can integrate a passing candidate after human approval.
-See the [split experiment flow](docs/workflow.md#split-experiment-flow) for
-retries, reports and decisions.
+and the [private evaluation boundary](docs/workflow.md#private-evaluation-boundary).
 
 感谢 [LINUX DO](https://linux.do/) 社区的支持。
 
