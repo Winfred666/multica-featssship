@@ -31,9 +31,8 @@ workspace MCP library changes.
 - Reviewer: Playwright with vision, screenshots and PDF export. Uses local
   Chrome or Chromium, downloading Chromium if absent.
 
-Reusing an agent preserves instructions and existing tools. Confirmation adds
-only missing defaults to readable configurations. Redacted configurations stay
-untouched: verify server names with a member and check the agent's live tools.
+The installer preserves a reused agent's instructions and MCP settings.
+A human must add any missing MCP tools in the agent's settings.
 
 ### Installer agent
 
