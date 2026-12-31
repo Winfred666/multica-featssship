@@ -37,13 +37,15 @@ the current full config. Do not repeat unchanged settings or questions.
 ## Before dispatching EXP
 
 For each EXP child, independently choose a row from `bench_solution_maps.json`
-and copy its `benchmark` and `solution` into that child’s `experiment`. Children
-in the same batch may use different rows. No REV JSON or extra arguments are required.
+and copy its `benchmark_dev`, `benchmark_rev` and `solution` into that child’s
+`experiment`. Children in the same batch may use different rows.
 
 Dispatch derives each variant path from the child’s name and checks connectivity
-offline with `BENCH_DEBUG=1`. Reviewer scores the candidate. MAIN must obtain
+offline with `BENCH_DEBUG=1`. The callback scores the candidate. MAIN must obtain
 human approval before integrating any EXP candidate.
 
-Copy only the selected [optional mutation tools](./PROJECT.md) into the EXP `request`.
-See `../common/batch.py` for draft guidance and `../common/experiment.py` for
-validation (packaged as `./batch.py` and `./experiment.py`).
+Only on request for a new benchmark or GT + baseline script, delegate once
+as normal `bench_anchor` DEV. Point `request` to the absolute path of
+`.agents/skills/multica-featssship-installation/delegation/bench-anchor/SKILL.md`
+in MAIN.
+For EXP variants, tailor the [mutation_recipe](./PROJECT.md#mutation-recipe) in `request`.

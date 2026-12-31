@@ -16,6 +16,8 @@ In `edit`, use `publish --patch '<JSON>'` to propose changes to
 and full directions list with scope, checks and review questions. Exclude secrets
 and hidden data. Only a human confirms MAIN creation or requests edits.
 
+For EXP projects, include `bench_anchor` as a normal `dev` direction.
+
 After installation choose one action on request.
 
 - `update` merges upstream and applies the current settings immediately. Use

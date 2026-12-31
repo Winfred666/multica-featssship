@@ -1,29 +1,29 @@
-# Optional EXP mutation tools
+# Mutation recipe
 
-MAIN, append only the selected bullets to each EXP child’s existing
-`issues[].request` (the Developer brief). Choose either, both or neither.
-These options stay within `develop` and add no states or settings.
+MAIN tailors `mutation_recipe` in each EXP `issues[].request`. DEV follows
+required steps in order every round, including retries. Hints are optional.
 
-```markdown
-- When a rejected submission returns to develop, ask **Community Researcher** one public question for relevant papers or an alternative approach. Share only public details. Test one change from the answer against its parent on the same DEV cases.
-- From round one, use [ShinkaEvolve](https://github.com/SakanaAI/ShinkaEvolve) outside Git in your Developer workspace with public DEV inputs only. Keep a local tree of parents, hypotheses, changes, DEV scores and authorized REV scores (otherwise only the returned outcome). Branch from an earlier parent to try a different mechanism after a miss.
-  - Give every variant a short change name beside its node ID. Require a descriptive `<NAME>` tag for each model-generated mutation, e.g. `<NAME>higher_cutoff</NAME>`. The tooltip falls back to `unnamed` when `metadata.patch_name` is missing or empty.
-  - Publish one PDF per variant, including failures. If possible, you must use the `typst-daily-report` SOP. Use “variant name + project” as the sole project name. Open with one sentence stating the gain or failure.
-  - Show DEV scores and compare the variant, baseline and ground truth side by side on the supplied representative visual cases. Draw a D2 pipeline highlighting changes from the parent. Link each stage to its exact source revision. In an appendix, explain new terms, hypotheses, entities and protocols in plain language and cite the research or examples that inspired the change.
-  - Give each PDF a stable OpenList preview URL. Link it from the local node and DEV issue and include it in ShinkaEvolve’s `text_feedback`. Use no PNGs or PDF/HTML attachments.
+```text
+mutation_recipe
+1. required  Pick a parent and diagnose one error on public DEV cases.
+2. hint      Ask Community Researcher a public question about alternatives.
+3. required  Test one change on the same cases and log the result with its parent.
 ```
 
 ## ShinkaEvolve in round one
 
-Start in a fresh directory outside Git in the Developer workspace. Use Python
-3.10+ and an approved model within budget. The example assumes `gpt-5-mini`
-access via `OPENAI_API_KEY` in the environment.
+If MAIN selects [ShinkaEvolve](https://github.com/SakanaAI/ShinkaEvolve),
+use public DEV inputs outside Git and MAIN’s EXP environment with
+`shinka-evolve==0.0.8`. Use an approved model within budget. Keep API access
+in the trusted client. Name each mutation, e.g. `<NAME>higher_cutoff</NAME>`.
+The tooltip shows `unnamed` if `metadata.patch_name` is missing or empty.
 
-```sh
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install shinka-evolve==0.0.8
-```
+Publish one comparison PDF per variant, including failures, using
+`typst-daily-report` when available. Use “variant name + project” as the sole
+project name. Lead with the outcome, show DEV scores and compare GT, baseline
+and variant side by side. Highlight changes from the parent in a D2 pipeline
+linked to source revisions. Explain terms and cite inspirations in an appendix.
+Link the OpenList preview from the local tree and DEV issue. Skip attachments.
 
 Follow the [task template](https://github.com/SakanaAI/ShinkaEvolve/blob/v0.0.8/skills/shinka-setup/SKILL.md).
 In `initial.py`, wrap only the mutable part of the public baseline in
