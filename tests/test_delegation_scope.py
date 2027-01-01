@@ -1,6 +1,7 @@
 from contextlib import chdir
 import json
 import os
+from pathlib import Path
 from unittest.mock import patch
 
 from test_workflow import MULTICA, WorkflowFixture
@@ -13,26 +14,54 @@ class DelegationScopeTests(WorkflowFixture):
         skill = 'multica-featssship-devrev-split'
         self.write_answers(dict(self.read_answers(), directions=[dict(name='trial', type='exp')]))
         self.install()
+        paths = self.experiment_paths()
+        previous = self.repo / 'solution/one'
+        previous.mkdir()
+        (previous / 'score').write_text('9')
+        (previous / 'old').touch()
+        (self.repo / 'solution/variant/README.md').write_text('Guide')
+        self.call('git', 'add', 'solution')
+        self.call('git', 'commit', '-m', 'Reference and previous variant')
+        self.call('git', 'push', 'origin', 'main')
         main, _, name, env, path = self.start_batch([
-            dict(name='one', module='score', action='one', request='Score at least 5.', experiment=self.experiment_paths())])
+            dict(name='one', module='score', action='one', request='Score at least 5.', experiment=paths)])
         self.call(MULTICA, 'sop', 'run', name, 'refresh', '--config-file', path, env=env)
         command, actor = self.batch_callback(name, env)
         actor['MULTICA_SOP_SKILL_ROOTS'] = str(self.repo / '.agents/skills')
-        failure = dict(actor, FEATSSSHIP_FAIL_KEY='sop.' + skill, FEATSSSHIP_FAIL_AT='5')
+        failure = dict(actor, FEATSSSHIP_FAIL_KEY='sop.' + skill, FEATSSSHIP_FAIL_AT='2')
         failed = self.call(*command, cwd=self.base, env=failure, ok=False)
         self.assertIn('Interrupted before metadata write', failed.stdout)
         db = self.db()
         review, = [row for row in db['issues'].values() if row.get('parent_issue_id') == main['id']]
         pending = config_ref(review, 'sop.' + skill)
-        self.assertEqual((review['status'], pending['status']), ('in_progress', 'ready'))
+        self.assertEqual((review['status'], pending['status']), ('in_progress', 'develop'))
         self.call(*command, cwd=self.base, env=actor)
         resumed = self.db()
         self.assertEqual(resumed['issues'].keys(), db['issues'].keys())
         state = config_ref(resumed['issues'][review['id']], 'sop.' + skill)
         self.assertEqual((state['status'], state['workdir']), ('develop', str(self.repo)))
-        forward, = [row for row in resumed['comments'] if 'mention://agent/' in row['content']]
+        self.call(MULTICA, 'sop', 'run', skill, '--issue', review['id'], env=actor)
+        rejected = self.call(MULTICA, 'sop', 'run', skill, 'candidate_ready', '--issue', review['id'],
+                             '--summary', 'Parent', '--changes', '{}', env=actor, ok=False)
+        self.assertEqual(json.loads(rejected.stdout)['error']['code'], 'unauthorized')
+        self.assertEqual(self.db()['comments'], resumed['comments'])
+        source, = [row for row in resumed['comments'] if '!sop-render ' + skill in row['content']]
+        self.assertEqual(source['id'], state['questionnaire']['que_comment_id'])
+        forward, = [row for row in resumed['comments'] if '[Question](' in row['content']]
         self.assertEqual(forward['issue_id'], pending['developer_issue_id'])
         self.assertEqual(forward['id'], state['questionnaire']['forwarded_comment_id'])
+
+        tree = Path(state['worktree'])
+        folder = tree / 'solution/one'
+        self.assertEqual(list(folder.iterdir()), [folder / 'score'])
+        self.assertEqual((folder / 'score').read_text(), '0')
+        self.assertEqual((previous / 'score').read_text(), '9')
+        self.assertEqual((tree / 'solution/variant/README.md').read_text(), 'Guide')
+        self.call('git', 'add', 'solution', cwd=tree)
+        self.call('git', 'commit', '-m', 'exp(score): one', cwd=tree)
+        env['MULTICA_ISSUE_ID'] = review['id']
+        command, actor = self.batch_callback(skill, env, 'candidate_ready', 'agent', summary='Copy', changes='{}')
+        self.assertIn('actual changes', self.call(*command, env=actor, ok=False).stdout)
 
     def test_exp_role_briefs(self):
         config = self.read_answers()
@@ -91,6 +120,7 @@ test "$1" = "$PWD/solution/{variant}/{variant}" && test -f "$1/score"
         main, thread, name, env, path = self.start_batch(items[:1])
         run = (MULTICA, 'sop', 'run', name)
         self.call(*run, 'refresh', '--config-file', path, env=env)
+        stale, actor = self.batch_callback(name, env)
         command, edit = self.batch_callback(name, env, 'request_changes', change_request='Include all three variants.')
         self.call(*command, env=edit)
         followup = self.call('multica', 'issue', 'comment', 'add', main['id'], '--parent', thread,
@@ -100,7 +130,7 @@ test "$1" = "$PWD/solution/{variant}/{variant}" && test -f "$1/score"
         self.call(*run, 'refresh', '--config-file', path, '--thread', thread, env=dict(env, MULTICA_COMMENT_ID=trigger))
         db = self.db()
         state = config_ref(db['issues'][main['id']], 'sop.' + name)
-        self.assertEqual(state['owner']['thread'], trigger)
+        self.assertEqual(state['delivery'], 'member')
         question = state['questionnaire']['que_comment_id']
         replies = [r for r in db['comments'] if r.get('parent_id') == trigger]
         self.assertIn(question, [r['id'] for r in replies])
@@ -116,6 +146,9 @@ test "$1" = "$PWD/solution/{variant}/{variant}" && test -f "$1/score"
         def children():
             return {r['id']: r for r in self.db()['issues'].values() if r.get('parent_issue_id') == main['id']}
 
+        failed = self.call(*stale, env=actor, ok=False)
+        self.assertEqual(json.loads(failed.stdout)['error']['code'], 'unauthorized')
+        self.assertFalse(children())
         command, confirm = self.batch_callback(name, env)
         failed = self.call(*command, env=dict(confirm, FEATSSSHIP_FAIL_KEY='git_base_commit', FEATSSSHIP_FAIL_AT='3'), ok=False)
         self.assertIn('Interrupted before metadata write', failed.stdout)

@@ -30,13 +30,13 @@ class ReleaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             for role, before, after in (
                 ('split-feature', "('submit', 'manual_approve')", "('submit', Workflow.FINISHED)"),
-                ('split-feature', '        require_member_answer(context, state)', '        pass'),
+                ('split-feature', "approve_owner='member'", "approve_owner='reviewer'"),
                 ('split-feature', "('rework', 'develop')", "('rework', 'integration')"),
                 ('split-feature', "('cancel', Workflow.FINISHED)", "('cancel', 'develop')"),
                 ('split-feature', "('integrate', 'merge_result')", "('integrate', Workflow.FINISHED)"),
                 ('split-feature', "upstream = fetch()\n        git(repo, 'merge-base'", "upstream = commit\n        git(repo, 'merge-base'"),
                 ('feature', "('approve', 'approval')", "('approve', 'final_approve')"),
-                ('feature', 'if manual else', 'if False else'),
+                ('feature', 'if manual:', 'if False:'),
                 ('feature', 'if manual_required(context):', 'if False:'),
                 ('feature', "return {'phase': 'review'}", "return {'phase': 'done'}"),
                 ('delegation', "('refresh', 'outer_decide')", "('refresh', FINISHED)"),
@@ -100,7 +100,7 @@ class ReleaseTests(unittest.TestCase):
         source = controller.read_text()
         controller.write_text('from itertools import missing_symbol\n' + source)
         self.assertIn('missing_symbol', ws.git('push', 'origin', 'HEAD:refs/heads/trial', rejects=True))
-        controller.write_text(source.replace("on current main.', finish)", "on current main.', lambda args, context: {})"))
+        controller.write_text(source.replace("on current main.', finish,", "on current main.', lambda args, context: {},"))
         self.assertIn('bypassed publication', ws.git('push', 'origin', 'HEAD:refs/heads/trial', rejects=True))
         self.assertFalse(ws.git('ls-remote', 'origin', 'refs/heads/trial'))
         (ws.repo / 'docs').mkdir()

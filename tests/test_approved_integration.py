@@ -59,13 +59,14 @@ class PackagedApprovalTests(WorkflowFixture):
 
         done = config_ref(self.db()['issues'][child['id']], 'sop.' + skill)
         finding = 'Correct the shipped message.'
-        command, actor = self.batch_callback(skill, env, 'amend', finding=finding)
+        self.assert_denied(skill, env, 'amend', finding=finding)
+        command, actor = self.batch_callback(skill, env, 'amend', 'agent', author_id=self.ids['requester'], finding=finding)
         self.call(*command, cwd=done['workdir'], env=actor)
         db = self.db()
         self.assertEqual(db['issues'][child['id']]['assignee_id'], child['assignee_id'])
         self.assertTrue(any(row['issue_id'] == main['id'] and row['parent_id'] == thread and finding in row['content']
                             for row in db['comments']))
-        self.assertIn('Developer', step('push', '--changes', '{}', ok=False)['error']['message'])
+        self.assertEqual(step('push', '--changes', '{}', ok=False)['error']['code'], 'unauthorized')
         env['MULTICA_AGENT_ID'] = child['assignee_id']
         (tree / 'message.txt').write_text('corrected\n')
         self.call('git', 'commit', '--amend', '-a', '--no-edit', cwd=tree)

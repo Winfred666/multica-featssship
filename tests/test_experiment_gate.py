@@ -44,12 +44,12 @@ class ExperimentGateTests(ExperimentFixture):
         self.assertIn('TLS handshake timed out', failure['error']['message'])
         self.assertEqual(self.saved()['failure_count'], 1)
         self.assertEqual(self.wake_targets(), [self.developer])
-        self.assertEqual(self.step(*command, actor=actor)['status'], 'develop')
+        self.assertEqual(self.step(actor=dict(self.env, MULTICA_AGENT_ID=actor['MULTICA_AGENT_ID']))['status'], 'develop')
         pending = self.saved()
         self.assertEqual(pending['failure_count'], 1)
         self.assertNotEqual(pending['questionnaire']['que_comment_id'], question)
         comments = self.ws.db()['comments']
-        self.assertEqual(self.step(*command, actor=actor)['status'], 'develop')
+        self.assertEqual(self.step(*command, actor=actor, ok=False)['error']['code'], 'unauthorized')
         self.assertEqual(self.ws.db()['comments'], comments)
         self.assertEqual(self.saved(), pending)
         self.ws.call('git', 'commit', '--allow-empty', '-m', 'exp(Ranking): try alpha', cwd=self.tree)
@@ -96,10 +96,10 @@ class ExperimentGateTests(ExperimentFixture):
         self.assertIn('Forward response lost', failed['error']['message'])
         self.assertNotIn('forwarded_comment_id', self.saved()['questionnaire'])
         comments = self.ws.db()['comments']
-        self.assertEqual(self.step(*command, actor=actor)['status'], 'develop')
+        self.assertEqual(self.step(actor=dict(self.env, MULTICA_AGENT_ID=actor['MULTICA_AGENT_ID']))['status'], 'develop')
         self.assertEqual(self.wake_targets(), [self.developer, self.developer])
         self.assertEqual(self.ws.db()['comments'], comments)
-        forward, = [row for row in comments if 'target missed' in row['content']]
+        forward, = [row for row in comments if row['issue_id'] == self.child and 'target missed' in row['content']]
         self.assertEqual(self.saved()['questionnaire']['forwarded_comment_id'], forward['id'])
         self.assertEqual((self.ws.base / 'public-checks').read_text().splitlines(), ['00'])
         self.assertEqual(self.measurements, [])
@@ -125,7 +125,7 @@ class ExperimentGateTests(ExperimentFixture):
         card = pending['questionnaire']
         self.assertNotEqual(card['que_comment_id'], before['questionnaire']['que_comment_id'])
         self.assertFalse({'commit', 'submission', 'passed', 'failure_count'} & pending.keys())
-        notice, = [row for row in ws.db()['comments'] if 'target missed' in row['content']]
+        notice, = [row for row in ws.db()['comments'] if row['issue_id'] == self.child and 'target missed' in row['content']]
         self.assertEqual((notice['issue_id'], notice['parent_id']), (self.child, before['developer_thread']))
         self.assertEqual(notice['id'], card['forwarded_comment_id'])
         self.assertIn('Revise', notice['content'])

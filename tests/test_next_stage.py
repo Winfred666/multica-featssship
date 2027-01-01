@@ -180,7 +180,9 @@ class NextStageTests(WorkflowFixture):
         self.assertIn('Rebase conflict in message.txt', step()['instruction'])
         table = '| File | Upstream | Incoming |\n| --- | --- | --- |\n| message.txt | upstream | incoming |'
         step('report_conflict', '--comparison', table)
-        self.assertTrue(any(table in c['content'] for c in self.db()['comments'] if c['issue_id'] == main['id']))
+        decision = config_ref(self.db()['issues'][child['id']], 'sop.' + DEV)
+        self.assertEqual(decision['delivery']['issue_id'], main['id'])
+        self.assertIn(table, decision['output']['instruction'])
         command, actor = self.batch_callback(DEV, env, 'custom_resolution', steer='Keep both lines.')
         parent = config_ref(self.db()['issues'][child['id']], 'sop.' + DEV)['reply_parent']
         conflict = message.read_text()
@@ -258,7 +260,7 @@ class NextStageTests(WorkflowFixture):
         if patched:
             expected['manual'] = False
             env = dict(self.env, MULTICA_AGENT_ID=self.ids['main'], MULTICA_WORKSPACE_ID=self.ids['workspace'],
-                       MULTICA_SOP_SKILL_ROOTS=str(self.upstream))
+                       MULTICA_ISSUE_ID=self.ids['installer'], MULTICA_SOP_SKILL_ROOTS=str(self.upstream))
             first = json.loads(self.call(MULTICA, 'sop', 'run', INSTALL, 'update', '--patch', '{"manual":false}',
                                          '--issue', self.ids['installer'], env=env, cwd=self.upstream).stdout)
         else:
@@ -398,7 +400,7 @@ class NextStageTests(WorkflowFixture):
         callback = {key: env[key] for key in ('MULTICA_ISSUE_ID', 'MULTICA_AGENT_ID', 'MULTICA_COMMENT_ID')}
         with hook.open('a') as script:
             script.write("    import os, subprocess\n"
-                         f"    result = subprocess.run({command + ['confirm']!r}, env=dict(os.environ, **{callback!r}),\n"
+                         f"    result = subprocess.run({command!r}, env=dict(os.environ, **{callback!r}),\n"
                          "                            capture_output=True, text=True, timeout=10)\n"
                          "    with (repo / 'attempts').open('a') as log: log.write(result.stdout)\n"
                          "    if config.get('milestone') and not (repo / 'online').exists(): raise RuntimeError('Pool offline')\n")

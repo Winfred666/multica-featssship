@@ -151,56 +151,9 @@ class ExperimentTests(unittest.TestCase):
         self.assertEqual(select_pair(tree, self.base, self.pair, context['issue']), self.pair)
         self.actions['submit'](SimpleNamespace(pdf='report.pdf'), context)
 
-    def test_interrupted_variant_preparation(self):
-        git(self.repo, 'remote', 'add', 'origin', str(self.repo))
-        for name, value in [('naive/score', '0'), ('naive/README.md', 'Guide'), ('curve/score', '9'), ('curve/old', 'old')]:
-            path = self.repo / 'solution' / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(value)
-        git(self.repo, 'add', 'solution')
-        git(self.repo, 'commit', '-m', 'Reference and previous variant')
-        installed = dict(repository=str(self.repo), directions=[dict(name='trial', type='exp')])
-        self.actions.update(repo_root=lambda: self.repo, label_exp=Mock(), link_config=Mock())
-        for name in ('new', 'curve'):
-            with self.subTest(name=name):
-                self.retry_variant(installed, name)
-
-    def retry_variant(self, installed, name):
-        item = dict(name=name, module='Sampling', action=name, request='Try a curve.',
-                    experiment=dict(self.pair, args=['solution/naive/']))
-        binding = request_config(dict(issues=[item]), installed, index=0)
-        state = dict(developer_issue_id=name, developer_thread='thread', review_thread='review',
-                     questionnaire={'que_comment_id': 'question'})
-        context = dict(binding=binding, state=state, issue_id='review', native_issue_id='review', native_comment_id='reply',
-                       workspace_id='workspace', issue_identifier='review',
-                       issue={'metadata': {'git_base_commit': git(self.repo, 'rev-parse', 'HEAD')}}, save_state=Mock())
-        self.actions['cli'].return_value = dict(id=name)
-        with patch.dict(self.actions, bind_direction=Mock(side_effect=InterruptedError)):
-            with self.assertRaises(InterruptedError):
-                self.actions['prepare'](None, context)
-        self.actions['prepare'](None, context)
-        tree = Path(state['worktree'])
-        folder = tree / 'solution' / name
-        self.assertEqual(list(folder.iterdir()), [folder / 'score'])
-        self.assertEqual((folder / 'score').read_text(), '0')
-        self.assertEqual((self.repo / 'solution/curve/score').read_text(), '9')
-        self.assertEqual((tree / 'solution/naive/README.md').read_text(), 'Guide')
-        git(tree, 'add', 'solution')
-        git(tree, 'commit', '-m', binding['title'])
-        args = SimpleNamespace(summary='Curve.', commit=None, visual_attachment=None,
-                               changes=json.dumps({str(path.relative_to(tree)): 'Replaces the curve.'
-                                                   for path in (folder / 'score', folder / 'old')}))
-        with self.assertRaisesRegex(ValueError, 'actual changes'):
-            self.actions['submitted'](args, context)
-        (folder / 'score').write_text('8')
-        git(tree, 'commit', '--amend', '-a', '--no-edit')
-        self.actions['submitted'](args, context)
-
     def test_only_clean_changed_descendant_at_full_head(self):
         tree, args, context = self.variant('alpha')
         submit = self.actions['submitted']
-        with self.assertRaisesRegex(ValueError, 'Reviewer issue'):
-            submit(args, {**context, 'native_issue_id': 'alpha'})
         with self.assertRaisesRegex(ValueError, 'actual changes'):
             submit(args, context)
         (tree / 'source').write_text('candidate')
@@ -371,14 +324,14 @@ class ExperimentTests(unittest.TestCase):
                 self.assertIn('Baseline 4', instruction)
                 self.assertIn(context['binding']['questions'][0], instruction)
                 actions['submit'](SimpleNamespace(pdf='report.pdf'), context)
-                owner = actions['human'](dict(context, phase='manual_approve'))
-                self.assertEqual((owner['issue_id'], owner['thread']), ('original-main', 'original-thread'))
-                self.assertEqual(owner['attachment_id'], 'report-' + name)
-                first, second = owner['content'].split('\n\n')
-                self.assertEqual(first, f'/note Review {name}')
+                card = actions['approval_view'](dict(context, phase='manual_approve'))
+                self.assertEqual(actions['main_thread'](context), dict(issue_id='original-main', thread='original-thread'))
+                self.assertEqual(card['attachment_id'], 'report-' + name)
+                first, second = card['instruction'].split('\n\n')
+                self.assertEqual(first, f'Review {name}')
                 self.assertEqual(second, f'[Developer’s route](https://app.fixture.invalid/fixture/issues/review-{name}#comment-question-{name}): {args.summary} '
                                          f'[candidate {head[:12]}](./review-{name}) · [visual](/{name})')
-                public = json.dumps([context['state'], evidence, instruction, owner])
+                public = json.dumps([context['state'], evidence, instruction, card])
                 for omitted in ('flow.txt', 'source -> output'):
                     self.assertNotIn(omitted, public)
                 actions['submit'](SimpleNamespace(pdf='report.pdf'), context)

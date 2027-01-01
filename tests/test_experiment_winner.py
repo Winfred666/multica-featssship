@@ -116,7 +116,8 @@ class ExperimentWinnerTests(ExperimentFixture):
         move(gamma, 'ranking')
 
         self.assertEqual(self.step(*publish, actor=self.main_env)['status'], 'done')
-        self.answer('approve', question=alpha['questionnaire']['que_comment_id'])
+        stale = self.answer('approve', question=alpha['questionnaire']['que_comment_id'], ok=False)
+        self.assertEqual(stale['error']['code'], 'unauthorized')
         check('alpha', 'cancelled')
         check('beta', 'done')
         check('gamma', 'in_review')

@@ -33,24 +33,13 @@ PATHS = {
         'done amend amending push merge_result',
     ),
     'split-feature': (
-        'ready prepare develop candidate_ready measure measurement report submit manual_approve approve integration integrate merge_result done',
+        'develop candidate_ready measure measurement report submit manual_approve approve integration integrate merge_result done',
         'merge_result manual_approve', 'done amend amending push review measure',
         'measurement failure_report submit manual_heal rework', 'manual_heal cancel',
         'measurement develop', 'measurement repair measure', 'report rework develop',
         'manual_approve rework', 'manual_approve cancel FINISHED',
     ),
 }
-
-
-def reachable(starts, edges):
-    seen = set()
-    pending = list(starts)
-    while pending:
-        node = pending.pop()
-        if node not in seen:
-            seen.add(node)
-            pending.extend(target for source, target in edges if source == node)
-    return seen
 
 
 def check_development(workflow, context, repo, remote):
@@ -87,8 +76,6 @@ def check_development(workflow, context, repo, remote):
             return step('approve', pdf='report.pdf')['phase']
 
     with patch('integration.cli', return_value=[]) as cli:
-        with TestCase().assertRaisesRegex(ValueError, 'Reviewer'):
-            approve()
         context['agent_id'] = 'reviewer'
         with TestCase().assertRaisesRegex(ValueError, 'report.pdf'):
             step('approve', pdf='missing.pdf')
@@ -166,25 +153,42 @@ def check_shipping(role, workflow, context):
 def check_approval(role, workflow):
     gate = 'manual_approve' if 'feature' in role else 'outer_decide'
     context = dict(phase=gate, issue_id='issue', native_issue_id='issue', native_comment_id=None,
-                   initial={}, args=SimpleNamespace(thread='request'), record={'thread': 'request'},
+                   args=SimpleNamespace(thread='request'), issue={},
                    binding=dict(main_issue_id='main', repository='https://github.com/org/repo', dispatch_thread='request', delegator_id='delegator',
                                 reviewer_id='reviewer', developer_id='developer'),
-                   issue={},
                    state=dict(report_id='report', variant='trial', commit='revision',
                               submission='submission', route='route', visual=None, reply_parent='request', workdir='.'))
-    owner = workflow.states[gate].owner(context)
-    expected_issue = 'main' if 'feature' in role else 'issue'
-    if owner['id'] is not None or owner['thread'] != 'request' or owner['issue_id'] != expected_issue:
+    state = workflow.states[gate]
+    delivery = state.delivery(context) if callable(state.delivery) else state.delivery
+    expected = dict(issue_id='main', thread='request') if 'feature' in role else 'member'
+    if delivery != expected:
         raise ValueError(f'{role}: {gate} must address the original request thread.')
-    if 'feature' in role and owner['attachment_id'] != 'report':
-        raise ValueError(f'{role}: missing approval attachment.')
-    events = {'split-feature': ('approve', 'rework', 'cancel'), 'delegation': ('confirm',)}
-    required = 'current delegation questionnaire' if role == 'delegation' else 'Only a human answer'
-    for event in events.get(role, ()):
-        with patch('controller.reserve', create=True), TestCase().assertRaisesRegex(
-                ValueError, required, msg=f'{role}: {event} bypassed the required answer.'):
-            workflow.options[event].action(SimpleNamespace(event=event), context)
-    if 'feature' in role:
+
+    def require(choice, *owners, phase=gate):
+        actual = workflow.owners(workflow.options[choice], dict(context, phase=phase))
+        if set(actual) != set(owners):
+            raise ValueError(f'{role}: {phase} bypassed {choice} permissions.')
+
+    if role == 'installation':
+        require('confirm', 'member')
+    elif role == 'delegation':
+        context.update(main={'assignee_id': 'main'}, thread='request')
+        with patch('batch.requester', return_value='main') as requester:
+            require('confirm', 'member')
+            requester.return_value = 'requester'
+            require('confirm', 'member', 'requester')
+            require('request_changes', 'member', 'requester', 'main')
+    else:
+        require('final_approve' if role == 'feature' else 'approve', 'member')
+        require('cancel', 'member')
+        corrections = ('member', 'delegator', 'developer', 'reviewer', 'requester')
+        with patch('shipping.requester', return_value='requester'):
+            for phase, action in workflow.edges:
+                if action in ('rework', 'amend'):
+                    owners = corrections if phase in ('manual_approve', 'manual_heal', 'done') else ('reviewer',)
+                    require(action, *owners, phase=phase)
+        if state.view(context).get('attachment_id') != 'report':
+            raise ValueError(f'{role}: missing approval attachment.')
         check_shipping(role, workflow, context)
 
 
@@ -192,14 +196,12 @@ def check_graph(role, workflow):
     paths = [path.split() for path in PATHS[role]]
     expected = {edge for path in paths for edge in zip(path, path[1:])}
     terminal = 'uninstalled' if role == 'installation' else workflow.FINISHED
-    nodes = set(workflow.nodes) - ({workflow.FINISHED} if role == 'installation' else set())
+    nodes = {node for path in paths for node in path} | {workflow.FINISHED}
     edges = {(source, target) for source, targets in workflow.adjacency.items() for target in targets}
     if workflow.initial != paths[0][0]:
         raise ValueError(f'{role}: invalid entry {workflow.initial}')
-    if missing := nodes - reachable([workflow.initial], edges):
-        raise ValueError(f'{role}: unreachable nodes {sorted(missing)}')
-    if trapped := nodes - reachable([terminal], {(target, source) for source, target in edges}):
-        raise ValueError(f'{role}: no terminal path from {sorted(trapped)}')
+    if set(workflow.nodes) != nodes:
+        raise ValueError(f'{role}: unexpected or missing nodes {sorted(nodes ^ set(workflow.nodes))}')
     if edges != expected or set(workflow.edges) != edges:
         raise ValueError(f'{role}: unexpected transitions {sorted(edges - expected)}, missing {sorted(expected - edges)}')
     if not all(callable(option.action) for option in workflow.options.values()):

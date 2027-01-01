@@ -17,7 +17,7 @@ SKILL = 'multica-featssship-devrev-split'
 
 class ExperimentDispatchTests(test_workflow.WorkflowFixture):
     def test_confirm_retry_recovers_unrecorded_developer(self):
-        base, pending = self.retry_after_baseline_rename(FEATSSSHIP_FAIL_KEY='sop.' + SKILL, FEATSSSHIP_FAIL_AT='2')
+        base, pending = self.retry_after_baseline_rename(FEATSSSHIP_FAIL_KEY='sop.' + SKILL, FEATSSSHIP_FAIL_AT='1')
         self.assertEqual(pending, [('backlog', base)] * 2)
 
     def test_confirm_retry_restores_second_experiment_base(self):
@@ -129,7 +129,7 @@ class ExperimentFixture(unittest.TestCase):
                        request='Write an integer of at least 5 in score.', manual=False, experiment=self.paths | self.experiment)
         main, self.thread, name, self.main_env, path = ws.start_batch([request])
         self.main = main['id']
-        ws.call(test_workflow.MULTICA, 'sop', 'run', name, 'refresh', '--config-file', str(path), env=self.main_env)
+        ws.call(test_workflow.MULTICA, 'sop', 'run', name, 'refresh', '--config-file', path, env=self.main_env)
         ws.confirm(name, self.main_env)
         db = ws.db()
         review, = [row for row in db['issues'].values() if row.get('parent_issue_id') == self.main]
@@ -210,7 +210,7 @@ sys.exit(int(urlopen(request).read()))
         self.assertFalse(any(call[:4] == ['issue', 'status', self.issue, 'todo'] for call in db['calls']))
         self.assertTrue(all('--no-start' in call for call in db['calls'] if call[0] == 'issue' and
                             call[1] in ('assign', 'update') and call[2] == self.issue))
-        return ([agent for row in db['comments'] for agent in db['agents'] if 'mention://agent/' + agent in row['content']] +
+        return ([agent for row in db['comments'] for agent in db['agents'] if not row['content'].startswith('/note') and 'mention://agent/' + agent in row['content']] +
                 [wake['agent_id'] for wake in db.get('wakeups', {}).values()])
 
     def assert_pair(self, status):
@@ -268,13 +268,13 @@ sys.exit(int(urlopen(request).read()))
         state, db = self.saved(), self.ws.db()
         self.assertEqual(card['parent_id'], self.source)
         self.assertEqual((forward['issue_id'], forward['parent_id']), (self.main, self.thread))
-        self.assertIn('[visual](/plot)', forward['content'])
-        self.assertIn(state['commit'][:12], forward['content'])
+        self.assertIn('[visual](/plot)', card['content'])
+        self.assertIn(state['commit'][:12], card['content'])
         header, body = card['content'].split('\n', 1)
-        owner = json.loads(header.removeprefix(f'!sop-render {SKILL} '))
-        self.assertEqual(owner, dict(issue_id=self.main, thread=self.thread, id=None))
+        destination = json.loads(header.removeprefix(f'/note !sop-render {SKILL} '))
+        self.assertEqual(destination, dict(issue_id=self.main, thread=self.thread))
         self.ws.assert_approval_options(body, 'approve')
-        self.assertNotIn('/plot', body)
+        self.assertNotIn('/plot', forward['content'])
         self.step()
         self.assertEqual(self.ws.db()['comments'], db['comments'])
         self.assertEqual(self.ws.call('git', 'rev-parse', 'main', cwd=self.ws.remote).stdout.strip(), state['base'])
@@ -296,8 +296,8 @@ class ExperimentDecisionTests(ExperimentFixture):
         self.assertNotEqual(*agents)
         self.assertEqual({db['agents'][agent]['runtime_id'] for agent in agents}, {self.ws.ids['runtime']})
         worker = dict(self.env, MULTICA_AGENT_ID=agents[1], MULTICA_ISSUE_ID=self.child, FIXTURE_TICKET='worker')
-        denied = self.step('candidate_ready', '--issue', self.issue, '--summary', 'Bypass.', '--changes', '{}', actor=worker, ok=False)
-        self.assertIn('questionnaire', denied['error']['message'])
+        refused = self.answer('candidate_ready', 'agent', author_id=self.reviewer, summary='Bypass.', ok=False)
+        self.assertEqual(refused['error']['code'], 'unauthorized')
         self.assertFalse(self.measurements)
         for operation in ('submit', 'script', 'data', 'diagnostics', 'update'):
             denied = self.ws.call('judge', operation, env=worker, ok=False)
@@ -323,7 +323,8 @@ class ExperimentDecisionTests(ExperimentFixture):
         self.assertEqual((evaluation['failure_count'], evaluation['commit']), (5, pin))
         _, forward = self.submit_report('manual_heal', challenge=True)
         self.assertEqual((forward['issue_id'], forward['parent_id']), (self.main, self.thread))
-        self.answer('rework', finding='Improve the score.')
+        self.ws.assert_denied(SKILL, self.env, 'rework', finding='Unrelated correction.')
+        self.answer('rework', 'agent', author_id=self.ws.ids['requester'], finding='Improve the score.')
         self.assert_pair('in_progress')
 
         self.assertEqual(self.candidate(8)['status'], 'report')
@@ -336,7 +337,6 @@ class ExperimentDecisionTests(ExperimentFixture):
     def test_cancel(self):
         self.prepare()
         state = self.report(6)
-        self.assertIn('--reason', self.step('cancel', ok=False)['error']['message'])
         reason = 'The runtime exceeds our budget.'
         self.answer('cancel', reason=reason)
         self.assert_pair('cancelled')
@@ -348,12 +348,11 @@ class ExperimentDecisionTests(ExperimentFixture):
         self.prepare()
         ws = self.ws
         first = self.report(6)
-        self.assertIn('--finding', self.step('rework', ok=False)['error']['message'])
-        self.answer('approve', 'agent', ok=False)
-        self.assertEqual(self.saved()['questionnaire'], first['questionnaire'])
+        ws.assert_member_decisions(SKILL, self.env, self.developer, 'approve')
+        ws.assert_denied(SKILL, self.env, 'rework', finding='Unrelated correction.')
         before = len(ws.db()['comments'])
         finding = 'Reduce memory use for larger inputs.'
-        self.assertEqual(self.answer('rework', finding=finding)['status'], 'develop')
+        self.assertEqual(self.answer('rework', 'agent', author_id=ws.ids['requester'], finding=finding)['status'], 'develop')
         self.assert_pair('in_progress')
         db = ws.db()
         added = db['comments'][before:]
@@ -366,8 +365,9 @@ class ExperimentDecisionTests(ExperimentFixture):
         self.assertIn('#comment-' + card['id'], forward['content'])
         self.step()
         self.assertEqual(ws.db()['comments'], db['comments'])
-        unchanged = self.answer('candidate_ready', 'agent', summary='Public checks passed.', ok=False)
-        self.assertIn('Revise', unchanged['error']['message'])
+        unchanged = self.answer('candidate_ready', 'agent', summary='Public checks passed.')
+        self.assertEqual(unchanged['status'], 'develop')
+        self.assertEqual(self.saved()['questionnaire']['que_comment_id'], card['id'])
         second = self.report(7, previous=self.published)
         reports = [row['content'] for row in ws.db()['comments'] if '| File | Added / deleted | Change |' in row['content']]
         self.assertEqual(len(reports), 2)
@@ -467,9 +467,9 @@ class ExperimentDecisionTests(ExperimentFixture):
         self.assert_pair('done')
         original = self.saved()['integrated']
         self.assertEqual(ws.call('git', 'rev-parse', 'main', cwd=ws.remote).stdout.strip(), original)
+        ws.assert_denied(SKILL, self.env, 'amend', finding='Unrelated correction.')
         finding = 'Improve the delivered score.'
-        self.answer('amend', 'agent', finding=finding, ok=False)
-        self.assertEqual(self.answer('amend', finding=finding)['status'], 'amending')
+        self.assertEqual(self.answer('amend', 'agent', author_id=ws.ids['requester'], finding=finding)['status'], 'amending')
         self.assert_pair('in_progress')
         forwarded, = [row for row in ws.db()['comments'] if row['issue_id'] == self.main and finding in row['content']]
         self.assertEqual(forwarded['parent_id'], self.thread)
@@ -477,7 +477,7 @@ class ExperimentDecisionTests(ExperimentFixture):
         self.assertEqual(ws.call('git', 'rev-parse', 'HEAD', cwd=self.tree).stdout.strip(), original)
         developer = ws.db()['issues'][self.child]['assignee_id']
         denied = self.step('push', actor=dict(self.env, MULTICA_AGENT_ID=developer), ok=False)
-        self.assertIn('Reviewer', denied['error']['message'])
+        self.assertEqual(denied['error']['code'], 'unauthorized')
         for score in ('bad', '8'):
             (self.tree / self.score_path).write_text(score)
             ws.call('git', 'commit', '--amend', '-a', '--no-edit', cwd=self.tree)

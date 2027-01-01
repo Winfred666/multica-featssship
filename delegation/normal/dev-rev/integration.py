@@ -77,7 +77,7 @@ def wait_for_approval(context):
         state['label_wakeup'] = wakeup['id']
     except ValueError as error:
         guidance = f'Report that automatic resumption is unavailable ({error}). After label removal Reviewer can run `{command}`.'
-    return {'phase': 'manual_approve', 'this_round_reply_guidance': guidance}
+    return guidance
 
 
 def stop_label_wakeup(context):
@@ -102,13 +102,13 @@ def verdict(args, context):
     if not (context['phase'] in ('manual_approve', 'integration_error') and args.event == 'rework') and git(shared_repo(context), 'rev-parse', 'HEAD') != state['commit']:
         raise ValueError('Review the exact submitted revision; changed code needs a new submission.')
     if args.event == 'approve':
-        if context['agent_id'] != binding['reviewer_id'] or context['agent_id'] == binding['developer_id']:
-            raise ValueError('Only the assigned Reviewer can approve the submitted revision.')
         require_replay(context)
         check_pairs(Path.cwd(), state['commit'], context['issue'])
         manual = manual_required(context)
         publish_report(context, args.pdf)
-        return wait_for_approval(context) if manual else {'phase': 'final_approve'}
+        if manual:
+            return {'phase': 'manual_approve', 'this_round_reply_guidance': wait_for_approval(context)}
+        return {'phase': 'final_approve'}
     if args.event == 'rework':
         for key in ('report_id', 'report_digest'):
             state.pop(key, None)
@@ -134,7 +134,7 @@ def merge_approved(args, context):
     label_revision = getattr(args, 'on_label_change', None)
     if context['phase'] == 'manual_approve':
         if label_revision is not None:
-            if context['agent_id'] != context['binding']['reviewer_id'] or label_revision != context['state']['commit']:
+            if label_revision != context['state']['commit']:
                 raise ValueError('Only Reviewer can resume the approved revision on a label change.')
             if manual_required(context):
                 return {'accepted': False, 'this_round_reply_guidance': FINAL_DONE}
@@ -232,8 +232,6 @@ def amend(args, context):
 def push(args, context):
     repo, binding, state = Path.cwd(), context['binding'], context['state']
     if context['phase'] == 'amending':
-        if context['agent_id'] != binding['developer_id']:
-            raise ValueError('Only Developer can submit the amendment.')
         state['changes'] = parse_changes(args.changes)
     try:
         check_repo(repo, binding)
@@ -282,7 +280,8 @@ def push(args, context):
         warning = advance_parent(repo, binding, commit, parent)
         if warning:
             state['main_restore_warning'] = warning
-        return finish(context, commit)
+        finish(context, commit)
+        return {'phase': 'done', 'this_round_reply_guidance': FINAL_DONE}
     except ValueError as error:
         if not state.get('amend_draft'):
             raise

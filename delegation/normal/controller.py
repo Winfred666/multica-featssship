@@ -10,8 +10,8 @@ from experiment import dispatch_experiment, reviewer_brief, validate_experiment
 from environment import prepare_environment
 from project_python import link_feature, main_root, python, uses_python
 from thread import deliver_handoff as artifacts
-from batch import (batch_children, batch_config, configured, dispatch_lock, hotpatch_filename, lock_main, outer_owner,
-                   outer_view, publish, reference, refresh, request_changes, require_outer_answer, view,
+from batch import (batch_children, batch_config, configured, confirmers, dispatch_lock, editors, hotpatch_filename, lock_main, main_agent,
+                   outer_view, publish, reference, refresh, request_changes, view,
                    DRAFT_PROMPT, OUTER_PROMPT, REPLY_GUIDANCE)
 from sop import FINISHED, Option, Parameter, State, Workflow
 from wrapper import delete_state, save_state
@@ -67,7 +67,6 @@ def dispatch(args, context):
         items [label="Create/resume children and branches; skip successes"]; report [label="All dispatched: finish; partial failures: report and allow retry"];
         gate -> items -> report; }
     ```"""
-    require_outer_answer(context)
     batch = context['config']['resolved']
     validate_requests(batch, context, context['batch_state'])
     dispatch_requests(context, batch)
@@ -209,17 +208,16 @@ def dispatch_item(child, request):
 
 
 workflow = Workflow(
-    State('edit', DRAFT_PROMPT, initial=True, precheck=configured, view=view, preview=DRAFT_PROMPT,
-          owner=lambda context: {'id': context['main']['assignee_id'], 'name': 'MAIN'}),
+    State('edit', DRAFT_PROMPT, initial=True, precheck=configured, view=view, preview=DRAFT_PROMPT),
     State('outer_decide', OUTER_PROMPT, precheck=configured, view=outer_view,
-          preview=OUTER_PROMPT, owner=outer_owner),
-    Option('refresh', prompt='Validate and publish the whole offline batch for outer confirmation.', action=refresh,
+          preview=OUTER_PROMPT, delivery='member'),
+    Option('refresh', prompt='Validate and publish the whole offline batch for outer confirmation.', action=refresh, owner=main_agent,
            this_round_reply_guidance_preview=REPLY_GUIDANCE,
            params=(Parameter('--config-file', 'Path to the complete batch JSON'),)),
-    Option('hotpatch', prompt='Hotpatch one issue without a manual label.', action=hotpatch,
+    Option('hotpatch', prompt='Hotpatch one issue without a manual label.', action=hotpatch, owner=main_agent,
            params=(Parameter('--config-file', 'Single-issue JSON. Add --thread UUID for a separate request.', required=False),)),
-    Option('confirm', prompt='confirm', action=dispatch),
-    Option('request_changes', prompt='edit', action=request_changes,
+    Option('confirm', prompt='confirm', action=dispatch, owner=confirmers),
+    Option('request_changes', prompt='edit', action=request_changes, owner=editors,
            params=(Parameter('--change-request', 'Changes to apply to the batch'),)),
     edges=(('edit', 'refresh'), ('refresh', 'outer_decide'),
            ('edit', 'hotpatch'), ('hotpatch', FINISHED),

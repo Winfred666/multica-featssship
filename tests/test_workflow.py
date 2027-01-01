@@ -113,7 +113,7 @@ class WorkflowFixture(ReviewReports, unittest.TestCase):
         (self.repo / 'message.txt').write_text('baseline\n')
         self.commit('baseline')
         self.call('git', 'push', 'origin', 'main')
-        self.ids = {name: str(uuid.uuid4()) for name in ('workspace', 'project', 'main', 'runtime', 'installer')}
+        self.ids = {name: str(uuid.uuid4()) for name in ('workspace', 'project', 'main', 'runtime', 'installer', 'requester')}
         self.db_path = self.base / 'native.json'
         db = {'workspace_id': self.ids['workspace'], 'calls': [], 'agents': {
             self.ids['main']: {'id': self.ids['main'], 'runtime_id': self.ids['runtime'], 'workspace_id': self.ids['workspace'],
@@ -129,22 +129,27 @@ class WorkflowFixture(ReviewReports, unittest.TestCase):
                                'content': 'Fixture installation request', 'author_type': 'member', 'revision': 1})
         self.env['MULTICA_COMMENT_ID'] = trigger
         self.db_path.write_text(json.dumps(db))
+        self.tasks = {}
         fixture = self
         class NativeTransport(BaseHTTPRequestHandler):
             def log_message(self, *args):
                 pass
+            def respond(self, data, status=200):
+                self.send_response(status)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(json.dumps(data).encode())
+
             def do_GET(self):
                 url = urlsplit(self.path)
-                if url.path == '/api/config' or url.path.startswith('/api/workspaces/'):
-                    self.send_response(200)
-                    self.send_header('Content-Type', 'application/json')
-                    self.end_headers()
-                    self.wfile.write(b'{"daemon_app_url":"https://app.fixture.invalid"}' if url.path == '/api/config'
-                                     else b'{"slug":"fixture"}')
-                    return
+                if url.path == '/api/config':
+                    return self.respond({'daemon_app_url': 'https://app.fixture.invalid'})
+                if url.path.startswith('/api/workspaces/'):
+                    return self.respond({'slug': 'fixture'})
+                if url.path.endswith('/task-runs'):
+                    return self.respond(fixture.tasks.get(url.path.split('/')[3], []))
                 if not (url.path.startswith('/api/issues/') and url.path.endswith('/comments')):
-                    self.send_error(404)
-                    return
+                    return self.send_error(404)
                 rows = [row for row in fixture.db()['comments'] if row['issue_id'] == url.path.split('/')[3]]
                 thread = parse_qs(url.query).get('thread', [None])[0]
                 if thread:
@@ -154,10 +159,8 @@ class WorkflowFixture(ReviewReports, unittest.TestCase):
                             row = index[row['parent_id']]
                         return row['id']
                     rows = [row for row in rows if root(row) == root(index[thread])]
-                self.send_response(200)
-                self.send_header('Content-Type', 'application/json')
-                self.end_headers()
-                self.wfile.write(json.dumps(rows).encode())
+                self.respond(rows)
+
             def do_PUT(self):
                 issue = self.path.removeprefix('/api/issues/')
                 update = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
@@ -169,31 +172,27 @@ class WorkflowFixture(ReviewReports, unittest.TestCase):
                 actor = db['issues'][row['parent_issue_id']]['assignee_id']
                 db.setdefault('timeline', {})[issue] = [dict(actor_id=actor, details=dict(to=row['status']))]
                 fixture.db_path.write_text(json.dumps(db))
-                self.send_response(200)
-                self.end_headers()
-                self.wfile.write(json.dumps(row).encode())
+                self.respond(row)
 
             def do_POST(self):
                 if not (self.path.startswith('/api/issues/') and self.path.endswith('/comments')):
-                    self.send_error(404)
-                    return
+                    return self.send_error(404)
                 data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 db = fixture.db()
                 row = {'id': str(uuid.uuid4()), 'issue_id': self.path.split('/')[3], 'revision': 1, **data}
                 db['comments'].append(row)
                 fixture.db_path.write_text(json.dumps(db))
-                self.send_response(201)
-                self.send_header('Content-Type', 'application/json')
-                self.end_headers()
-                self.wfile.write(json.dumps(row).encode())
+                self.respond(row, 201)
+
         server = HTTPServer(('127.0.0.1', 0), NativeTransport)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.env['MULTICA_SERVER_URL'] = 'http://127.0.0.1:' + str(server.server_port)
-        self.env['MULTICA_TOKEN'] = self.ids['main']
+        self.env['MULTICA_TOKEN'] = 'mat_fixture'
         binaries = self.base / 'bin'
         binaries.mkdir()
+        (binaries / 'codex').symlink_to(sys.executable)
         for name in ('node', 'npm', 'npx', 'google-chrome'):
             (binaries / name).symlink_to(shutil.which('true'))
         if dot := shutil.which('dot'):
@@ -217,7 +216,17 @@ class WorkflowFixture(ReviewReports, unittest.TestCase):
         self.write_answers(config)
 
     def call(self, *words, cwd=None, env=None, ok=True):
-        process = subprocess.run(words, cwd=cwd or self.repo, env=env or self.env, text=True, capture_output=True, input='')
+        env = env or self.env
+        if env.get('MULTICA_AGENT_ID') and env.get('MULTICA_ISSUE_ID') and words[1:3] == ('sop', 'run'):
+            task = dict(id=str(uuid.uuid4()), agent_id=env['MULTICA_AGENT_ID'], kind='agent')
+            if env.get('FIXTURE_REMOTE'):
+                task.update(kind='remote_sop', trigger_comment_id=env['MULTICA_COMMENT_ID'])
+            self.tasks.setdefault(env['MULTICA_ISSUE_ID'], []).append(task)
+            env = dict(env, MULTICA_TASK_ID=task['id'])
+            if words[3] == 'multica-featssship-installation':
+                words = (self.base / 'bin/codex', '-c',
+                         'import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:]))', *words)
+        process = subprocess.run(words, cwd=cwd or self.repo, env=env, text=True, capture_output=True, input='')
         if ok:
             self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
         return process
@@ -332,12 +341,17 @@ else:
         owner.setdefault('attachments', []).append(attachment)
         self.db_path.write_text(json.dumps(db))
 
+    def installer_env(self):
+        return {**self.env, 'MULTICA_ISSUE_ID': self.ids['installer'],
+                'MULTICA_AGENT_ID': self.ids['main'], 'MULTICA_WORKSPACE_ID': self.ids['workspace'],
+                'MULTICA_SOP_SKILL_ROOTS': str(getattr(self, 'installer_package', ROOT / 'installation').parent)}
+
     def installer(self, *args, ok=True):
-        env = {**self.env, 'MULTICA_ISSUE_ID': self.ids['installer'],
-               'MULTICA_AGENT_ID': self.ids['main'], 'MULTICA_WORKSPACE_ID': self.ids['workspace'],
-               'MULTICA_SOP_SKILL_ROOTS': str(getattr(self, 'installer_package', ROOT / 'installation').parent)}
-        result = self.call(MULTICA, 'sop', 'run', 'multica-featssship-installation', *args, env=env, ok=ok)
-        return json.loads(result.stdout)
+        env = self.installer_env()
+        skill = 'multica-featssship-installation'
+        if args == ('confirm',):
+            return json.loads(self.confirm(skill, env, ok=ok).stdout)
+        return json.loads(self.call(MULTICA, 'sop', 'run', skill, *args, env=env, ok=ok).stdout)
 
     def install(self):
         if self.installer()['status'] != 'finished':
@@ -362,9 +376,10 @@ else:
     def start_batch(self, items, *, name='multica-featssship'):
         db = self.db()
         main = next(row for row in db['issues'].values() if row['title'].startswith('MAIN DEV:'))
+        self.assertNotIn(self.ids['requester'], config_ref(main).values())
         thread = str(uuid.uuid4())
         db['comments'].append({'id': thread, 'issue_id': main['id'], 'parent_id': None,
-                               'content': 'Batch request', 'revision': 1})
+                               'content': 'Batch request', 'revision': 1, 'author_type': 'agent', 'author_id': self.ids['requester']})
         self.db_path.write_text(json.dumps(db))
         env = {**self.env, 'MULTICA_ISSUE_ID': main['id'], 'MULTICA_AGENT_ID': main['assignee_id'],
                'MULTICA_WORKSPACE_ID': self.ids['workspace'], 'MULTICA_COMMENT_ID': thread}
@@ -378,7 +393,19 @@ else:
             ('Approve', [approve]), ('Rework', ['rework', '--finding', '<finding>']),
             ('Cancel', ['cancel', '--reason', '<reason>'])])
 
-    def batch_callback(self, name, env, event='confirm', author='member', *, question=None, **inputs):
+    def assert_denied(self, skill, env, event, author_id=None, **inputs):
+        issue = env['MULTICA_ISSUE_ID']
+        state = config_ref(self.db()['issues'][issue], 'sop.' + skill)
+        command, actor = self.batch_callback(skill, env, event, 'agent', author_id=author_id, **inputs)
+        result = self.call(*command, cwd=state['workdir'], env=actor, ok=False)
+        self.assertEqual(json.loads(result.stdout)['error']['code'], 'unauthorized')
+        self.assertEqual(config_ref(self.db()['issues'][issue], 'sop.' + skill), state)
+
+    def assert_member_decisions(self, skill, env, developer, approve):
+        self.assert_denied(skill, env, approve, developer)
+        self.assert_denied(skill, env, 'cancel', developer, reason='Stop')
+
+    def batch_callback(self, name, env, event='confirm', author='member', *, question=None, author_id=None, **inputs):
         db = self.db()
         issue = env['MULTICA_ISSUE_ID']
         question = question or config_ref(db['issues'][issue], 'sop.' + name)['questionnaire']['que_comment_id']
@@ -387,17 +414,23 @@ else:
         commands = [shlex.split(row['command']) for row in options]
         command, = [cmd for cmd in commands if cmd[4] == event]
         for key, value in inputs.items():
-            command[command.index(f'<{key}>')] = value
+            if f'<{key}>' in command:
+                command[command.index(f'<{key}>')] = value
+            else:
+                command.extend(['--' + key.replace('_', '-'), value])
         reply = str(uuid.uuid4())
+        if event == 'candidate_ready' and not author_id:
+            child = config_ref(db['issues'][issue], 'sop.' + name)['developer_issue_id']
+            author_id = db['issues'][child]['assignee_id']
         payload = json.dumps(dict(args=command[4:], que_comment_id=question))
         db['comments'].append(dict(id=reply, issue_id=issue, parent_id=question, revision=1,
-                                   author_type=author, content=f'!sop-remote {name} ' + payload))
+                                   author_type=author, author_id=author_id or str(uuid.uuid4()), content=f'!sop-remote {name} ' + payload))
         self.db_path.write_text(json.dumps(db))
-        return command, dict(env, MULTICA_COMMENT_ID=reply)
+        return command, dict(env, MULTICA_COMMENT_ID=reply, FIXTURE_REMOTE='1')
 
-    def confirm(self, name, env):
+    def confirm(self, name, env, *, ok=True):
         command, actor = self.batch_callback(name, env)
-        return self.call(*command, env=actor)
+        return self.call(*command, env=actor, ok=ok)
 
 
 class CallbackRoutingTests(unittest.TestCase):

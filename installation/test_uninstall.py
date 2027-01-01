@@ -38,7 +38,7 @@ class UninstallTests(WorkflowFixture):
 
     def outside(self, *args, ok=True):
         env = dict(self.env, MULTICA_AGENT_ID=self.ids['main'], MULTICA_WORKSPACE_ID=self.ids['workspace'],
-                   MULTICA_SOP_SKILL_ROOTS=str(ROOT))
+                   MULTICA_ISSUE_ID=self.main, MULTICA_SOP_SKILL_ROOTS=str(ROOT))
         result = self.call(MULTICA, 'sop', 'run', INSTALL, *args, '--issue', self.issue['id'], env=env, cwd=self.base, ok=ok)
         return json.loads(result.stdout)
 

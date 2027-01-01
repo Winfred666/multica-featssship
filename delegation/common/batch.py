@@ -11,7 +11,7 @@ from experiment import validate_experiment
 from featssship import (DELEGATION_KEY, check_main, cli, config_ref, delegation_config, docs_direction,
                         download_config, git, link_config, read_config)
 
-from thread import dispatch_lock, handoff_on_save, write_config
+from thread import dispatch_lock, handoff_on_save, requester, write_config
 from sop import Completed, FINISHED
 from wrapper import save_state, state_key
 
@@ -27,7 +27,7 @@ DRAFT_PROMPT = ('Read <file path>. Edit only issues offline. Use refresh --confi
                 'a variant. Identify its parent and reuse lessons from earlier attempts, including cancelled ones. '
                 'Route only explicitly requested documentation to DEV direction "<docs direction>". Split mixed requests into separate '
                 'code and docs issues. No other direction may write Markdown. Keep READMEs brief and link to detailed docs.')
-OUTER_PROMPT = ('Members, external agents and other authorized respondents can confirm this batch here or request changes. '
+OUTER_PROMPT = ('Members and the requesting agent can confirm this batch or request changes. '
                 'MAIN can only request changes.')
 BATCH_CHANGED = ('stale_batch', 'This batch changed or was already dispatched.', 'Reload MAIN before continuing.')
 REPLY_GUIDANCE = ('Reply in this thread in one short paragraph naming only fields changed in this draft or revision. '
@@ -152,10 +152,12 @@ def configured(context):
     if main.get('duplicate_of') or main['status'] in ('done', 'cancelled') or main.get('status_category') == 'closed':
         raise Completed('MAIN is closed. End this turn silently.', target=FINISHED)
     check_main(dict(context, state={}), main)
-    if not config_ref(main) or main['workspace_id'] != context['workspace_id'] or main['assignee_id'] != context['agent_id']:
+    if not config_ref(main) or main['workspace_id'] != context['workspace_id'] or not main.get('assignee_id'):
         raise context['error']('wrong_agent', 'Use the configured MAIN and its native assignee.')
     context['main'] = main
     load_batch(context, state)
+    if main['assignee_id'] != context['installed']['installed_delegator_id']:
+        raise ValueError('Use the MAIN assigned to the installed delegator.')
     thread = args.thread if args.event == 'hotpatch' and args.thread else context['thread']
     trigger = context['native_comment_id'] if context['native_issue_id'] == context['issue_id'] else None
     args.thread = trigger or args.thread or thread
@@ -197,9 +199,8 @@ def view(context):
              if context['state'].get('change_request') else '')}
 
 
-def outer_owner(context):
-    return {'issue_id': context['issue_id'], 'thread': context['args'].thread,
-            'id': None, 'content': '/note'}
+def main_agent(context):
+    return context['main']['assignee_id']
 
 
 def outer_view(context):
@@ -207,21 +208,16 @@ def outer_view(context):
     return {'instruction': OUTER_PROMPT + '\n\n[' + row['filename'] + '](' + row['markdown_url'] + ').'}
 
 
-def require_outer_answer(context):
-    question = context['initial'].get('questionnaire', {}).get('que_comment_id')
-    if question and context['native_comment_id'] and context['native_issue_id'] == context['issue_id']:
-        replies = cli('issue', 'comment', 'list', context['issue_id'], '--thread', question, '--full')
-        answer = next((row for row in replies if row['id'] == context['native_comment_id']
-                       and row.get('parent_id') == question), None)
-        if answer and answer.get('author_id') == context['main']['assignee_id']:
-            raise ValueError('MAIN cannot confirm its own batch. Ask an external respondent to confirm.')
-        prefix = '!sop-remote ' + context['skill'] + ' '
-        if answer and answer['content'].startswith(prefix):
-            payload = json.loads(answer['content'][len(prefix):])
-            if (isinstance(payload, dict) and payload.get('que_comment_id', question) == question
-                    and payload.get('args') == context['argv']):
-                return
-    raise ValueError('Confirm by replying to the current delegation questionnaire.')
+def confirmers(context):
+    agent = requester(context['issue_id'], context['thread'])
+    return ('member', agent) if agent and agent != main_agent(context) else 'member'
+
+
+def editors(context):
+    allowed = confirmers(context)
+    if allowed == 'member':
+        return 'member', main_agent(context)
+    return (*allowed, main_agent(context))
 
 
 def request_changes(args, context):

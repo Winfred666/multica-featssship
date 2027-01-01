@@ -167,6 +167,8 @@ def feature_config(issue):
     if not (reference := config_ref(issue, DELEGATION_KEY)):
         raise ValueError('MAIN must link the delegation configuration before development.')
     config = request_config(read_config(reference), index=reference['index'])
+    if config['developer_id'] == config['reviewer_id']:
+        raise ValueError('Choose a Developer distinct from the Reviewer.')
     if config['type'] == 'exp':
         from exp_layout import select_pair
         pair = select_pair(repo_root(), issue['metadata']['git_base_commit'], config['experiment'], issue, scripts=())

@@ -37,8 +37,8 @@ def observed(context):
     state = context['state']
     if 'workdir' in state:
         state.setdefault('target', state['workdir'])
-    if issue['workspace_id'] != context['workspace_id'] or issue.get('assignee_id') != context['agent_id']:
-        raise context['error']('wrong_agent', 'Use the assigned installation issue and installer identity.')
+    if issue['workspace_id'] != context['workspace_id'] or not issue.get('assignee_id'):
+        raise context['error']('wrong_issue', 'Use the assigned installation issue in this workspace.')
     context['issue'] = issue
     if context['phase'] == 'uninstall':
         return
@@ -68,11 +68,14 @@ def view(context):
             '\nRequested changes: ' + context['state'].get('change_request', 'Prepare the initial configuration.')}
 
 
-def outer_owner(context):
-    if context.get('retire_only'):
-        return None
-    return {'issue_id': context['issue_id'], 'thread': reply_parent(context),
-            'id': None, 'content': '/note'}
+def installer(context):
+    return context['issue']['assignee_id']
+
+
+def confirmation_delivery(context):
+    if not context.get('retire_only'):
+        context['args'].thread = reply_parent(context)
+        return 'member'
 
 
 def publish(args, context):
@@ -162,27 +165,27 @@ def active(render):
 workflow = Workflow(
     State('edit', PROMPT, initial=True, precheck=observed, view=active(view), options=choices,
           preview='Draft {reference}; requested changes: {change_request}.'),
-    Option('publish', 'Publish the draft for outer confirmation.', publish,
+    Option('publish', 'Publish the draft for outer confirmation.', publish, owner=installer,
            params=(Parameter('--patch', 'JSON merge patch for the settings to change'),)),
     State('outer_decide', 'Confirm configuration.', view=active(stage.review), options=choices, preview='Confirm the published draft.',
-          precheck=observed, owner=outer_owner),
-    Option('confirm', 'confirm', confirm),
-    Option('request_edit', 'edit', request_edit,
+          precheck=observed, delivery=confirmation_delivery),
+    Option('confirm', 'confirm', confirm, owner='member'),
+    Option('request_edit', 'edit', request_edit, owner=('member', installer),
            params=(Parameter('--change-request', 'Changes to make to the configuration'),)),
     State('finished', MENU, precheck=observed, view=active(menu), options=choices, preview=MENU),
-    Option('update', 'Sync upstream and apply settings to the current MAIN.', update,
+    Option('update', 'Sync upstream and apply settings to the current MAIN.', update, owner=installer,
            params=(Parameter('--patch', 'Optional JSON merge patch', required=False),)),
-    Option('next_stage', 'Draft the next Install and MAIN pair from the current installation.', stage.start,
+    Option('next_stage', 'Draft the next Install and MAIN pair from the current installation.', stage.start, owner=installer,
            params=(Parameter('--stage', 'Free-form stage name'),)),
     State('stage_edit', 'Draft the successor pair.', precheck=observed, view=active(stage.view), options=choices,
           preview='Tailor both titles, descriptions and settings from the current pair.'),
     State('repair', 'Repair the confirmed stage.', precheck=observed, view=active(stage.repair), options=choices,
           preview='Resolve the reported error and resume the confirmed stage.'),
-    Option('resume', 'Resume the confirmed stage after repair.', stage.advance),
+    Option('resume', 'Resume the confirmed stage after repair.', stage.advance, owner=installer),
     State('retired', RETIRED, precheck=observed),
     State('uninstall', 'Retire this Install and its MAIN.', precheck=observed, view=uninstall.view,
           preview='Check the saved checkout and issue IDs before removing the installation.'),
-    Option('remove', 'Delete the owned checkout and mark the saved issues done.', uninstall.remove,
+    Option('remove', 'Delete the owned checkout and mark the saved issues done.', uninstall.remove, owner=installer,
            params=(Parameter('--state', 'Only for a legacy pair without saved installer state: JSON with workdir and main_issue_id.', required=False),)),
     State('uninstalled', 'This installation has been removed.'),
     edges=(

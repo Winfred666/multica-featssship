@@ -17,6 +17,8 @@ FOLDERS = set(map(Path, (*LOCAL, REV, DEV, EXP_SOLUTION))) | {Path(DATA) / part 
 DIRECTORIES = sorted({p for folder in FOLDERS for p in (folder, *folder.parents) if p.parts})
 MAP = 'bench_solution_maps.json'
 DEFAULT_MAX_ATTEMPTS = 5
+SUBMISSION = ('Answer the linked candidate_ready question to run benchmark_dev on your commit. '
+              'Contact Reviewer only if the public checker needs repair.')
 EXP_PROMPT = (f'For each EXP issue, copy its chosen {MAP} row (benchmark_rev, benchmark_dev, solution) into experiment. '
               f'Optional issues[].experiment.max_attempts limits scored misses (positive integer, default {DEFAULT_MAX_ATTEMPTS}). '
               'Rows may differ within one batch. One confirmation covers the batch. '

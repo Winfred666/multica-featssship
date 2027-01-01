@@ -6,26 +6,47 @@ import sys
 
 from exp_layout import check_pairs
 from featssship import bind_direction, check_repo, clean, cli, comment, git, retry_network, run
+from thread import requester
 from sop import Branch, Option, Parameter, State, Workflow
 
 FINAL_DONE = 'directly and silently end this turn'
 COMPLETION_EDGES = (('merge_result', 'done'), ('done', 'amend'), ('amend', 'amending'), ('amending', 'push'))
 
 
-def approval_options(approve_name, approve, respond, *, approve_params=()):
+def developer(context):
+    return context['binding']['developer_id']
+
+
+def reviewer(context):
+    return context['binding']['reviewer_id']
+
+
+def main_thread(context):
+    binding = context['binding']
+    return {'issue_id': binding['main_issue_id'], 'thread': binding['dispatch_thread']}
+
+
+def delegator(context):
+    return context['binding']['delegator_id']
+
+
+def correction_owners(context):
+    if context['phase'] in ('review', 'integration_error', 'report'):
+        return reviewer(context)
+    binding = context['binding']
+    agent = requester(binding['main_issue_id'], binding['dispatch_thread'])
+    actors = ('member', binding.get('delegator_id'), developer(context), reviewer(context), agent)
+    return tuple(dict.fromkeys(filter(None, actors)))
+
+
+def approval_options(approve_name, approve, respond, *, approve_owner='member', cancel_owner='member', approve_params=()):
     return (
-        Option(approve_name, 'Approve', approve, params=approve_params),
-        Option('rework', 'Rework', respond,
+        Option(approve_name, 'Approve', approve, params=approve_params, owner=approve_owner),
+        Option('rework', 'Rework', respond, owner=correction_owners,
                params=(Parameter('--finding', 'Quick diagnosis and required Developer corrections'),)),
-        Option('cancel', 'Cancel', respond,
+        Option('cancel', 'Cancel', respond, owner=cancel_owner,
                params=(Parameter('--reason', 'Concrete cancellation blocker'),)),
     )
-
-
-def done_owner(context):
-    binding = context['binding']
-    return {'issue_id': binding['main_issue_id'], 'thread': binding['dispatch_thread'],
-            'id': None, 'content': '/note sub-issue DONE'}
 
 
 def done_view(context):
@@ -37,14 +58,14 @@ def done_view(context):
     return {'instruction': note + '\n\nUse amend only to revise this delivery.'}
 
 
-def completion_nodes(precheck, amend, editor, instructions):
+def completion_nodes(precheck, amend, instructions):
     return (
         Branch('merge_result', 'Publication successful?'),
         State('done', 'Already pushed to the parent branch. Use amend to request corrections.',
-              precheck=precheck, view=done_view, owner=done_owner, preview='Published. Request an amendment only for this delivery.'),
-        Option('amend', 'Request rework of the delivered change.', amend,
+              precheck=precheck, view=done_view, delivery=main_thread, preview='Published. Request an amendment only for this delivery.'),
+        Option('amend', 'Request rework of the delivered change.', amend, owner=correction_owners,
                params=(Parameter('--finding', 'Required corrections to this delivery'),)),
-        State('amending', instructions, precheck=precheck, owner=editor),
+        State('amending', instructions, precheck=precheck),
     )
 
 

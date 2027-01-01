@@ -57,6 +57,18 @@ class InstallationTests(WorkflowFixture):
             agent = agents[config[role]['name']]
             self.assertEqual({key: agent[key] for key in settings}, settings)
 
+    def test_agent_cannot_confirm_the_installers_own_draft(self):
+        skill = 'multica-featssship-installation'
+        self.installer()
+        self.installer('publish', '--patch', '{}')
+        issue = self.ids['installer']
+        env = self.installer_env()
+        self.assert_denied(skill, env, 'confirm', self.ids['main'])
+        command, actor = self.batch_callback(skill, env, 'request_edit', change_request='Include mobile')
+        self.call(*command, env=actor)
+        saved = self.assert_wakeup_after_save(self.db()['issues'][issue], skill, self.env['MULTICA_COMMENT_ID'], 'edit')
+        self.assertEqual(saved['change_request'], 'Include mobile')
+
     def test_confirm_reuses_reviewer_without_playwright(self):
         db = self.db()
         worker = db['agents'][self.ids['main']]

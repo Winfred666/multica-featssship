@@ -97,16 +97,18 @@ class DelegationTests(WorkflowFixture):
             return uploaded
 
         draft = review('draft')
-        self.assertIn('--finding', step('rework', ok=False)['error']['message'])
         finding = 'Use the new product name.'
-        command, actor = self.batch_callback(skill, env, 'rework', finding=finding)
+        self.assert_member_decisions(skill, env, developer, 'final_approve')
+        self.assert_denied(skill, env, 'rework', finding=finding)
+        command, actor = self.batch_callback(skill, env, 'rework', 'agent', author_id=self.ids['requester'], finding=finding)
         self.call(*command, cwd=tree, env=actor)
         db = self.db()
         self.assertEqual(db['issues'][issue]['status'], 'in_progress')
         self.assertTrue(any('mention://agent/' + developer in row['content'] and finding in row['content']
                             for row in db['comments'] if row['issue_id'] == issue))
         review('revised', '--amend', previous=draft)
-        self.assertIn('--reason', step('cancel', ok=False)['error']['message'])
+        stale = self.call(*command, cwd=tree, env=actor, ok=False)
+        self.assertEqual(json.loads(stale.stdout)['error']['code'], 'unauthorized')
         reason = 'The product launch was cancelled.'
         command, actor = self.batch_callback(skill, env, 'cancel', reason=reason)
         self.call(*command, cwd=tree, env=actor)
@@ -196,7 +198,7 @@ class DelegationTests(WorkflowFixture):
             self.assertEqual(mention['parent_id'], json.loads(db['issues'][issue]['metadata']['sop.' + skill])['reply_parent'])
             commit = self.call('git', 'rev-parse', 'HEAD', cwd=tree).stdout.strip()
             self.assertEqual(remote(), [commit, ref] if reserved else [])
-            self.assertIn('Reviewer', step('approve', '--pdf', 'missing.pdf', ok=False)['error']['message'])
+            self.assertEqual(step('approve', '--pdf', 'missing.pdf', ok=False)['error']['code'], 'unauthorized')
             env['MULTICA_AGENT_ID'] = reviewer
             report = self.review_report(env, skill)
             db = self.db()
@@ -214,8 +216,7 @@ class DelegationTests(WorkflowFixture):
                 self.assertFalse(remote())
                 db = self.db()
                 state = json.loads(db['issues'][issue]['metadata']['sop.' + skill])
-                owner = state['owner']
-                self.assertEqual((owner['issue_id'], owner['thread'], owner['id']), (main['id'], thread, None))
+                self.assertEqual(state['delivery'], dict(issue_id=main['id'], thread=thread))
                 card = next(row for row in db['comments'] if row['id'] == state['questionnaire']['que_comment_id'])
                 self.assert_approval_options(card['content'].split('\n', 1)[1], 'final_approve')
                 wake = db['wakeups'][state['label_wakeup']]
@@ -224,6 +225,7 @@ class DelegationTests(WorkflowFixture):
                 self.assertIn(' '.join(callback), wake['instruction'])
                 db['issues'][issue]['labels'].append({'name': 'other'})
                 self.db_path.write_text(json.dumps(db))
+                self.assertEqual(step('final_approve', ok=False)['error']['code'], 'unauthorized')
                 self.assertEqual(step(*callback, ok=False)['status'], 'manual_approve')
                 self.assertEqual(self.db()['comments'], db['comments'])
                 set_manual(False)
@@ -264,8 +266,7 @@ class DelegationTests(WorkflowFixture):
             guidance = json.loads(self.call(*run, env=env).stdout)['instruction']
             self.assertIn('one short paragraph naming only fields changed', guidance)
             published = self.db()['issues'][main['id']]
-            owner = json.loads(published['metadata']['sop.' + name])['owner']
-            self.assertEqual((owner['issue_id'], owner['thread'], owner['id']), (main['id'], thread, None))
+            self.assertEqual(config_ref(published, 'sop.' + name)['delivery'], 'member')
             row = published['attachments'][-1]
             self.assertIn(urlsplit(row['markdown_url']).path, guidance)
             resolved, experiment = json.loads(row['data'])['resolved']
@@ -310,8 +311,8 @@ class DelegationTests(WorkflowFixture):
         self.assertEqual(developer['title'], 'dev-exp(Curves / B): clip curves')
         state = json.loads(db['issues'][review['id']]['metadata']['sop.' + skill])
         self.assertEqual(developer['assignee_id'], direction_developer)
-        self.assertEqual(state['owner']['issue_id'], developer['id'])
-        self.assertEqual(state['owner']['thread'], state['developer_thread'])
+        self.assertEqual(state['delivery']['issue_id'], developer['id'])
+        self.assertEqual(state['delivery']['thread'], state['developer_thread'])
         forwarded = next(row for row in db['comments'] if row['id'] == state['questionnaire']['forwarded_comment_id'])
         self.assertEqual(forwarded['parent_id'], state['developer_thread'])
         self.assertIn(skill + '-state.html', [row['filename'] for row in db['attachments'].values()])
@@ -321,18 +322,16 @@ class DelegationTests(WorkflowFixture):
         self.assertIn('Scope: solution/clip-curves/', developer['description'])
         self.assertEqual((folder / 'score').read_text(), '0')
         self.assertFalse((self.repo / 'solution/clip-curves').exists())
-        image, answer = str(uuid.uuid4()), str(uuid.uuid4())
+        image = str(uuid.uuid4())
         db['attachments'][image] = dict(id=image, content_type='image/png', markdown_url='/image', issue_id=developer['id'])
         question = state['questionnaire']['que_comment_id']
-        db['comments'].append({'id': answer, 'issue_id': review['id'], 'parent_id': question,
-                               'content': 'Candidate ready', 'revision': 1})
         self.db_path.write_text(json.dumps(db))
-        env.update(MULTICA_COMMENT_ID=answer)
         changes = json.dumps({'solution/clip-curves/score': 'Adjusts the score.',
                               'solution/clip-curves/pipeline.txt': 'Connects source to output.'})
         def candidate(commit):
-            return self.call(MULTICA, 'sop', 'run', skill, 'candidate_ready', '--issue', review['id'],
-                             '--commit', commit, '--summary', 'Variant', '--changes', changes, '--visual-attachment', image, env=env, ok=False)
+            command, actor = self.batch_callback(skill, env, 'candidate_ready', 'agent', commit=commit,
+                                                 summary='Variant', changes=changes, visual_attachment=image)
+            return self.call(*command, env=actor, ok=False)
         self.assertIn('working-tree', json.loads(candidate(state['base']).stdout)['error']['message'])
         (folder / 'score').write_text('8')
         (folder / 'pipeline.txt').write_text('source -> output\n' * 1024)
@@ -356,8 +355,8 @@ class DelegationTests(WorkflowFixture):
         db['issues'][developer['id']]['attachments'] = [dict(db['attachments'][image], issue_id=developer['id'])]
         self.db_path.write_text(json.dumps(db))
         route = 'Connected source to output. Public checks passed.'
-        self.call(MULTICA, 'sop', 'run', skill, 'candidate_ready', '--issue', review['id'], '--summary', route,
-                  '--changes', changes, env=env)
+        command, actor = self.batch_callback(skill, env, 'candidate_ready', 'agent', summary=route, changes=changes)
+        self.call(*command, env=actor)
         db = self.db()
         self.assertEqual(db['issues'][review['id']]['assignee_id'], reviewer_id)
         wake, = [row for row in db['comments'] if 'mention://agent/' + reviewer_id in row['content']]
@@ -442,7 +441,7 @@ class DelegationTests(WorkflowFixture):
         build('feature', skills / 'multica-featssship-develop-review')
         (skills / name / 'config.json').unlink()
         config = self.read_answers()
-        config.update(manual=True, installed_developer_id=str(uuid.uuid4()),
+        config.update(manual=True, installed_delegator_id=self.ids['main'], installed_developer_id=str(uuid.uuid4()),
                       installed_reviewer_id=str(uuid.uuid4()))
         self.write_answers(config)
         thread = self.env['MULTICA_COMMENT_ID']

@@ -16,20 +16,9 @@ def dispatch_lock(common, name):
     return lock
 
 
-def require_member_answer(context, state):
-    question = state.get('questionnaire', {}).get('que_comment_id')
-    if question and context['native_comment_id'] and context['native_issue_id'] == context['issue_id']:
-        replies = cli('issue', 'comment', 'list', context['issue_id'], '--thread', question, '--full')
-        authors = ('member', 'agent') if context['args'].event in ('rework', 'amend') else ('member',)
-        answer = next((row for row in replies if row['id'] == context['native_comment_id']
-                       and row.get('parent_id') == question and row.get('author_type') in authors), None)
-        prefix = '!sop-remote ' + context['skill'] + ' '
-        if answer and answer['content'].startswith(prefix):
-            payload = json.loads(answer['content'][len(prefix):])
-            if (isinstance(payload, dict) and payload.get('que_comment_id', question) == question
-                    and payload.get('args') == context['argv']):
-                return
-    raise ValueError('Reply to the current questionnaire. Only a human answer can approve or cancel.')
+def requester(issue_id, thread):
+    rows = cli('issue', 'comment', 'list', issue_id, '--thread', thread, '--full', '--summary')
+    return next((row.get('author_id') for row in rows if row['id'] == thread and row.get('author_type') == 'agent'), None)
 
 
 def reply_parent(context):
@@ -64,6 +53,9 @@ def deliver_handoff(context):
         return {}
     agent_id, message, parent, issue_id, resume = handoff
     state = context['state']
+    assignee = context.get('issue', {}).get('assignee_id')
+    if issue_id == context['issue_id'] and assignee and agent_id != assignee:
+        cli('issue', 'assign', issue_id, '--to-id', agent_id, '--no-start')
     if not resume:
         command = f"multica sop run {context['skill']}"
         if issue_id != context['issue_id']:

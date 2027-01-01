@@ -1,5 +1,4 @@
 """Develop and review in the issue's shared folder and branch; report to MAIN."""
-from functools import wraps
 import json
 from pathlib import Path
 import re
@@ -9,9 +8,9 @@ from featssship import check_repo, check_subject, cli, feature_config, git, test
 from integration import (amend, diff_report, feature_link, handoff, merge_approved, push, recovery_detail,
                          submission_url, verdict, wake_recovery)
 from review_flow import report_instructions
-from shipping import (COMPLETION_EDGES, FINAL_DONE, approval_options, completion_nodes,
-                      parent_worktrees, retained_rebase, shared_repo)
-from thread import deliver_handoff, handoff_on_save, post, reply_parent, require_member_answer
+from shipping import (COMPLETION_EDGES, FINAL_DONE, approval_options, completion_nodes, delegator, developer, main_thread,
+                      parent_worktrees, retained_rebase, reviewer, shared_repo)
+from thread import deliver_handoff, handoff_on_save, post, reply_parent
 from sop import Branch, Completed, Option, Parameter, State, Workflow
 
 REVIEW_PROMPT = (
@@ -28,20 +27,21 @@ INTEGRATION_PROMPT = ('Reviewer, preserve Git state, main edits and stashes. Use
                       'After repairs, run environment_repaired. Clean rebases retain approval.')
 
 
-def owner(role):
-    return lambda context: cli('agent', 'get', context['binding'][role + '_id'])
+def approval_view(context):
+    return {'instruction': f"Approve integration of [this submission]({submission_url(context)}) or return corrections.",
+            'attachment_id': context['state']['report_id']}
 
 
-def outer_owner(context):
-    binding = context['binding']
-    owner = {'issue_id': binding['main_issue_id'], 'thread': binding['dispatch_thread'], 'id': None,
-             'content': 'Approve integration or return corrections.'}
+def approval_owner(context):
+    if context['phase'] == 'manual_approve' and getattr(context['args'], 'on_label_change', None) is None:
+        return 'member'
+    return reviewer(context)
+
+
+def cancel_owner(context):
     if context['phase'] == 'manual_approve':
-        owner['attachment_id'] = context['state']['report_id']
-        owner['content'] = f"Approve integration of [this submission]({submission_url(context)}) or return corrections."
-    elif context['phase'] == 'conflict_decide':
-        owner['content'] = conflict_view(context)['instruction']
-    return owner
+        return 'member'
+    return developer(context) if context['phase'] == 'develop' else reviewer(context)
 
 
 def review_view(context):
@@ -87,8 +87,8 @@ def observed(context):
     if issue['status'] == 'cancelled' or (issue['status'] == 'done' and context['phase'] not in ('done', 'amending')):
         raise Completed(FINAL_DONE, target=Workflow.FINISHED)
     state = context['state']
-    if state.get('status') == 'review' and context['agent_id'] != context['binding']['reviewer_id']:
-        raise ValueError('Only the assigned Reviewer can review the submission.')
+    if not state.get('status') and context['args'].event == 'init' and context['agent_id'] == developer(context):
+        cli('issue', 'status', context['issue_id'], 'in_progress')
     child_thread = state.get('reply_parent') or state.get('questionnaire', {}).get('que_comment_id')
     context['args'].thread = ((context['native_comment_id'] or reply_parent(context))
                               if context['native_issue_id'] == context['issue_id'] else child_thread)
@@ -96,22 +96,6 @@ def observed(context):
         state['reply_parent'] = child_thread
     elif context['args'].thread:
         state['reply_parent'] = context['args'].thread
-
-
-def outer_decision(action):
-    @wraps(action)
-    def decide(args, context):
-        if context['phase'] in ('manual_approve', 'done') and getattr(args, 'on_label_change', None) is None:
-            require_member_answer(context, context['state'])
-        return action(args, context)
-    return decide
-
-
-def enter_develop(context):
-    """Initial entry runs after the runtime's state-owner check."""
-    if not context['state'].get('status'):
-        cli('issue', 'status', context['issue_id'], 'in_progress')
-    return {}
 
 
 def publish_main(repo, binding, subject):
@@ -188,8 +172,8 @@ def submit(args, context):
     if result['phase'] == 'integration_error':
         return wake_recovery(context)
     message = args.summary + '\n\nVerified: `' + binding['test_command'] + '` passed.'
-    result.update(handoff(context, 'reviewer', message))
-    return result
+    handoff(context, 'reviewer', message)
+    return {**result, 'this_round_reply_guidance': 'End this turn silently.'}
 
 
 def prepare_review(args, context):
@@ -233,9 +217,10 @@ def prepare_review(args, context):
 def recover(args, context):
     if context['state'].get('submission'):
         return prepare_review(args, context)
-    if context['state'].get('amend_draft'):
-        return push(args, context)
-    return merge_approved(args, context)
+    result = push(args, context) if context['state'].get('amend_draft') else merge_approved(args, context)
+    if result['phase'] == 'done':
+        return {'phase': 'done', 'this_round_reply_guidance': FINAL_DONE}
+    return result
 
 
 workflow = Workflow(
@@ -243,36 +228,38 @@ workflow = Workflow(
           'Keep one feature commit; amend corrections, never merge. Continue any retained rebase, then submit. '
           'Inspect main product edits and supply --main-subject, usually simplify(<scope>): <change>; '
           'submission publishes main, rebases the feature and runs required checks before review.',
-          initial=True, precheck=observed, view=enter_develop, owner=owner('developer'), preview='Developer: implement, test and submit the feature.'),
+          initial=True, precheck=observed),
     State('review', REVIEW_PROMPT,
-          precheck=observed, owner=owner('reviewer'), view=review_view, preview=REVIEW_PROMPT),
+          precheck=observed, view=review_view, preview=REVIEW_PROMPT),
     State('manual_approve', 'Approve integration?',
-          precheck=observed, owner=outer_owner),
-    State('integration_error', INTEGRATION_PROMPT, precheck=observed, view=integration_view, owner=owner('reviewer'), preview='Reviewer: diagnose integration failure and select recovery or rework.'),
+          precheck=observed, delivery=main_thread, view=approval_view, preview='Approve integration of the submitted revision?'),
+    State('integration_error', INTEGRATION_PROMPT, precheck=observed, view=integration_view,
+          preview='Reviewer: diagnose integration failure and select recovery or rework.'),
     State('conflict_decide', 'Choose upstream, incoming or custom resolution.', precheck=observed,
-          owner=outer_owner, view=conflict_view, preview='MAIN: decide unresolved upstream versus incoming feature intent.'),
-    *completion_nodes(observed, outer_decision(amend), owner('developer'),
+          delivery=main_thread, view=conflict_view, preview='MAIN: decide unresolved upstream versus incoming feature intent.'),
+    *completion_nodes(observed, amend,
                       'Developer: minimal inline replacements within the delivered feature only; reject another feature. '
                       'Verify, then push for automatic replay/publication preserving newer main commits. No fresh review or approval.'),
-    Option('submit', prompt='Request review. ' + CHANGES_GUIDANCE, action=submit,
+    Option('submit', prompt='Request review. ' + CHANGES_GUIDANCE, action=submit, owner=developer,
            params=(Parameter('--summary', 'Delivered behavior and evidence'),
                    Parameter('--changes', CHANGES_GUIDANCE),
                    Parameter('--published-revision', 'Recovery only: verified live and tracked feature revision to lease', required=False),
                    Parameter('--main-subject', 'Meaningful semantic subject for pending main product changes', required=False))),
-    Option('approve', 'Verify the submitted Typst Daily Report and approve. Manual requires human approval.', verdict,
+    Option('approve', 'Verify the submitted Typst Daily Report and approve. Manual requires human approval.', verdict, owner=reviewer,
            params=(Parameter('--pdf', 'Submitted release/report.pdf'),)),
-    *approval_options('final_approve', outer_decision(merge_approved), outer_decision(verdict), approve_params=(
+    *approval_options('final_approve', merge_approved, verdict,
+                      approve_owner=approval_owner, cancel_owner=cancel_owner, approve_params=(
         Parameter('--on-label-change', 'Resume only if manual was removed from this approved revision.', required=False),)),
-    Option('environment_repaired', prompt='Reviewer recovery completed: retry publication with required checks.', action=recover,
+    Option('environment_repaired', prompt='Reviewer recovery completed: retry publication with required checks.', action=recover, owner=reviewer,
            params=(Parameter('--main-subject', 'Semantic subject for pending main product changes', required=False),
                    Parameter('--previous-main', 'Explicit parent boundary to replace a verified history-wide replay', required=False))),
     Option('report_conflict', prompt='If intent is unclear, ask MAIN with one table: File | Upstream (main) | Incoming (feature).',
-           action=report_conflict, params=(Parameter('--comparison', 'Conflict table'),)),
-    Option('use_upstream', prompt='Keep upstream', action=choose_conflict),
-    Option('use_incoming', prompt='Keep incoming', action=choose_conflict),
-    Option('custom_resolution', prompt='Custom resolution', action=choose_conflict,
+           action=report_conflict, owner=reviewer, params=(Parameter('--comparison', 'Conflict table'),)),
+    Option('use_upstream', prompt='Keep upstream', action=choose_conflict, owner=('member', delegator)),
+    Option('use_incoming', prompt='Keep incoming', action=choose_conflict, owner=('member', delegator)),
+    Option('custom_resolution', prompt='Custom resolution', action=choose_conflict, owner=('member', delegator),
            params=(Parameter('--steer', 'Resolution instructions for Reviewer'),)),
-    Option('push', prompt='Publish the amendment. ' + CHANGES_GUIDANCE, action=push,
+    Option('push', prompt='Publish the amendment. ' + CHANGES_GUIDANCE, action=push, owner=developer,
            params=(Parameter('--changes', CHANGES_GUIDANCE),)),
     Branch('approval', 'Child has the manual label?'),
     edges=(

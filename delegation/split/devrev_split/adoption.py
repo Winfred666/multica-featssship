@@ -13,7 +13,7 @@ from urllib.request import Request, urlopen
 from exp_layout import check_pairs, run_pair
 from featssship import DELEGATION_KEY, check_feature_diff, cli, config_ref, feature_config, git, link_config, retry_network
 from project_python import main_root, runtime
-from thread import dispatch_lock, handoff_on_save, require_member_answer
+from thread import dispatch_lock, handoff_on_save
 
 EVALUATION_KEY = 'featssship.experiment_evaluation'
 
@@ -75,7 +75,6 @@ def amend(args, context):
     from shipping import reopen
 
     state, binding = context['state'], context['binding']
-    require_member_answer(context, state)
     tree = reopen(context, state['developer_issue_id'])
     state.pop('closing', None)
     state['worktree'] = str(tree)
@@ -242,7 +241,8 @@ def finish(args, context):
                 check_pairs(tree, state['commit'], issue, context['binding'])
                 del evidence['approved_module']
                 link_config(context['issue_id'], evidence, EVALUATION_KEY)
-                return {'phase': 'manual_approve', 'instruction': f'The Reviewer moved to {module}. Approve for this module?'}
+                return {'phase': 'manual_approve', 'this_round_reply_guidance': shipping.FINAL_DONE,
+                        'instruction': f'The Reviewer moved to {module}. Approve for this module?'}
             state['integrated'] = commit
             link_config(context['issue_id'], {**evidence, 'integrated': commit}, EVALUATION_KEY)
             cancel_competitors(context, approved)

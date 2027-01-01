@@ -127,7 +127,7 @@ class IntegrationBoundaryTests(unittest.TestCase):
                 self.assertIn(boundary[:7], (retained / 'done').read_text())
                 binding = dict(parent_branch='main', branch='feature', test_command='true')
                 state = dict(commit=approved, remote_lease=approved, changes={}, preview_url='owned-preview')
-                context = dict(binding=binding, state=state, phase='integration_error', save_state=Mock())
+                context = dict(binding=binding, state=state, issue={}, phase='integration_error', save_state=Mock())
                 previous = Path.cwd()
                 try:
                     os.chdir(feature)

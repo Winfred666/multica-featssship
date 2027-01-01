@@ -8,8 +8,6 @@ from featssship import cli, repo_root
 from review_flow import report_instructions
 from thread import handoff_on_save, send_handoff
 
-SUBMISSION = ('Answer the linked candidate_ready question to run benchmark_dev on your commit. '
-              'Contact Reviewer only if the public checker needs repair.')
 LOG_RESULT = ('If you received a measured score and can share it, log only that score and, if possible, the OpenList '
               'URI for the result folder on the variant node in work/Project/Solutions/<module>. Keep private results local.')
 AUDIT = ('Target met. Inspect the pinned commit against the task and review questions without editing it. '
@@ -48,24 +46,20 @@ def revise(context, finding, *, public_commit=None):
         state['miss'] = dict(reply=context['native_comment_id'], question=state['questionnaire']['que_comment_id'])
     for key in ('passed', 'baseline_score', 'report_id', 'report_digest', 'submission', 'route', 'visual'):
         state.pop(key, None)
-    return {'phase': 'develop', 'this_round_reply_guidance': 'End this turn silently.'}
 
 
-def resume_miss(state):
-    """Only the original question can still need acceptance. Leave publication to the native renderer."""
+def recover_forward(state):
+    """A lost forward receipt must not wake Developer a second time on recall."""
     card = state.get('questionnaire', {})
-    question = card.get('que_comment_id')
-    if question == state['miss']['question'] and 'args' not in card:
-        return {'phase': 'develop', 'this_round_reply_guidance': 'End this turn silently.'}
-    if question and 'args' not in card and not card.get('forwarded_comment_id'):
-        owner = state['owner']
-        replies = cli('issue', 'comment', 'list', owner['issue_id'], '--thread', owner['thread'], '--full')
-        for reply in replies:
-            if (reply.get('parent_id') == owner['thread'] and reply['content'].startswith(owner['content'] + '\n\n[Question](')
-                    and reply['content'].endswith(f'#comment-{question})')):
-                card['forwarded_comment_id'] = reply['id']
-                break
-    return {'accepted': False, 'returncode': 0, 'this_round_reply_guidance': 'End this turn silently.'}
+    if 'args' in card or card.get('forwarded_comment_id') or not (question := card.get('que_comment_id')):
+        return
+    thread = state['developer_thread']
+    replies = cli('issue', 'comment', 'list', state['developer_issue_id'], '--thread', thread, '--full')
+    for row in replies:
+        if (row.get('parent_id') == thread and '[Question](' in row['content']
+                and row['content'].endswith(f'#comment-{question})')):
+            card['forwarded_comment_id'] = row['id']
+            break
 
 
 def retry_question(context, message, *, reviewer=False):
@@ -128,6 +122,19 @@ def report_context(context):
         raise ValueError(f'Measure a pass or reach the scored miss limit ({attempt_limit(context)}) before reporting.')
     reference = f"EXP {outcome} {state['commit']}"
     return dict(context, state=dict(state, commit=reference))
+
+
+def approval_view(context):
+    state = context['state']
+    if context['phase'] == 'manual_heal':
+        return {'instruction': f"{state['variant']} missed the target. See the attached failure report.",
+                'attachment_id': state['report_id']}
+    reviewer = context['issue'].get('identifier') or context['issue_id']
+    content = (f"Review {state['variant']}\n\n[Developer’s route]({state['submission']}): {state['route']} "
+               f"[candidate {state['commit'][:12]}](./{reviewer})")
+    if state['visual']:
+        content += ' · [visual](' + state['visual']['url'] + ')'
+    return {'instruction': content, 'attachment_id': state['report_id']}
 
 
 def report(context):
